@@ -54,9 +54,16 @@ export type SetURLSearchParams = (
 export function useSearchParams(): [URLSearchParams, SetURLSearchParams] {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useNextSearchParams();
+  let searchParams: URLSearchParams | null = null;
+  try {
+    searchParams = useNextSearchParams();
+  } catch {
+    // Graceful fallback during build-time rendering
+  }
 
-  const current = new URLSearchParams(searchParams?.toString() ?? '');
+  const current = new URLSearchParams(
+    searchParams?.toString() ?? (typeof window !== 'undefined' ? window.location.search : '')
+  );
 
   const setSearchParams: SetURLSearchParams = (next, options) => {
     let resolved = typeof next === 'function' ? next(new URLSearchParams(current)) : next;

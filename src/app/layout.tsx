@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import '@/styles/index.css';
 import { Providers } from './providers';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: 'FinTax — Financial Advisory & Tax Automation Portal',
   description: 'AI-assisted tax document workflow, audit checks, SKR03 bookkeeping reconciliation, and client collaboration.',
