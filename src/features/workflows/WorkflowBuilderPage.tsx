@@ -3,7 +3,7 @@ import '@xyflow/react/dist/style.css';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FilePlus2, Play, Save, ShieldCheck, Trash2, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from '@/lib/navigation';
 import { api, errorMessage } from '@/services/api';
 import { Badge, Button, Field, Input, Panel, PanelHeader, ProgressBar, Select, StatusBadge, Textarea } from '@/components/ui/primitives';
 import { ConfirmDialog, Modal } from '@/components/ui/overlays';

@@ -5,19 +5,19 @@
 @tailwind utilities;
 
 :root,
-[data-theme='dark'] {
-  color-scheme: dark;
-  --bg: 4 6 12; --bg2: 8 13 27; --panel: 12 19 36; --text: 231 237 248; --muted: 143 160 189; --faint: 105 122 152;
-  --line: 122 162 255; --cyan: 53 214 255; --blue: 91 132 255; --violet: 155 114 255; --magenta: 228 92 255;
-  --green: 56 232 166; --amber: 255 187 85; --red: 255 97 120;
-  --panel-alpha: .62; --line-alpha: .14; --grid-alpha: .045; --shadow: 0 0 0;
-}
 [data-theme='light'] {
   color-scheme: light;
   --bg: 247 248 250; --bg2: 251 252 253; --panel: 255 255 255; --text: 27 35 49; --muted: 91 102 119; --faint: 113 123 139;
   --line: 78 93 112; --cyan: 0 119 150; --blue: 52 92 196; --violet: 105 78 175; --magenta: 173 63 151;
   --green: 12 138 94; --amber: 168 100 8; --red: 205 48 72;
   --panel-alpha: 1; --line-alpha: .14; --grid-alpha: .025; --shadow: 30 42 60;
+}
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: 4 6 12; --bg2: 8 13 27; --panel: 12 19 36; --text: 231 237 248; --muted: 143 160 189; --faint: 105 122 152;
+  --line: 122 162 255; --cyan: 53 214 255; --blue: 91 132 255; --violet: 155 114 255; --magenta: 228 92 255;
+  --green: 56 232 166; --amber: 255 187 85; --red: 255 97 120;
+  --panel-alpha: .62; --line-alpha: .14; --grid-alpha: .045; --shadow: 0 0 0;
 }
 [data-client-portal] {
   --bg: 247 244 236;

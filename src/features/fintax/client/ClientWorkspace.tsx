@@ -7,7 +7,7 @@ import {
   Moon, Sun, Upload, UserRound, Wallet, X,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from '@/lib/navigation';
 import {
   categoryFromDocumentText, categoryForFilename, detectDocumentLanguage, emptyDemoFields, extractDocumentFields,
   extractDocumentDetails, CLIENT_MAX_UPLOAD_BYTES, validateDemoFile,
@@ -377,6 +377,7 @@ export default function ClientWorkspace({
     document.category,
     Number(document.fields.documentDate.slice(0, 4)) || new Date(document.createdAt).getFullYear(),
     Number(document.fields.documentDate.slice(5, 7)) || new Date(document.createdAt).getMonth() + 1,
+    document.area,
   )))].sort();
   const normalizedDocumentSearch = debouncedDocumentSearch.trim().toLowerCase();
   const visibleDocs = documents.filter((document) => {
@@ -388,6 +389,7 @@ export default function ClientWorkspace({
       document.category,
       Number(document.fields.documentDate.slice(0, 4)) || new Date(document.createdAt).getFullYear(),
       Number(document.fields.documentDate.slice(5, 7)) || new Date(document.createdAt).getMonth() + 1,
+      document.area,
     );
     const searchableText = [
       document.name,
@@ -507,7 +509,7 @@ export default function ClientWorkspace({
       const selectedCategory = uploadCategory === 'other' ? categoryForFilename(file.name) : uploadCategory;
       const doc: DemoDocument = {
         id, name: file.name, category: selectedCategory, periodId: activePeriod.id,
-        folder: folderPathForCategory(selectedCategory, activePeriod.year, activePeriod.month), mime: file.type,
+        folder: folderPathForCategory(selectedCategory, activePeriod.year, activePeriod.month, queuedUpload.area), mime: file.type,
         sizeBytes: file.size, createdAt: new Date().toISOString(), status: 'processing', confidence: 0,
         fields: emptyDemoFields(), sample: false, clientSaved: false, clientId: activeClientEmail, currency: activeClient.currency, workflowStage: 'received', detectedLanguage: 'Detecting locally',
         validationWarnings: [], reviewHistory: [{ at: new Date().toISOString(), action: 'Received', details: 'Added in the browser-only demo session.' }],
@@ -579,7 +581,7 @@ export default function ClientWorkspace({
         const extracted: DemoDocument = {
           ...doc,
           category: detectedCategory,
-          folder: folderPathForCategory(detectedCategory, activePeriod.year, activePeriod.month),
+          folder: doc.folder ?? folderPathForCategory(detectedCategory, activePeriod.year, activePeriod.month, doc.area),
           fields: documentFields.fields,
           extractedDetails: extractDocumentDetails(detectedCategory, extraction.text),
           extractedText: extraction.text,
@@ -678,7 +680,7 @@ export default function ClientWorkspace({
     };
     updateDocument(document.id, {
       category: detectedCategory,
-      folder: folderPathForCategory(detectedCategory, activePeriod?.year ?? new Date().getFullYear(), activePeriod?.month ?? new Date().getMonth() + 1),
+      folder: document.folder ?? folderPathForCategory(detectedCategory, activePeriod?.year ?? new Date().getFullYear(), activePeriod?.month ?? new Date().getMonth() + 1, document.area),
       fields,
       extractedText,
       extractedDetails: updatedDocument.extractedDetails,

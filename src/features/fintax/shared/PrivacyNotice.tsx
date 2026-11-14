@@ -62,7 +62,7 @@ export default function PrivacyNotice({
         <section className="privacy-notice-card glass my-auto w-full rounded-2xl p-6 shadow-lg sm:p-9">
           <div className="privacy-notice-brand mb-6 flex justify-center sm:justify-start">
             <img
-              src={fintaxLogo}
+              src={(fintaxLogo as any)?.src || fintaxLogo}
               alt="FinTax Consulting"
               className="brand-logo h-auto w-44 max-w-full object-contain"
             />

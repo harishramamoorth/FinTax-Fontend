@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Building2, FileText, ShieldCheck, Users } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from '@/lib/navigation';
 import { api } from '@/services/api';
 import { Panel } from '@/components/ui/primitives';
 import { portalText, usePortalLanguage } from './portalLanguage';

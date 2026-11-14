@@ -193,7 +193,7 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     recordExport(exportable.map((document) => document.id), userName);
-    setNotice(`${fileName} downloaded. Intended placement: 03_Agenda\\${selected.year}\\${month}; this is a placeholder, not a live Agenda export.`);
+    setNotice(`${fileName} downloaded. Production target: the selected client’s SKR03 folder for ${selected.year}/${month}; this placeholder is not saved to Google Drive or validated against Agenda.`);
   };
 
   const downloadMonthlyReport = () => {

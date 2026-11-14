@@ -7,6 +7,10 @@ describe('monthly period storage helpers', () => {
     expect(folderPathForCategory('payroll', 2026, 10)).toBe('02_LoBu\\2026\\10');
     expect(folderPathForCategory('correspondence', 2026, 10)).toBe('00_Schriftverkehr\\2026\\10');
     expect(folderPathForCategory('contract', 2026, 10)).toBe('00_Schriftverkehr\\Gesellschaft');
+    expect(folderPathForCategory('bank_statement', 2026, 10, 'formation')).toBe('00_Schriftverkehr\\Gesellschaft');
+    expect(folderPathForCategory('other', 2026, 10, 'payroll')).toBe('02_LoBu\\2026\\10');
+    expect(folderPathForCategory('purchase_invoice', 2026, 10, 'correspondence')).toBe('00_Schriftverkehr\\2026\\10');
+    expect(folderPathForCategory('other', 2026, 10)).toBe('00_Schriftverkehr\\2026\\10');
   });
 
   it('requires an explicit reason before a required checklist item can be marked not applicable', () => {

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileText, LockKeyhole, Upload } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from '@/lib/navigation';
 import { api, ApiError } from '@/services/api';
 import { Button, Field, Input, Panel } from '@/components/ui/primitives';
 import type { FinTaxDocument } from '@/types/api';

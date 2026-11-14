@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Activity, CheckCircle2, Loader2, PlayCircle, XCircle } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from '@/lib/navigation';
 import clsx from 'clsx';
 import { api } from '@/services/api';
 import { Button, DemoBadge, EmptyState, ErrorState, Panel, PanelHeader, Skeleton, StatusBadge } from '@/components/ui/primitives';

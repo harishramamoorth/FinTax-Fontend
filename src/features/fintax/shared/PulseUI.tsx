@@ -23,14 +23,23 @@ const STEPS: {
   icon: LucideIcon;
   tag: (counts: Counts) => string;
 }[] = [
-  { number: 1, title: 'Client submissions', detail: 'Clients upload files to the selected reporting month.', screen: 'uploads', icon: Upload, tag: (counts) => `${counts.upload} files in demo` },
-  { number: 2, title: 'Extract & classify', detail: 'Local OCR suggests document types and fields.', screen: 'documents', icon: FileSearch, tag: (counts) => `${counts.extract} processing` },
-  { number: 3, title: 'Validation checks', detail: 'Check dates, totals, duplicates, and missing details.', screen: 'review', icon: ShieldCheck, tag: (counts) => `${counts.validate} need attention` },
-  { number: 4, title: 'Staff review', detail: 'Verify files, correct fields, or request client information.', screen: 'review', icon: ClipboardCheck, tag: (counts) => `${counts.review} ready to review` },
-  { number: 5, title: 'Accounting export', detail: 'Export approved accounting documents.', screen: 'exports', icon: ArrowDownToLine, tag: (counts) => `${counts.export} export-ready` },
+  { number: 1, title: 'Client period & upload', detail: 'Sign in, choose company/year/month, then upload formation, payroll, other or financial documents.', screen: 'uploads', icon: Upload, tag: (counts) => `${counts.upload} client files` },
+  { number: 2, title: 'Storage-only documents', detail: 'Target: formation, payroll and other documents go to Drive without conversion or accounting processing.', screen: 'documents', icon: FileSearch, tag: () => '3 storage-only areas' },
+  { number: 3, title: 'Server + AI financial processing', detail: 'Target: sync invoices and bank statements, extract and validate entries, and match payments once.', screen: 'documents', icon: ShieldCheck, tag: (counts) => `${counts.validate} need attention` },
+  { number: 4, title: 'Staff review & correction', detail: 'Compare originals and proposed entries; correct issues or request missing documents, then review again.', screen: 'review', icon: ClipboardCheck, tag: (counts) => `${counts.review} ready to review` },
+  { number: 5, title: 'Approve, save & import', detail: 'Target: save an approved CSV to the client SKR03 Drive folder; staff imports it into Agenda.', screen: 'exports', icon: ArrowDownToLine, tag: (counts) => `${counts.export} export-ready` },
 ];
 
 const cardStyle = 'rounded-3xl border border-white/90 bg-white/90 shadow-[0_18px_48px_-32px_rgba(40,70,140,.4)] backdrop-blur';
+const WORKFLOW_GUARANTEES = 'Production acceptance: client-scoped access · retry-safe Drive sync and processing · matched invoice payments counted once.';
+const WORKFLOW_DEMO_LIMITS = 'Current demo uses browser storage and local OCR; folder labels are metadata, not Google Drive folders. Company identity is fixed to the demo login. Drive/server sync, financial-only processing, payment matching, durable retry protection, client-specific SKR03 delivery, and real Agenda validation are not connected; exports are downloads only.';
+
+function WorkflowScopeNote() {
+  return <div className="space-y-2 border-t border-slate-100 px-4 py-3 sm:px-6">
+    <p className="text-[10px] font-medium leading-4 text-slate-700">{WORKFLOW_GUARANTEES}</p>
+    <p className="text-[10px] leading-4 text-slate-500">{WORKFLOW_DEMO_LIMITS}</p>
+  </div>;
+}
 
 export function PulseHero({
   badge, description, reviewCount, onIntake, onReview,
@@ -285,6 +294,7 @@ export function FlowDiagram({
           </motion.button>
         </div>
       )}
+      <WorkflowScopeNote />
     </div>
   );
 }
@@ -298,11 +308,11 @@ const STAFF_STEPS: {
   color: string;
   tag: (counts: Counts) => string;
 }[] = [
-  { number: 1, title: 'Client submissions', detail: 'Triage files clients submitted for the selected month.', screen: 'uploads', icon: Upload, color: '#84cc16', tag: (counts) => `${counts.upload} client files` },
-  { number: 2, title: 'Extract & classify', detail: 'Check the suggested type and locally extracted fields.', screen: 'documents', icon: FileSearch, color: '#10b981', tag: (counts) => `${counts.extract} processing` },
-  { number: 3, title: 'Validation checks', detail: 'Resolve date, amount, duplicate, or extraction warnings.', screen: 'review', icon: ShieldCheck, color: '#06b6d4', tag: (counts) => `${counts.validate} need attention` },
-  { number: 4, title: 'Staff review', detail: 'Verify the original, correct fields, or ask the client for details.', screen: 'review', icon: ClipboardCheck, color: '#2563eb', tag: (counts) => `${counts.review} ready to review` },
-  { number: 5, title: 'Accounting export', detail: 'Export approved accounting records for the selected period.', screen: 'exports', icon: ArrowDownToLine, color: '#7c3aed', tag: (counts) => `${counts.export} export-ready` },
+  { number: 1, title: 'Client period & upload', detail: 'Select company, year and month; upload formation, payroll, other or financial documents.', screen: 'uploads', icon: Upload, color: '#84cc16', tag: (counts) => `${counts.upload} client files` },
+  { number: 2, title: 'Storage-only documents', detail: 'Target: formation, payroll and other documents go to Drive without accounting processing.', screen: 'documents', icon: FileSearch, color: '#10b981', tag: () => '3 storage-only areas' },
+  { number: 3, title: 'Server + AI financial processing', detail: 'Target: sync invoices and statements, extract and validate entries, and match payments once.', screen: 'documents', icon: ShieldCheck, color: '#06b6d4', tag: (counts) => `${counts.validate} need attention` },
+  { number: 4, title: 'Staff review & correction', detail: 'Compare originals and proposed entries; correct issues or request missing documents, then review again.', screen: 'review', icon: ClipboardCheck, color: '#2563eb', tag: (counts) => `${counts.review} ready to review` },
+  { number: 5, title: 'Approve, save & import', detail: 'Target: save an approved CSV to the client SKR03 Drive folder; staff imports it into Agenda.', screen: 'exports', icon: ArrowDownToLine, color: '#7c3aed', tag: (counts) => `${counts.export} export-ready` },
 ];
 
 export function StaffWorkflow({
@@ -344,7 +354,7 @@ export function StaffWorkflow({
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Step {String(step.number).padStart(2, '0')}</span>
                   {next
                     ? <span className="rounded-full bg-cyan-700 px-2 py-0.5 text-[9px] font-semibold text-white">NEXT</span>
-                    : <span className="text-[10px] font-medium text-slate-400"> {step.number} / 5</span>}
+                    : <span className="text-[10px] font-medium text-slate-400"> {step.number} / {STAFF_STEPS.length}</span>}
                 </span>
                 <span className="relative col-start-1 row-start-2 grid size-9 place-items-center self-start rounded-full border-2 bg-white sm:size-11 xl:mt-3 xl:size-12 xl:self-auto" style={{ borderColor: `${step.color}70`, color: step.color }}>
                   {next && !reduceMotion && <motion.span aria-hidden="true" className="absolute inset-[-5px] rounded-full border border-cyan-500" animate={{ scale: [1, 1.35], opacity: [0.55, 0] }} transition={{ duration: 1.8, repeat: Infinity, ease: 'easeOut' }} />}
@@ -368,7 +378,7 @@ export function StaffWorkflow({
           <ClipboardCheck className="size-4" />Review queue ({reviewCount})
         </motion.button>
       </div>
-      <p className="px-4 pb-4 text-[10px] leading-4 text-slate-500 sm:px-6">Client submissions appear in the staff inbox; approved records are available to Admin for export. Demo files are processed in this browser—verify extracted values before approving.</p>
+      <WorkflowScopeNote />
     </div>
   );
 }

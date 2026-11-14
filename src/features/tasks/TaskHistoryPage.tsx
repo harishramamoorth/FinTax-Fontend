@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, ExternalLink, History, RotateCcw, Search, Square } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from '@/lib/navigation';
 import { api, errorMessage } from '@/services/api';
 import { Badge, Button, DemoBadge, EmptyState, ErrorState, Input, Panel, Select, Skeleton, StatusBadge } from '@/components/ui/primitives';
 import { Drawer } from '@/components/ui/overlays';

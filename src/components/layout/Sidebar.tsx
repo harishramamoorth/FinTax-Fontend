@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Activity, BarChart3, BookOpen, ChevronsLeft, ChevronsRight, GitBranch, History, LayoutDashboard, Network, Plus, Settings, X } from 'lucide-react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useNavigate } from '@/lib/navigation';
 import { useUiStore } from '@/stores/uiStore';
 import { useHealth } from '@/hooks/queries';
 import { Logo } from './Logo';

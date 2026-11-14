@@ -238,7 +238,7 @@ function LoginBrandHeader({ platform }: { platform: string }) {
     <header className="auth-login-header">
       <div className="auth-login-brand">
         <motion.img
-          src={fintaxLogo}
+          src={(fintaxLogo as any)?.src || fintaxLogo}
           alt="FinTax Consulting"
           whileHover={reduceMotion ? undefined : { scale: 1.02 }}
           className="brand-logo h-auto w-48 max-w-full object-contain"

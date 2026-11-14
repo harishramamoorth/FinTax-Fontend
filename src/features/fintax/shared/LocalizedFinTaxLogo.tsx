@@ -18,7 +18,7 @@ export default function LocalizedFinTaxLogo({
       dir="ltr"
     >
       <span className="fintax-localized-logo-mark" aria-hidden="true">
-        <img src={fintaxLogo} alt="" />
+        <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="" />
       </span>
       <span className="fintax-localized-logo-name" aria-hidden="true">
         <span>FinTax</span>

@@ -1,6 +1,6 @@
 import { Bell, CheckCheck, LogOut, Menu, Moon, Search, Sun, User } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from '@/lib/navigation';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { api } from '@/services/api';

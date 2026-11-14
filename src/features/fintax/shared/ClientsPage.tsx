@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Building2, Copy, Download, KeyRound, Plus, Search, Users } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from '@/lib/navigation';
 import { api, ApiError } from '@/services/api';
 import { Button, Field, Input, Panel } from '@/components/ui/primitives';
 import { Badge } from '@/components/ui/primitives';

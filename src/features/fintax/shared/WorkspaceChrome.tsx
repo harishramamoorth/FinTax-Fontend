@@ -143,7 +143,7 @@ export function NavDrawer<Id extends string>({
           className="fixed inset-y-0 start-0 z-50 flex w-[min(21rem,90vw)] origin-left flex-col border-e hairline bg-bg2 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] shadow-[20px_0_60px_-24px_rgba(15,23,42,.35)] lg:hidden"
         >
           <div className="flex items-center gap-3 border-b hairline pb-4">
-            <img src={fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-28 shrink-0 object-contain" />
+            <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-28 shrink-0 object-contain" />
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <span className="grid size-10 shrink-0 place-items-center rounded-full bg-cyan/10 text-xs font-bold text-cyan">
                 {userName.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase()}

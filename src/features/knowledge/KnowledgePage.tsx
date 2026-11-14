@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Eye, EyeOff, Plus, Search, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from '@/lib/navigation';
 import { api, errorMessage } from '@/services/api';
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Panel, Skeleton, Switch, Textarea } from '@/components/ui/primitives';
 import { ConfirmDialog, Modal } from '@/components/ui/overlays';

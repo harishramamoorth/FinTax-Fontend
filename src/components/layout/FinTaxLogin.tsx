@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Building2, BriefcaseBusiness, KeyRound, Languages, LockKeyhole, ShieldCheck } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link } from '@/lib/navigation';
 import { api, ApiError } from '@/services/api';
 import { Button, Field, Input } from '@/components/ui/primitives';
 import type { FinTaxUser } from '@/types/api';
@@ -49,7 +49,7 @@ export function FinTaxLogin({ user, onSignedIn }: { user?: FinTaxUser; onSignedI
         <section className="glass w-full rounded-2xl p-6 sm:p-9">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div><img src={fintaxLogo} alt={t('consulting')} className="brand-logo h-auto w-44 max-w-full object-contain" /><p className="mt-1 text-xs text-muted">{t('loadingSignIn')}</p></div>
+              <div><img src={(fintaxLogo as any)?.src || fintaxLogo} alt={t('consulting')} className="brand-logo h-auto w-44 max-w-full object-contain" /><p className="mt-1 text-xs text-muted">{t('loadingSignIn')}</p></div>
             </div>
             <label className="inline-flex items-center gap-1.5">
               <Languages className="size-4 text-muted" />

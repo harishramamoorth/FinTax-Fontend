@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Play, RotateCcw, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from '@/lib/navigation';
 import { api, errorMessage } from '@/services/api';
 import { useExecutionStore } from '@/stores/executionStore';
 import { useUiStore } from '@/stores/uiStore';

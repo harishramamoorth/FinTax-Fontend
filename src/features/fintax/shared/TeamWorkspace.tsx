@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from '@/lib/navigation';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownToLine, ArrowRight, BadgeCheck, Banknote, Building2, CalendarDays,
@@ -20,7 +20,8 @@ import ClientsPage from './ClientsPage';
 import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoAuditEvent, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment, type DemoWorkspaceSettings } from '@/stores/demoDocumentsStore';
 import StatFlow from './StatFlow';
 import { BottomBar, CountUp, DocCards, NavDrawer, PALETTE, type NavEntry } from './WorkspaceChrome';
-import { FlowDiagram, PulseHero, StaffWorkflow } from './PulseUI';
+import { PulseHero, StaffWorkflow } from './PulseUI';
+import FlowDiagram from './TargetWorkflowDiagram';
 import MonthSubmissionsPanel from './MonthSubmissionsPanel';
 import { clientUploadsVisibleToStaff, demoClientIdentityById, documentsVisibleTo } from './storage/selectors';
 import { CLIENT_DOCUMENT_SECTIONS, documentsInClientSection, type ClientDocumentSectionId } from './clientDocumentSections';
@@ -520,7 +521,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       <header className={`workspace-topbar sticky top-0 z-20 ${role === 'admin' ? 'border-0 bg-transparent px-2 pt-2 sm:px-4' : 'border-b hairline bg-bg2/95'}`}>
         <div className={`workspace-topbar-card mx-auto flex max-w-[1500px] items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3 ${role === 'admin' ? 'flex-wrap rounded-[1.4rem] border border-white/90 bg-white/90 shadow-[0_18px_45px_-34px_rgba(30,41,59,.45)] backdrop-blur-xl' : ''}`}>
           <button type="button" className="grid size-10 shrink-0 place-items-center rounded-xl border hairline lg:hidden" aria-label="Open navigation" aria-controls="demo-mobile-navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}><Menu className="size-4" /></button>
-          <img src={fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-36 shrink-0 object-contain" />
+          <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-36 shrink-0 object-contain" />
           <div className="workspace-topbar-brand min-w-0 flex-1"><p className="truncate font-semibold leading-tight">Client operations workspace</p></div>
           {role === 'admin' && <nav aria-label="Quick workspace navigation" className="hidden items-center gap-0.5 rounded-full bg-slate-100/80 p-1 xl:flex">
             {(['overview', 'uploads', 'review', 'clients'] as Screen[]).map((item) => (
@@ -753,7 +754,7 @@ function StaffSidebar({ screen, userName, reviewCount, uploadCount, questionCoun
   return (
     <aside id="demo-navigation" className="sticky top-[88px] hidden h-[calc(100dvh-112px)] min-h-[480px] flex-col rounded-2xl border border-slate-200/80 bg-white p-3 shadow-[0_16px_40px_-32px_rgba(15,23,42,.35)] lg:flex">
       <div className="flex items-center gap-2 border-b border-slate-100 px-1 pb-3">
-        <img src={fintaxLogo} alt="FinTax Consulting" className="h-auto w-[104px] shrink-0 object-contain" />
+        <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="h-auto w-[104px] shrink-0 object-contain" />
         <span className="ml-auto rounded-full bg-cyan/8 px-2 py-1 text-[9px] font-semibold uppercase tracking-wide text-cyan">Staff</span>
       </div>
 
@@ -852,7 +853,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
   return (
     <aside id="demo-navigation" className={`sticky top-[76px] hidden h-[calc(100dvh-96px)] min-h-[460px] flex-col rounded-[1.35rem] border border-white/90 bg-white/85 p-2.5 shadow-[0_20px_55px_-38px_rgba(30,41,59,.4)] backdrop-blur-xl lg:flex ${collapsed ? 'items-center' : ''}`}>
       <div className={`flex items-center ${collapsed ? 'min-h-[72px] flex-col justify-center gap-1' : 'min-h-11 gap-2 px-1'}`}>
-        <img src={fintaxLogo} alt="FinTax Consulting" className={`brand-logo h-auto max-w-full object-contain ${collapsed ? 'w-10' : 'w-36 flex-1'}`} />
+        <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className={`brand-logo h-auto max-w-full object-contain ${collapsed ? 'w-10' : 'w-36 flex-1'}`} />
         <button type="button" onClick={onToggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} className="grid size-8 shrink-0 place-items-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900">
           <ChevronRight className={`size-4 transition-transform ${collapsed ? '' : 'rotate-180'}`} />
         </button>
@@ -1012,7 +1013,7 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
     <div className={`grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 ${role === 'admin' ? 'xl:grid-cols-[minmax(0,1.3fr)_minmax(280px,.7fr)]' : ''}`}>
       <div className={role === 'admin' ? `admin-mobile-overview-panel admin-mobile-workflow ${adminPanel === 'workflow' ? 'is-selected' : ''}` : 'order-2 min-w-0'}>
       <Panel className={role === 'admin' ? 'admin-mobile-workflow-card overflow-hidden !rounded-3xl !border-white/80 !bg-white/80 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : 'staff-workflow-panel overflow-hidden !rounded-3xl !border-slate-200 !bg-white shadow-sm'}>
-        <div className={`staff-workflow-heading flex items-center justify-between border-b hairline ${role === 'admin' ? 'px-5 py-4' : ''}`}><div><h2 className="font-semibold">Document workflow</h2><p className="mt-1 text-xs text-muted">{role === 'admin' ? 'Client files move from upload through staff review to accounting export. Counts include samples and browser uploads.' : 'Tap a step to open its queue. Track client files from intake through review and export.'}</p></div></div>
+        <div className={`staff-workflow-heading flex items-center justify-between border-b hairline ${role === 'admin' ? 'px-5 py-4' : ''}`}><div><h2 className="font-semibold">Target monthly workflow</h2><p className="mt-1 text-xs text-muted">The production flow requested by the team, from client period selection to client-specific SKR03 export. Each step opens its related workspace.</p></div></div>
         {role === 'admin' ? (
           <div className="p-2 sm:p-4">
             <FlowDiagram

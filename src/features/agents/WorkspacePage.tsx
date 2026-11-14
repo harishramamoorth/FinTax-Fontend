@@ -1,6 +1,6 @@
 import { Network } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams } from '@/lib/navigation';
 import { useExecutionStore } from '@/stores/executionStore';
 import { Badge, DemoBadge, Panel, PanelHeader, ProgressBar, StatusBadge } from '@/components/ui/primitives';
 import { useHealth, useWorkflows } from '@/hooks/queries';

@@ -15,11 +15,20 @@ export function createMonthlyChecklist(): ChecklistItem[] {
   return DEFAULT_CHECKLIST.map((item) => ({ ...item, state: 'missing' }));
 }
 
-export function folderPathForCategory(category: DemoCategory, year: number, month: number): string {
+export function folderPathForCategory(
+  category: DemoCategory,
+  year: number,
+  month: number,
+  area?: 'formation' | 'payroll' | 'accounting' | 'correspondence',
+): string {
   const period = `${year}\\${String(month).padStart(2, '0')}`;
+  if (area === 'formation') return '00_Schriftverkehr\\Gesellschaft';
+  if (area === 'payroll') return `02_LoBu\\${period}`;
+  if (area === 'accounting') return `01_FiBu\\${period}`;
+  if (area === 'correspondence') return `00_Schriftverkehr\\${period}`;
   if (['payroll', 'timesheet', 'sick_note', 'employee_record'].includes(category)) return `02_LoBu\\${period}`;
   if (['company_formation', 'commercial_register', 'contract', 'identity_document'].includes(category)) return '00_Schriftverkehr\\Gesellschaft';
-  if (['correspondence', 'other_correspondence'].includes(category)) return `00_Schriftverkehr\\${period}`;
+  if (['correspondence', 'other_correspondence', 'other'].includes(category)) return `00_Schriftverkehr\\${period}`;
   return `01_FiBu\\${period}`;
 }
 

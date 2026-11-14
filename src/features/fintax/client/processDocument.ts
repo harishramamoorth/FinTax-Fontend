@@ -1,11 +1,10 @@
 import * as pdfjs from 'pdfjs-dist';
 import { unzipSync } from 'fflate';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import tesseractWorkerUrl from 'tesseract.js/src/worker-script/browser/index.js?worker&url';
-import tesseractCoreUrl from 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url';
 import { emptyDemoFields, extractDemoFields, type DemoFields } from '../shared/demoWorkflow';
 
-pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+if (typeof window !== 'undefined') {
+  pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version || '4.10.38'}/build/pdf.worker.min.mjs`;
+}
 
 export interface ExtractedPage {
   page: number;
@@ -47,8 +46,6 @@ function throwIfAborted(signal?: AbortSignal): void {
 async function createOcrWorker(language: OcrLanguage, onProgress: ProgressCallback) {
   const { createWorker, OEM } = await import('tesseract.js');
   return createWorker(language, OEM.LSTM_ONLY, {
-    corePath: tesseractCoreUrl,
-    workerPath: tesseractWorkerUrl,
     workerBlobURL: false,
     langPath: '/tessdata',
     gzip: false,
