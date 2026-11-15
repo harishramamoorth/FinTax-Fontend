@@ -849,7 +849,7 @@ The original file is not available in this browser session.
               type="button"
               onClick={onBack}
               className="flex size-8 sm:size-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition shrink-0 mt-0.5 sm:mt-0"
-              title="Back to Monthly Dashboard"
+              title={t3(portalLang, 'Back to Monthly Dashboard', 'Zurück zur Monatsübersicht', 'العودة إلى لوحة التحكم')}
             >
               <ArrowLeft className="size-4" />
             </button>
@@ -860,14 +860,14 @@ The original file is not available in this browser session.
                 <FolderOpen className="size-4" />
               </span>
               <h2 className="text-sm sm:text-base font-bold text-slate-900 break-words leading-tight">
-                Document Register & Vault
+                {t3(portalLang, 'Document Register & Vault', 'Belegregister & Archiv', 'سجل المستندات والخزينة')}
               </h2>
               <span className="rounded-full bg-sky-100 px-2 py-0.2 text-[10px] font-bold text-[#0B7F99]">
-                {documents.length} Files
+                {documents.length} {t3(portalLang, 'Files', 'Dateien', 'ملفات')}
               </span>
             </div>
             <p className="mt-0.5 text-[11px] sm:text-xs text-slate-500 leading-relaxed line-clamp-2 sm:line-clamp-none">
-              {companyName} &bull; Search, inspect, filter, and download all uploaded records across periods.
+              {companyName} &bull; {t3(portalLang, 'Search, inspect, filter, and download all uploaded records across periods.', 'Durchsuchen, prüfen, filtern und herunterladen aller Belege über alle Zeiträume hinweg.', 'البحث والتدقيق والفلترة وتنزيل كافة السجلات المرفوعة عبر جميع الفترات.')}
             </p>
           </div>
         </div>
@@ -884,7 +884,7 @@ The original file is not available in this browser session.
             }`}
           >
             <Layers className="size-3.5" />
-            <span>Group by Month</span>
+            <span>{t3(portalLang, 'Group by Month', 'Nach Monat gruppieren', 'تجميع حسب الشهر')}</span>
           </button>
 
           {onOpenUploadTab && (
@@ -895,7 +895,7 @@ The original file is not available in this browser session.
               className="flex-1 sm:flex-initial justify-center rounded-xl text-xs bg-[#0B7F99] hover:bg-[#096A80] text-white font-bold h-9"
               icon={<Upload className="size-3.5" />}
             >
-              Upload Files
+              {t3(portalLang, 'Upload Files', 'Dateien hochladen', 'رفع ملفات')}
             </Button>
           )}
         </div>
@@ -908,20 +908,20 @@ The original file is not available in this browser session.
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
               <GitBranch className="size-3.5 text-[#0B7F99]" />
-              Filter by Workflow Stage
+              {t3(portalLang, 'Filter by Workflow Stage', 'Nach Workflow-Stufe filtern', 'الفلترة حسب مرحلة سير العمل')}
             </span>
             <span className="hidden sm:inline text-[11px] text-slate-400 font-medium">
-              Click any stage to filter
+              {t3(portalLang, 'Click any stage to filter', 'Klicken zum Filtern', 'انقر على أي مرحلة للفلترة')}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pb-1">
             {[
-              { id: 'all', label: 'All Documents', mobileLabel: 'All Documents', count: counts.all, icon: Layers, tone: 'default' },
-              { id: 'approved', label: 'Stage 5: Approved Agenda CSV', mobileLabel: 'Approved CSV', count: counts.approved, icon: CheckCircle2, tone: 'emerald' },
-              { id: 'review', label: 'Stage 4: Staff Review', mobileLabel: 'Staff Review', count: counts.review, icon: Clock, tone: 'amber' },
-              { id: 'attention', label: 'Stage 4: Action Required', mobileLabel: 'Action Required', count: counts.attention, icon: AlertTriangle, tone: 'rose' },
-              { id: 'processing', label: 'Stage 3: Processing & Intake', mobileLabel: 'Processing', count: counts.processing, icon: RotateCw, tone: 'sky' },
-              { id: 'vault', label: 'Cloud Vault', mobileLabel: 'Cloud Vault', count: counts.vault, icon: HardDrive, tone: 'slate' },
+              { id: 'all', label: t3(portalLang, 'All Documents', 'Alle Dokumente', 'جميع المستندات'), mobileLabel: t3(portalLang, 'All Documents', 'Alle Dokumente', 'جميع المستندات'), count: counts.all, icon: Layers, tone: 'default' },
+              { id: 'approved', label: t3(portalLang, 'Stage 5: Approved Agenda CSV', 'Stufe 5: Freigegebene Agenda-CSV', 'المرحلة 5: ملف CSV معتمد'), mobileLabel: t3(portalLang, 'Approved CSV', 'Freigegebene CSV', 'ملف CSV معتمد'), count: counts.approved, icon: CheckCircle2, tone: 'emerald' },
+              { id: 'review', label: t3(portalLang, 'Stage 4: Staff Review', 'Stufe 4: FinTax-Prüfung', 'المرحلة 4: مراجعة الفريق'), mobileLabel: t3(portalLang, 'Staff Review', 'In Prüfung', 'مراجعة الفريق'), count: counts.review, icon: Clock, tone: 'amber' },
+              { id: 'attention', label: t3(portalLang, 'Stage 4: Action Required', 'Stufe 4: Handlung erforderlich', 'المرحلة 4: مطلوب إجراء'), mobileLabel: t3(portalLang, 'Action Required', 'Handlung nötig', 'مطلوب إجراء'), count: counts.attention, icon: AlertTriangle, tone: 'rose' },
+              { id: 'processing', label: t3(portalLang, 'Stage 3: Processing & Intake', 'Stufe 3: In Erfassung & OCR', 'المرحلة 3: قيد المعالجة والاستلام'), mobileLabel: t3(portalLang, 'Processing', 'In Erfassung', 'قيد المعالجة'), count: counts.processing, icon: RotateCw, tone: 'sky' },
+              { id: 'vault', label: t3(portalLang, 'Cloud Vault', 'Cloud-Tresor', 'الخزينة السحابية'), mobileLabel: t3(portalLang, 'Cloud Vault', 'Cloud-Tresor', 'الخزينة السحابية'), count: counts.vault, icon: HardDrive, tone: 'slate' },
             ].map((st) => {
               const Icon = st.icon;
               const isSelected = selectedStatus === st.id;
@@ -977,17 +977,17 @@ The original file is not available in this browser session.
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
               <FolderOpen className="size-3.5 text-[#0B7F99]" />
-              Filter by Functional Area
+              {t3(portalLang, 'Filter by Functional Area', 'Nach Funktionsbereich filtern', 'الفلترة حسب المجال الوظيفي')}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pb-1">
             {[
-              { id: 'all', label: 'All Functional Areas', mobileLabel: 'All Areas', count: counts.all, icon: Layers },
-              { id: 'invoices', label: 'Invoices & Receipts', mobileLabel: 'Invoices', count: counts.invoices, icon: Receipt },
-              { id: 'bank', label: 'Bank Statements', mobileLabel: 'Bank', count: counts.bank, icon: Building2 },
-              { id: 'payroll', label: 'Payroll & HR', mobileLabel: 'Payroll', count: counts.payroll, icon: Users },
-              { id: 'formation', label: 'Company Formation', mobileLabel: 'Formation', count: counts.formation, icon: FileCheck2 },
-              { id: 'correspondence', label: 'Authority Letters', mobileLabel: 'Letters', count: counts.correspondence, icon: FileText },
+              { id: 'all', label: t3(portalLang, 'All Functional Areas', 'Alle Bereiche', 'كافة المجالات'), mobileLabel: t3(portalLang, 'All Areas', 'Alle Bereiche', 'كافة المجالات'), count: counts.all, icon: Layers },
+              { id: 'invoices', label: t3(portalLang, 'Invoices & Receipts', 'Rechnungen & Belege', 'الفواتير والإيصالات'), mobileLabel: t3(portalLang, 'Invoices', 'Rechnungen', 'الفواتير'), count: counts.invoices, icon: Receipt },
+              { id: 'bank', label: t3(portalLang, 'Bank Statements', 'Kontoauszüge', 'كشوف الحسابات'), mobileLabel: t3(portalLang, 'Bank', 'Kontoauszüge', 'البنك'), count: counts.bank, icon: Building2 },
+              { id: 'payroll', label: t3(portalLang, 'Payroll & HR', 'Lohn & Personal', 'الرواتب والأجور'), mobileLabel: t3(portalLang, 'Payroll', 'Lohnbuchhaltung', 'الرواتب'), count: counts.payroll, icon: Users },
+              { id: 'formation', label: t3(portalLang, 'Company Formation', 'Unternehmensgründung', 'تأسيس الشركة'), mobileLabel: t3(portalLang, 'Formation', 'Gründung', 'التأسيس'), count: counts.formation, icon: FileCheck2 },
+              { id: 'correspondence', label: t3(portalLang, 'Authority Letters', 'Behördenschreiben', 'المراسلات الرسمية'), mobileLabel: t3(portalLang, 'Letters', 'Schreiben', 'الخطابات'), count: counts.correspondence, icon: FileText },
             ].map((cat) => {
               const Icon = cat.icon;
               const isSelected = selectedCategory === cat.id;
@@ -1030,7 +1030,7 @@ The original file is not available in this browser session.
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              placeholder="Search file name, supplier, invoice #..."
+              placeholder={t3(portalLang, 'Search file name, supplier, invoice #...', 'Dateiname, Lieferant, Rechnungsnummer suchen...', 'البحث باسم الملف، المورد، رقم الفاتورة...')}
               className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-9 pr-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B7F99] focus:bg-white focus:outline-none"
             />
             {searchQuery && (
@@ -1041,7 +1041,7 @@ The original file is not available in this browser session.
                   setCurrentPage(1);
                 }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                title="Clear search"
+                title={t3(portalLang, 'Clear search', 'Suche leeren', 'مسح البحث')}
               >
                 <X className="size-3" />
               </button>
@@ -1060,10 +1060,10 @@ The original file is not available in this browser session.
                 aria-label="Filter by month"
                 className="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
               >
-                <option value="all">All Months</option>
+                <option value="all">{t3(portalLang, 'All Months', 'Alle Monate', 'جميع الأشهر')}</option>
                 {MONTH_NAMES.map((month, index) => (
                   <option key={month} value={String(index + 1).padStart(2, '0')}>
-                    {month}
+                    {localizeMonthName(month, portalLang)}
                   </option>
                 ))}
               </select>
@@ -1081,7 +1081,7 @@ The original file is not available in this browser session.
               aria-label="Filter by year"
               className="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
             >
-              <option value="all">All Years</option>
+              <option value="all">{t3(portalLang, 'All Years', 'Alle Jahre', 'جميع السنوات')}</option>
               {availableYears.map((year) => (
                 <option key={year} value={year}>{year}</option>
               ))}
@@ -1103,11 +1103,11 @@ The original file is not available in this browser session.
                 aria-label="Filter by gross amount"
                 className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
               >
-                <option value="all">All Amounts</option>
-                <option value="under500">Under 500</option>
-                <option value="500to2500">500-2500</option>
-                <option value="over2500">&gt;2500</option>
-                <option value="zero">0</option>
+                <option value="all">{t3(portalLang, 'All Amounts', 'Alle Beträge', 'كافة المبالغ')}</option>
+                <option value="under500">&lt; 500 €</option>
+                <option value="500to2500">500 € – 2500 €</option>
+                <option value="over2500">&gt; 2500 €</option>
+                <option value="zero">0 €</option>
               </select>
             </div>
           </div>
@@ -1125,7 +1125,15 @@ The original file is not available in this browser session.
                 className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
               >
                 {DOCUMENT_SORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
+                  <option key={option.value} value={option.value}>
+                    {option.value === 'newest' ? t3(portalLang, 'Upload date: newest', 'Upload-Datum: neueste', 'تاريخ الرفع: الأحدث') :
+                     option.value === 'oldest' ? t3(portalLang, 'Upload date: oldest', 'Upload-Datum: älteste', 'تاريخ الرفع: الأقدم') :
+                     option.value === 'date_desc' ? t3(portalLang, 'Document date: newest', 'Belegdatum: neueste', 'تاريخ المستند: الأحدث') :
+                     option.value === 'date_asc' ? t3(portalLang, 'Document date: oldest', 'Belegdatum: älteste', 'تاريخ المستند: الأقدم') :
+                     option.value === 'amount_desc' ? t3(portalLang, 'Amount: highest first', 'Betrag: höchster zuerst', 'المبلغ: الأعلى أولاً') :
+                     option.value === 'amount_asc' ? t3(portalLang, 'Amount: lowest first', 'Betrag: niedrigster zuerst', 'المبلغ: الأقل أولاً') :
+                     t3(portalLang, 'File name: A–Z', 'Dateiname: A–Z', 'اسم الملف: أ–ي')}
+                  </option>
                 ))}
               </select>
             </div>
@@ -1136,13 +1144,13 @@ The original file is not available in this browser session.
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-slate-100 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-semibold text-slate-500 mr-1">
-              Active Filters:
+              {t3(portalLang, 'Active Filters:', 'Aktive Filter:', 'المرشحات النشطة:')}
             </span>
 
             {/* Active Tag: Search */}
             {searchQuery && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-xs font-medium text-[#0B7F99] border border-sky-200">
-                <span>Search: "{searchQuery}"</span>
+                <span>{t3(portalLang, 'Search:', 'Suche:', 'بحث:')} "{searchQuery}"</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -1160,16 +1168,16 @@ The original file is not available in this browser session.
             {selectedStatus !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800 border border-slate-200">
                 <span>
-                  Stage:{' '}
+                  {t3(portalLang, 'Stage:', 'Stufe:', 'المرحلة:')}{' '}
                   {selectedStatus === 'approved'
-                    ? 'Approved Agenda CSV'
+                    ? t3(portalLang, 'Approved Agenda CSV', 'Freigegebene Agenda-CSV', 'ملف CSV معتمد')
                     : selectedStatus === 'review'
-                    ? 'Staff Review'
+                    ? t3(portalLang, 'Staff Review', 'FinTax-Prüfung', 'مراجعة الفريق')
                     : selectedStatus === 'attention'
-                    ? 'Action Required'
+                    ? t3(portalLang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')
                     : selectedStatus === 'processing'
-                    ? 'Processing & Intake'
-                    : 'Cloud Vault'}
+                    ? t3(portalLang, 'Processing & Intake', 'In Erfassung & OCR', 'قيد المعالجة والاستلام')
+                    : t3(portalLang, 'Cloud Vault', 'Cloud-Tresor', 'الخزينة السحابية')}
                 </span>
                 <button
                   type="button"
@@ -1188,16 +1196,16 @@ The original file is not available in this browser session.
             {selectedCategory !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800 border border-slate-200">
                 <span>
-                  Area:{' '}
+                  {t3(portalLang, 'Area:', 'Bereich:', 'المجال:')}{' '}
                   {selectedCategory === 'invoices'
-                    ? 'Invoices'
+                    ? t3(portalLang, 'Invoices', 'Rechnungen', 'الفواتير')
                     : selectedCategory === 'bank'
-                    ? 'Bank Statements'
+                    ? t3(portalLang, 'Bank Statements', 'Kontoauszüge', 'كشوف الحسابات')
                     : selectedCategory === 'payroll'
-                    ? 'Payroll'
+                    ? t3(portalLang, 'Payroll', 'Lohnbuchhaltung', 'الرواتب')
                     : selectedCategory === 'formation'
-                    ? 'Formation'
-                    : 'Correspondence'}
+                    ? t3(portalLang, 'Formation', 'Gründung', 'التأسيس')
+                    : t3(portalLang, 'Correspondence', 'Schriftverkehr', 'المراسلات')}
                 </span>
                 <button
                   type="button"
@@ -1215,7 +1223,7 @@ The original file is not available in this browser session.
             {/* Active Tag: Month */}
             {selectedMonth !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-800 border border-sky-200">
-                <span>Month: {MONTH_NAMES[Number(selectedMonth) - 1]}</span>
+                <span>{t3(portalLang, 'Month:', 'Monat:', 'الشهر:')} {localizeMonthName(MONTH_NAMES[Number(selectedMonth) - 1], portalLang)}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -1231,7 +1239,7 @@ The original file is not available in this browser session.
 
             {selectedYear !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-800 border border-sky-200">
-                <span>Year: {selectedYear}</span>
+                <span>{t3(portalLang, 'Year:', 'Jahr:', 'السنة:')} {selectedYear}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -1250,14 +1258,14 @@ The original file is not available in this browser session.
             {amountFilter !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800 border border-slate-200">
                 <span>
-                  Amount:{' '}
+                  {t3(portalLang, 'Amount:', 'Betrag:', 'المبلغ:')}{' '}
                   {amountFilter === 'under500'
-                    ? '< 500'
+                    ? '< 500 €'
                     : amountFilter === '500to2500'
-                    ? '500-2500'
+                    ? '500 € – 2500 €'
                     : amountFilter === 'over2500'
-                    ? '>2500'
-                    : '0'}
+                    ? '> 2500 €'
+                    : '0 €'}
                 </span>
                 <button
                   type="button"
@@ -1279,25 +1287,27 @@ The original file is not available in this browser session.
                 onClick={handleResetFilters}
                 className="text-xs font-bold text-rose-600 hover:text-rose-800 underline ml-1"
               >
-                Clear all filters
+                {t3(portalLang, 'Clear all filters', 'Alle Filter zurücksetzen', 'مسح كافة المرشحات')}
               </button>
             ) : (
-              <span className="text-xs text-slate-400 italic">None applied</span>
+              <span className="text-xs text-slate-400 italic">{t3(portalLang, 'None applied', 'Keine aktiv', 'لا توجد مرشحات')}</span>
             )}
           </div>
 
           {/* Results Counter & Gross Sum in View */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-medium text-slate-600">
             <span>
-              Showing <span className="font-bold text-slate-900">{filteredDocuments.length}</span> of {documents.length} files
+              {t3(portalLang, 'Showing', 'Angezeigt:', 'عرض')}{' '}
+              <span className="font-bold text-slate-900">{filteredDocuments.length}</span>{' '}
+              {t3(portalLang, 'of', 'von', 'من')} {documents.length} {t3(portalLang, 'files', 'Dateien', 'ملفات')}
             </span>
             {counts.totalGrossSum > 0 && (
               <>
                 <span className="text-slate-300">|</span>
                 <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                   {counts.mixedCurrencies
-                    ? 'Multiple currencies · totals not combined'
-                    : `Total Value: ${counts.totalCurrency ? `${counts.totalCurrency} ` : ''}${counts.totalGrossSum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    ? t3(portalLang, 'Multiple currencies · totals not combined', 'Mehrere Währungen · Summen nicht kombiniert', 'عملات متعددة · لم يتم دمج المجاميع')
+                    : `${t3(portalLang, 'Total Value:', 'Gesamtwert:', 'القيمة الإجمالية:')} ${counts.totalCurrency ? `${counts.totalCurrency} ` : ''}${counts.totalGrossSum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                 </span>
               </>
             )}
@@ -1312,12 +1322,14 @@ The original file is not available in this browser session.
             <Filter className="size-6" />
           </div>
           <h3 className="text-sm font-bold text-slate-900">
-            {documents.length === 0 ? 'No documents available yet' : 'No documents match the active filters'}
+            {documents.length === 0
+              ? t3(portalLang, 'No documents available yet', 'Noch keine Dokumente vorhanden', 'لا توجد مستندات متاحة بعد')
+              : t3(portalLang, 'No documents match the active filters', 'Keine Dokumente entsprechen den aktiven Filtern', 'لا توجد مستندات تطابق المرشحات')}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             {documents.length === 0
-              ? 'Documents uploaded for this company will appear here when available.'
-              : 'Try changing your search, month, year, or workflow filters.'}
+              ? t3(portalLang, 'Documents uploaded for this company will appear here when available.', 'Für dieses Unternehmen hochgeladene Dokumente erscheinen hier.', 'ستظهر المستندات المرفوعة لهذه الشركة هنا عند توفرها.')
+              : t3(portalLang, 'Try changing your search, month, year, or workflow filters.', 'Versuchen Sie, Suche, Monat, Jahr oder Workflow-Filter anzupassen.', 'جرّب تعديل البحث أو الشهر أو السنة أو مرشحات سير العمل.')}
           </p>
           <div className="pt-2 flex flex-col sm:flex-row justify-center gap-2">
             <Button
@@ -1327,7 +1339,7 @@ The original file is not available in this browser session.
               className="w-full sm:w-auto justify-center rounded-xl text-xs font-bold border-slate-300"
               icon={<RefreshCw className="size-3.5" />}
             >
-              Reset All Filters
+              {t3(portalLang, 'Reset All Filters', 'Alle Filter zurücksetzen', 'إعادة تعيين المرشحات')}
             </Button>
             {onOpenUploadTab && (
               <Button
@@ -1337,7 +1349,7 @@ The original file is not available in this browser session.
                 className="w-full sm:w-auto justify-center rounded-xl text-xs bg-[#0B7F99] text-white font-bold"
                 icon={<Upload className="size-3.5" />}
               >
-                Upload Documents
+                {t3(portalLang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات')}
               </Button>
             )}
           </div>
@@ -1365,6 +1377,7 @@ The original file is not available in this browser session.
                     key={doc.id}
                     doc={doc}
                     companyName={companyName}
+                    portalLang={portalLang}
                     onPreview={() => setPreviewDoc(doc)}
                     onDownload={() => handleDownload(doc)}
                     onReplace={() => onReplaceDocument?.(doc)}
@@ -1383,6 +1396,7 @@ The original file is not available in this browser session.
                 key={doc.id}
                 doc={doc}
                 companyName={companyName}
+                portalLang={portalLang}
                 onPreview={() => setPreviewDoc(doc)}
                 onDownload={() => handleDownload(doc)}
                 onReplace={() => onReplaceDocument?.(doc)}
@@ -1755,12 +1769,14 @@ The original file is not available in this browser session.
 function DocumentRow({
   doc,
   companyName,
+  portalLang = 'en',
   onPreview,
   onDownload,
   onReplace,
 }: {
   doc: DemoDocument;
   companyName: string;
+  portalLang?: 'en' | 'de' | 'ar';
   onPreview: () => void;
   onDownload: () => void;
   onReplace: () => void;
@@ -1795,7 +1811,7 @@ function DocumentRow({
             )}
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] text-slate-500 mt-0.5 flex-wrap">
-            <span className="truncate max-w-[120px] sm:max-w-none">{doc.fields?.counterparty || doc.category.replace(/_/g, ' ')}</span>
+            <span className="truncate max-w-[120px] sm:max-w-none">{doc.fields?.counterparty || portalCategory(portalLang, doc.category)}</span>
             <span>&bull;</span>
             <span>{(doc.sizeBytes / 1024).toFixed(1)} KB</span>
             <span>&bull;</span>
@@ -1822,33 +1838,33 @@ function DocumentRow({
                 : <AlertTriangle className="size-3 text-rose-600" />}
               <span>
                 {doc.status === 'password_required'
-                  ? 'Password Required'
+                  ? t3(portalLang, 'Password Required', 'Passwort erforderlich', 'كلمة المرور مطلوبة')
                   : doc.status === 'needs_information'
-                  ? 'Info Required'
+                  ? t3(portalLang, 'Info Required', 'Angaben nötig', 'مطلوب معلومات')
                   : doc.status === 'rejected'
-                  ? 'Replacement Needed'
-                  : 'Correction Needed'}
+                  ? t3(portalLang, 'Replacement Needed', 'Ersatz nötig', 'مطلوب بديل')
+                  : t3(portalLang, 'Correction Needed', 'Korrektur nötig', 'مطلوب تصحيح')}
               </span>
             </span>
           ) : !wf.isFinancial ? (
             <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
               <HardDrive className="size-3 text-slate-500" />
-              <span>Cloud Vault</span>
+              <span>{t3(portalLang, 'Cloud Vault', 'Cloud-Tresor', 'الخزينة السحابية')}</span>
             </span>
           ) : wf.tone === 'approved' ? (
             <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 ring-1 ring-emerald-200">
               <CheckCircle2 className="size-3 text-emerald-600" />
-              <span>Approved CSV</span>
+              <span>{t3(portalLang, 'Approved CSV', 'Freigegebene CSV', 'ملف CSV معتمد')}</span>
             </span>
           ) : wf.tone === 'review' ? (
             <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
               <Clock className="size-3 text-amber-600" />
-              <span>Staff Review</span>
+              <span>{t3(portalLang, 'Staff Review', 'In Prüfung', 'مراجعة الفريق')}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800 ring-1 ring-sky-200">
               <RotateCw className="size-3 text-sky-600 animate-spin" />
-              <span>Intake ({Math.round(doc.confidence * 100)}%)</span>
+              <span>{t3(portalLang, 'Intake', 'Erfassung', 'استلام')} ({Math.round(doc.confidence * 100)}%)</span>
             </span>
           )}
         </div>
@@ -1862,7 +1878,9 @@ function DocumentRow({
               className="rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold h-8 px-2.5"
               icon={doc.status === 'password_required' ? <Lock className="size-3" /> : <AlertTriangle className="size-3" />}
             >
-              {doc.status === 'password_required' ? 'Upload Copy' : 'Replace'}
+              {doc.status === 'password_required'
+                ? t3(portalLang, 'Upload Copy', 'Kopie hochladen', 'رفع نسخة')
+                : t3(portalLang, 'Replace', 'Ersetzen', 'استبدال')}
             </Button>
           ) : null}
 
@@ -1870,7 +1888,7 @@ function DocumentRow({
             type="button"
             onClick={onPreview}
             className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
-            title="Inspect Details & Workflow Lifecycle"
+            title={t3(portalLang, 'Inspect Details & Workflow Lifecycle', 'Details & Workflow-Status prüfen', 'فحص التفاصيل ومراحل العمل')}
           >
             <Eye className="size-3.5" />
           </button>
@@ -1879,7 +1897,7 @@ function DocumentRow({
             type="button"
             onClick={onDownload}
             className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
-            title={doc.file ? 'Download Original File' : 'Download Record Summary'}
+            title={doc.file ? t3(portalLang, 'Download Original File', 'Originaldatei herunterladen', 'تنزيل الملف الأصلي') : t3(portalLang, 'Download Record Summary', 'Belegübersicht herunterladen', 'تنزيل ملخص السجل')}
           >
             <Download className="size-3.5" />
           </button>
