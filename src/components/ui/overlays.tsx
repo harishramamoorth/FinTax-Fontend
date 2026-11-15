@@ -34,6 +34,7 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-l
   const ref = useOverlay(open, onClose);
   const id = useId();
   const dur = useMotion() === 'off' ? 0 : 0.18;
+  if (typeof document === 'undefined') return null;
   return createPortal(
     <AnimatePresence>
       {open && (
@@ -57,6 +58,7 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-l
 export function Drawer({ open, onClose, title, children, width = 'sm:w-[560px]' }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; width?: string }) {
   const ref = useOverlay(open, onClose);
   const dur = useMotion() === 'off' ? 0 : 0.25;
+  if (typeof document === 'undefined') return null;
   return createPortal(
     <AnimatePresence>
       {open && (

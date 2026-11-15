@@ -1,5 +1,6 @@
 import type { DemoDocument } from '../demoWorkflow';
 import type { DemoAuditEntry, MonthlyPeriod, StoredDocument } from './models';
+import safeStorage from '@/lib/safeStorage';
 
 const DATABASE_NAME = 'fintax-demo';
 const DATABASE_VERSION = 1;
@@ -190,7 +191,7 @@ export function announceStorageChange(): void {
     return;
   }
   try {
-    localStorage.setItem('fintax-demo-sync', String(Date.now()));
+    safeStorage.setItem('fintax-demo-sync', String(Date.now()));
   } catch (error) {
     console.error('Could not notify other FinTax demo tabs about a change.', error);
   }

@@ -1,3 +1,5 @@
+import safeStorage from '@/lib/safeStorage';
+
 const STORAGE_KEY = 'fintax-privacy-consent-v1';
 
 export interface PrivacyConsentRecord {
@@ -15,7 +17,7 @@ function consentKey(accountId: string): string {
 }
 
 function readAcceptedAt(accountId: string): string | null {
-  const acceptedAt = localStorage.getItem(consentKey(accountId));
+  const acceptedAt = safeStorage.getItem(consentKey(accountId));
   return acceptedAt && Number.isFinite(Date.parse(acceptedAt)) ? acceptedAt : null;
 }
 
@@ -33,7 +35,7 @@ export function recordPrivacyConsent(
 
   const now = new Date();
   const acceptedAt = now.toISOString();
-  localStorage.setItem(consentKey(accountId), acceptedAt);
+  safeStorage.setItem(consentKey(accountId), acceptedAt);
 
   const record: PrivacyConsentRecord = {
     accountId,
@@ -45,7 +47,7 @@ export function recordPrivacyConsent(
     legalReviewPending: true,
   };
   try {
-    localStorage.setItem(`${consentKey(accountId)}:meta`, JSON.stringify(record));
+    safeStorage.setItem(`${consentKey(accountId)}:meta`, JSON.stringify(record));
   } catch {
     // Ignore storage errors on meta
   }
@@ -55,7 +57,7 @@ export function recordPrivacyConsent(
 
 export function getPrivacyConsentRecord(accountId: string): PrivacyConsentRecord | null {
   try {
-    const raw = localStorage.getItem(`${consentKey(accountId)}:meta`);
+    const raw = safeStorage.getItem(`${consentKey(accountId)}:meta`);
     if (raw) return JSON.parse(raw);
   } catch {
     // ignore

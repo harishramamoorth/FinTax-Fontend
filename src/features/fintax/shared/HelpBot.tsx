@@ -1,7 +1,10 @@
+'use client';
+
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, MessageSquareText, Send, X } from 'lucide-react';
 import { useLocation, useNavigate } from '@/lib/navigation';
+import safeStorage from '@/lib/safeStorage';
 import type { DemoRole } from './demoAccounts';
 
 type Language = 'en' | 'de' | 'ar';
@@ -191,7 +194,7 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
   const pendingDestination = useRef<string | null>(null);
   const touchStartY = useRef<number | null>(null);
   const [language, setLanguage] = useState<Language>(() => {
-    const saved = localStorage.getItem('fintax-language');
+    const saved = safeStorage.getItem('fintax-language');
     return saved === 'de' || saved === 'ar' ? saved : 'en';
   });
   const [open, setOpen] = useState(false);
@@ -220,7 +223,7 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
 
   useEffect(() => {
     const syncLanguage = (event: Event) => {
-      const selected = event instanceof CustomEvent ? event.detail : localStorage.getItem('fintax-language');
+      const selected = event instanceof CustomEvent ? event.detail : safeStorage.getItem('fintax-language');
       if (selected === 'en' || selected === 'de' || selected === 'ar') setLanguage(selected);
     };
     window.addEventListener('storage', syncLanguage);
@@ -270,8 +273,8 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
     setMessages((current) => current.length
       ? current
       : [{ id: crypto.randomUUID(), role: 'guide', text: text.welcome }]);
-    if (!localStorage.getItem('fintax-helpbot-seen-v1')) {
-      localStorage.setItem('fintax-helpbot-seen-v1', 'true');
+    if (!safeStorage.getItem('fintax-helpbot-seen-v1')) {
+      safeStorage.setItem('fintax-helpbot-seen-v1', 'true');
     }
   };
 
@@ -358,7 +361,7 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
     {showClientLauncher && <button ref={launcherRef} type="button" aria-label={text.open} aria-expanded={open} onClick={openGuide}
       className={`helpbot-launcher ${role === 'client' ? 'client-helpbot-launcher' : ''} fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-4 z-[70] grid size-12 place-items-center rounded-full bg-[#0B7F99] text-white shadow-lg shadow-[#0f1f3d]/20 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c9a24b] sm:bottom-6`}>
       {role === 'client' ? <span aria-hidden="true" className="text-xl font-semibold">?</span> : <MessageSquareText className="size-6" />}
-      {!localStorage.getItem('fintax-helpbot-seen-v1') && <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-white bg-amber-400" />}
+      {!safeStorage.getItem('fintax-helpbot-seen-v1') && <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-white bg-amber-400" />}
       <span className="sr-only">{text.open}</span>
     </button>}
     <AnimatePresence>
@@ -382,7 +385,7 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
             <select id="helpbot-language" value={language} onChange={(event) => {
               const next = event.target.value as Language;
               setLanguage(next);
-              localStorage.setItem('fintax-language', next);
+              safeStorage.setItem('fintax-language', next);
               document.documentElement.lang = next;
               document.documentElement.dir = next === 'ar' ? 'rtl' : 'ltr';
               window.dispatchEvent(new CustomEvent('fintax-language-change', { detail: next }));

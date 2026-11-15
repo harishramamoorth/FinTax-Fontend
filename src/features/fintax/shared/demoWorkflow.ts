@@ -72,12 +72,12 @@ export interface DemoDocument {
 
 const DOCUMENT_STATUS_TRANSITIONS: Record<DemoDocument['status'], readonly DemoDocument['status'][]> = {
   processing: ['review', 'password_required', 'action_required'],
-  review: ['approved', 'needs_information', 'action_required', 'rejected'],
-  approved: [],
+  review: ['approved', 'needs_information', 'action_required', 'rejected', 'processing'],
+  approved: ['review'],
   password_required: ['review', 'action_required'],
-  action_required: ['review', 'needs_information', 'rejected'],
-  needs_information: ['review', 'action_required', 'rejected'],
-  rejected: ['review'],
+  action_required: ['review', 'needs_information', 'rejected', 'processing'],
+  needs_information: ['review', 'action_required', 'rejected', 'processing'],
+  rejected: ['review', 'processing'],
 };
 
 export function canTransitionDocumentStatus(from: DemoDocument['status'], to: DemoDocument['status']): boolean {

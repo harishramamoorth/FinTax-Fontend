@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import safeStorage from '@/lib/safeStorage';
 
 export type PortalLanguage = 'en' | 'de' | 'ar';
 
@@ -431,12 +432,8 @@ const categoryLabels: Record<PortalLanguage, Record<string, string>> = {
 };
 
 function storedLanguage(): PortalLanguage {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === 'en' || saved === 'de' || saved === 'ar') return saved;
-  } catch {
-    // Language selection remains available for this session if storage is blocked.
-  }
+  const saved = safeStorage.getItem(STORAGE_KEY);
+  if (saved === 'en' || saved === 'de' || saved === 'ar') return saved;
   return 'en';
 }
 
@@ -448,12 +445,8 @@ interface PortalLanguageState {
 export const usePortalLanguage = create<PortalLanguageState>((set) => ({
   language: storedLanguage(),
   setLanguage: (language) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, language);
-      localStorage.setItem('fintax-language', language);
-    } catch {
-      // Keep the selected language in memory when storage is blocked.
-    }
+    safeStorage.setItem(STORAGE_KEY, language);
+    safeStorage.setItem('fintax-language', language);
     set({ language });
   },
 }));

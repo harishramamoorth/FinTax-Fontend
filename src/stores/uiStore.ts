@@ -1,15 +1,16 @@
 import { create } from 'zustand';
+import safeStorage from '@/lib/safeStorage';
 
 export type MotionLevel = 'full' | 'reduced' | 'off';
 export type Theme = 'dark' | 'light';
 
 const read = <T extends string>(key: string, allowed: readonly T[], fallback: T): T => {
-  try {
-    const v = localStorage.getItem(key) as T | null;
-    return v && allowed.includes(v) ? v : fallback;
-  } catch { return fallback; }
+  const v = safeStorage.getItem(key) as T | null;
+  return v && allowed.includes(v) ? v : fallback;
 };
-const write = (key: string, v: string) => { try { localStorage.setItem(key, v); } catch { /* storage unavailable */ } };
+const write = (key: string, v: string) => {
+  safeStorage.setItem(key, v);
+};
 
 interface UiState {
   sidebarCollapsed: boolean; mobileNavOpen: boolean; theme: Theme; motion: MotionLevel; verbosity: 'normal' | 'verbose';

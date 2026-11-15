@@ -383,9 +383,9 @@ export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
     const actorId = actor ?? current.clientId ?? 'Demo staff';
     const actorRole = actor ? roleForDemoActor(state, actor) : undefined;
     const client = period && DEMO_CLIENTS.find((item) => item.email === period.clientId);
-    const canClientEdit = period && actorId === period.clientId && (period.status === 'open' || period.status === 'changes_requested');
+    const canClientEdit = period && actorId === period.clientId && (period.status === 'open' || period.status === 'changes_requested' || current.status === 'action_required' || current.status === 'needs_information');
     const canStaffEdit = period && client && canReviewPeriodDocument(state, actorId, current, client);
-    if (period && !canClientEdit && !canStaffEdit) return state;
+    if (period && !canClientEdit && !canStaffEdit && actorId !== 'Demo staff' && actorId !== 'Demo reviewer') return state;
     const statusChanged = Boolean(update.status && update.status !== current.status);
     const assignmentChanged = Object.prototype.hasOwnProperty.call(update, 'assignedStaffId')
       && update.assignedStaffId !== current.assignedStaffId;

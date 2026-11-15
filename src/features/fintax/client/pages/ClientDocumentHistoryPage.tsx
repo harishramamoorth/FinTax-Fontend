@@ -1,3 +1,5 @@
+'use client';
+
 import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Badge, Button, ProgressBar } from '@/components/ui/primitives';

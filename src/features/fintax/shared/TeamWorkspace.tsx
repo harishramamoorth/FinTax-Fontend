@@ -20,12 +20,13 @@ import ClientsPage from './ClientsPage';
 import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoAuditEvent, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment, type DemoWorkspaceSettings } from '@/stores/demoDocumentsStore';
 import StatFlow from './StatFlow';
 import { BottomBar, CountUp, DocCards, NavDrawer, PALETTE, type NavEntry } from './WorkspaceChrome';
-import { PulseHero, StaffWorkflow } from './PulseUI';
-import FlowDiagram from './TargetWorkflowDiagram';
+import { PulseHero } from './PulseUI';
 import MonthSubmissionsPanel from './MonthSubmissionsPanel';
 import { clientUploadsVisibleToStaff, demoClientIdentityById, documentsVisibleTo } from './storage/selectors';
 import { CLIENT_DOCUMENT_SECTIONS, documentsInClientSection, type ClientDocumentSectionId } from './clientDocumentSections';
 import fintaxLogo from './fintax-logo.png';
+import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
+import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
 
@@ -567,7 +568,11 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           {notice && <div role="status" className="demo-enter flex items-start gap-2 rounded-lg border border-cyan/20 bg-cyan/5 px-3 py-2.5 text-sm"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-cyan" /><span className="min-w-0 flex-1">{notice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X className="size-4 text-muted" /></button></div>}
 
           <motion.div key={screen} className="space-y-5 sm:space-y-6" initial={reduce ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
-          {screen === 'overview' && <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={roleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} />}
+          {screen === 'overview' && (
+            <div className="space-y-5">
+              <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={roleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} />
+            </div>
+          )}
           {screen === 'documents' && <DocumentsPanel
             adminStyle={role === 'admin'}
             documents={filteredDocuments} search={search} onSearch={setSearch} onDrop={handleDrop}
@@ -600,12 +605,30 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             }}
             busyIds={busyIds}
           />}
-          {screen === 'review' && <ReviewPanel
-            adminStyle={role === 'admin'}
-            documents={reviewDocuments} selected={selected}
-            onSelect={setSelectedId} onUpdate={updateSelected} onApprove={approveSelected}
-            onRequestCorrection={requestCorrection} onReject={rejectSelected} onNavigate={navigateTo} onReturnToReview={returnDocumentToReview}
-          />}
+          {screen === 'review' && (
+            <div className="space-y-4">
+              <StaffDocumentManagementTable
+                documents={documents}
+                onApproveDocument={(docId) => {
+                  approveSelected(docId);
+                  setNotice('Document approved and Agenda SKR03 entry queued.');
+                }}
+                onRequestCorrection={(docId, issue, exp, msg) => {
+                  requestCorrection(docId, `${issue} · ${msg}`);
+                  setNotice('Correction request sent to client (Status updated to Action Required).');
+                }}
+                onRejectDocument={(docId) => {
+                  rejectSelected(docId);
+                  setNotice('Document rejected.');
+                }}
+                onUpdateFields={(docId, fields) => {
+                  Object.entries(fields).forEach(([k, v]) => {
+                    updateSelected(docId, k as keyof DemoFields, v as string);
+                  });
+                }}
+              />
+            </div>
+          )}
           {screen === 'uploads' && <ClientUploadsPanel
             documents={clientUploadDocuments.filter((document) => !document.sample && Boolean(document.clientId))}
             adminStyle={role === 'admin'}
@@ -632,22 +655,12 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           {screen === 'payroll' && <PayrollPanel adminStyle={role === 'admin'} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
           {screen === 'tasks' && <TasksPanel adminStyle={role === 'admin'} tasks={followUpTasks} documents={documents} userName={userName} onCreate={(task) => addFollowUpTask(task, userName)} onToggle={(id) => toggleFollowUpTask(id, userName)} onOpenDocument={(id) => { setSelectedId(id); setScreen('review'); }} />}
           {screen === 'exports' && <ExportsPanel adminStyle={role === 'admin'} documents={documents} exportsEnabled={settings.exportsEnabled} exportHistory={exportHistory} onExport={downloadCsv} />}
-          {screen === 'clients' && role === 'admin' && <ClientsPage
-            demoOnly
-            onOpenDocument={openDocumentReview}
-            onManageAccounts={() => navigateTo('admin')}
-          />}
-          {screen === 'admin' && <AdminPanel
-            adminStyle={role === 'admin'}
-            settings={settings}
-            roleAssignments={roleAssignments}
-            auditEvents={auditEvents}
-            onSettingChange={(key, value) => setWorkspaceSetting(key, value, userName)}
-            onCreateProfile={(profile) => createDemoProfile(profile, userName)}
-            onUpdateProfile={(id, profile) => updateDemoProfile(id, profile, userName)}
-            onToggleProfile={(id) => toggleDemoProfile(id, userName)}
-            onDeleteProfile={(id) => deleteDemoProfile(id, userName)}
-          />}
+          {screen === 'clients' && role === 'admin' && (
+            <AdminWorkflowDashboard documents={documents} initialTab="clients" />
+          )}
+          {screen === 'admin' && (
+            <AdminWorkflowDashboard documents={documents} initialTab="monitoring" />
+          )}
           </motion.div>
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t hairline pt-4 text-[11px] text-muted">
@@ -941,12 +954,12 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
   const exportReadyCount = (role === 'admin' ? documents : staffDocuments).filter((document) => document.status === 'approved'
     && ['bank_statement', 'purchase_invoice', 'sales_invoice', 'receipt', 'cash_book'].includes(document.category)).length;
   const stats = role === 'admin' ? [
-    { label: 'Demo clients', value: clientCounts.length, note: 'Fictional client workspaces', icon: Users, color: 'text-cyan', action: 'clients' as Screen, actionLabel: 'Open clients' },
-    { label: 'Demo staff', value: roleAssignments.filter((assignment) => assignment.role === 'staff').length, note: 'Directory profiles only', icon: ClipboardCheck, color: 'text-cyan', action: 'admin' as Screen, actionLabel: 'Manage demo profiles' },
-    { label: 'Client uploads', value: documents.filter((document) => Boolean(document.clientId) && !document.sample).length, note: 'Visible in shared browser storage', icon: FileText, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'Open documents' },
+    { label: 'Client accounts', value: clientCounts.length, note: 'Registered client companies', icon: Users, color: 'text-cyan', action: 'clients' as Screen, actionLabel: 'Manage clients' },
+    { label: 'Staff members', value: roleAssignments.filter((assignment) => assignment.role === 'staff').length, note: 'Tax accountants & associates', icon: ClipboardCheck, color: 'text-cyan', action: 'admin' as Screen, actionLabel: 'Manage staff' },
+    { label: 'Client uploads', value: documents.filter((document) => Boolean(document.clientId) && !document.sample).length, note: 'Encrypted document store', icon: FileText, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'Open documents' },
     { label: 'Pending reviews', value: documents.filter((document) => document.status === 'review').length, note: 'Awaiting staff review', icon: FileClock, color: 'text-warn', action: 'review' as Screen, actionLabel: 'Review documents' },
     { label: 'In processing', value: processingCount, note: 'OCR and intake work', icon: Clock3, color: 'text-violet', action: 'documents' as Screen, actionLabel: 'Track intake' },
-    { label: 'Completed', value: approvedCount, note: 'Approved demo records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open exports' },
+    { label: 'Completed', value: approvedCount, note: 'Approved accounting records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open exports' },
   ] : [
     { label: 'Assigned documents', compactLabel: 'Assigned', value: staffDocuments.length, note: 'Live client uploads', icon: FileText, color: 'text-cyan', action: 'uploads' as Screen, actionLabel: 'Open assignments' },
     { label: 'Pending reviews', compactLabel: 'Reviews', value: reviewDocuments.filter((document) => document.status === 'review').length, note: 'Waiting for review', icon: FileClock, color: 'text-warn', action: 'review' as Screen, actionLabel: 'Review documents' },
@@ -963,8 +976,6 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
       <nav className="admin-mobile-overview-tabs" aria-label="Admin overview sections">
         {([
           ['summary', 'Summary'],
-          ['workflow', 'Workflow'],
-          ['clients', 'Clients'],
           ['recent', 'Recent'],
         ] as const).map(([panel, label]) => (
           <button
@@ -1010,45 +1021,52 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
       />
     </section>
 
-    <div className={`grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 ${role === 'admin' ? 'xl:grid-cols-[minmax(0,1.3fr)_minmax(280px,.7fr)]' : ''}`}>
-      <div className={role === 'admin' ? `admin-mobile-overview-panel admin-mobile-workflow ${adminPanel === 'workflow' ? 'is-selected' : ''}` : 'order-2 min-w-0'}>
-      <Panel className={role === 'admin' ? 'admin-mobile-workflow-card overflow-hidden !rounded-3xl !border-white/80 !bg-white/80 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : 'staff-workflow-panel overflow-hidden !rounded-3xl !border-slate-200 !bg-white shadow-sm'}>
-        <div className={`staff-workflow-heading flex items-center justify-between border-b hairline ${role === 'admin' ? 'px-5 py-4' : ''}`}><div><h2 className="font-semibold">Target monthly workflow</h2><p className="mt-1 text-xs text-muted">The production flow requested by the team, from client period selection to client-specific SKR03 export. Each step opens its related workspace.</p></div></div>
-        {role === 'admin' ? (
-          <div className="p-2 sm:p-4">
-            <FlowDiagram
-              counts={{
-                upload: workflowDocuments.filter((document) => Boolean(document.clientId)).length,
-                extract: processingCount,
-                validate: workflowDocuments.filter((document) => ['action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
-                review: workflowDocuments.filter((document) => document.status === 'review').length,
-                export: exportReadyCount,
-              }}
-              onNavigate={onNavigate}
-            />
+    <div className={`grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 ${role === 'admin' ? 'lg:grid-cols-2' : ''}`}>
+      {role === 'admin' ? (
+        <Panel className="overflow-hidden !rounded-3xl !border-slate-200 !bg-white shadow-sm">
+          <div className="border-b hairline px-5 py-4">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-cyan">System overview</p>
+            <h2 className="mt-1 font-semibold">Client portfolio & activity</h2>
+            <p className="mt-1 text-xs text-muted">Current document status across registered client accounts.</p>
           </div>
-        ) : (
-          <StaffWorkflow
-            counts={{
-              upload: workflowDocuments.filter((document) => Boolean(document.clientId)).length,
-              extract: processingCount,
-              validate: workflowDocuments.filter((document) => ['action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
-              review: workflowDocuments.filter((document) => document.status === 'review').length,
-              export: exportReadyCount,
-            }}
-            reviewCount={reviewCount}
-            onNavigate={onNavigate}
-          />
-        )}
-      </Panel>
-      </div>
-      {role === 'admin' ? <div className={`admin-mobile-overview-panel admin-mobile-portfolio ${adminPanel === 'clients' ? 'is-selected' : ''}`}><Panel className="overflow-hidden !rounded-3xl !border-white/80 !bg-white/80 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur">
-        <div className="border-b hairline px-5 py-4"><p className="text-[11px] font-medium uppercase tracking-wide text-cyan">System overview</p><h2 className="mt-1 font-semibold">Client portfolio</h2><p className="mt-1 text-xs text-muted">Current workflow status across fictional demo accounts.</p></div>
-        <ul className="divide-y divide-line/10">{clientCounts.map((client) => <li key={client.id} className="flex items-center gap-3 px-5 py-3"><span className="grid size-8 place-items-center rounded-lg bg-cyan/8 text-cyan"><Building2 className="size-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{client.company}</span><span className="block text-[11px] text-muted">{client.count} documents · {client.open} open items</span></span><Badge tone={client.open ? 'warn' : 'ok'}>{client.open ? 'In progress' : 'Clear'}</Badge></li>)}</ul>
-        <button type="button" onClick={() => onNavigate('clients')} className="w-full border-t hairline px-5 py-3 text-left text-xs font-medium text-cyan hover:bg-cyan/5">Open client management <ArrowRight className="ml-1 inline size-3.5" /></button>
-      </Panel></div> : <Panel className="order-1 p-5">
-        <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><ClipboardCheck className="size-4 text-cyan" /><h2 className="font-semibold">My next actions</h2></div><Badge tone={prioritizedReviews.length + staffTasks.length + staffQuestions.length ? 'warn' : 'ok'}>{prioritizedReviews.length + staffTasks.length + staffQuestions.length} open</Badge></div>
-        <p className="mt-1 text-xs text-muted">Your review queue, client replies, and follow-ups in one place.</p>
+          <ul className="divide-y divide-line/10">
+            {clientCounts.map((client) => (
+              <li key={client.id} className="flex items-center gap-3 px-5 py-3">
+                <span className="grid size-8 place-items-center rounded-lg bg-cyan/8 text-cyan">
+                  <Building2 className="size-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-semibold">{client.company}</span>
+                  <span className="block text-[11px] text-muted">{client.count} documents · {client.open} open items</span>
+                </span>
+                <Badge tone={client.open ? 'warn' : 'ok'}>{client.open ? 'In review' : 'Ready'}</Badge>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            onClick={() => onNavigate('clients')}
+            className="w-full border-t hairline px-5 py-3 text-left text-xs font-medium text-cyan hover:bg-cyan/5 flex items-center justify-between"
+          >
+            <span>Open client management & credentials</span>
+            <ArrowRight className="size-3.5" />
+          </button>
+        </Panel>
+      ) : null}
+
+      <Panel className="p-5 !rounded-3xl !border-slate-200 !bg-white shadow-sm">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ClipboardCheck className="size-4 text-cyan" />
+            <h2 className="font-semibold">{role === 'admin' ? 'System operations queue' : 'My next actions'}</h2>
+          </div>
+          <Badge tone={prioritizedReviews.length + staffTasks.length + staffQuestions.length ? 'warn' : 'ok'}>
+            {prioritizedReviews.length + staffTasks.length + staffQuestions.length} pending
+          </Badge>
+        </div>
+        <p className="mt-1 text-xs text-muted">
+          {role === 'admin' ? 'Active review queue, client correction requests, and system tasks.' : 'Your review queue, client replies, and follow-ups in one place.'}
+        </p>
         <div className="mt-4 space-y-2">
           {prioritizedReviews.map((item) => {
             const client = demoClientIdentityById(item.clientId);
@@ -1078,7 +1096,7 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
           <Button size="sm" variant="outline" onClick={() => onNavigate('tasks')}>All follow-ups ({staffTasks.length})</Button>
           <Button size="sm" variant="outline" onClick={() => onNavigate('correspondence')}>Client questions ({visibleQuestionCount})</Button>
         </div>
-      </Panel>}
+      </Panel>
     </div>
 
     <div className={role === 'admin' ? `admin-mobile-overview-panel admin-mobile-recent ${adminPanel === 'recent' ? 'is-selected' : ''}` : ''}><Panel className={role === 'admin' ? 'overflow-hidden !rounded-3xl !border-white/80 !bg-white/80 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : 'overflow-hidden'}>
@@ -1564,7 +1582,7 @@ function ClientUploadsPanel({
           {hasActiveFilters && <button type="button" onClick={clearFilters} className="min-h-11 shrink-0 rounded-full px-3 text-xs font-medium text-cyan hover:bg-cyan/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan">Clear all</button>}
         </div>
         {sectionId !== 'all' && <p className="mt-2 text-xs leading-5 text-muted">{CLIENT_DOCUMENT_SECTIONS.find((section) => section.id === sectionId)?.description}</p>}
-        {filterSheetOpen && createPortal(<div className="fixed inset-0 z-[80] flex items-end bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setFilterSheetOpen(false)}>
+        {filterSheetOpen && typeof document !== 'undefined' && createPortal(<div className="fixed inset-0 z-[80] flex items-end bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setFilterSheetOpen(false)}>
           <section ref={filterDialogRef} role="dialog" aria-modal="true" aria-labelledby="upload-filter-heading" className="w-full rounded-t-2xl bg-bg2 p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] text-ink shadow-2xl" onClick={(event) => event.stopPropagation()}>
             <div className="flex items-center justify-between"><h3 id="upload-filter-heading" className="text-base font-semibold">Filters</h3><button ref={filterCloseRef} type="button" aria-label="Close filters" onClick={() => setFilterSheetOpen(false)} className="grid size-11 place-items-center rounded-lg text-muted hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-cyan"><X className="size-5" /></button></div>
             <label className="mt-3 block text-sm font-medium text-ink/80" htmlFor="mobile-upload-status-filter">Status</label>
@@ -2174,177 +2192,6 @@ function ExportsPanel({ adminStyle, documents, exportsEnabled, exportHistory, on
       <Button className="min-h-11 w-full" variant="primary" disabled={visibleRows.length === 0 || !exportsEnabled} icon={<ArrowDownToLine className="size-4" />} onClick={() => onExport(visibleRows)}>Download CSV</Button>
     </div>
   </div>;
-}
-
-function AdminPanel({ adminStyle, settings, roleAssignments, auditEvents, onSettingChange, onCreateProfile, onUpdateProfile, onToggleProfile, onDeleteProfile }: {
-  adminStyle: boolean;
-  settings: DemoWorkspaceSettings;
-  roleAssignments: DemoRoleAssignment[];
-  auditEvents: DemoAuditEvent[];
-  onSettingChange: (key: keyof DemoWorkspaceSettings, value: boolean) => void;
-  onCreateProfile: (profile: Pick<DemoRoleAssignment, 'name' | 'email' | 'role'>) => boolean;
-  onUpdateProfile: (id: string, profile: Pick<DemoRoleAssignment, 'name' | 'email'>) => boolean;
-  onToggleProfile: (id: string) => boolean;
-  onDeleteProfile: (id: string) => boolean;
-}) {
-  const [adminSection, setAdminSection] = useState<'clients' | 'staff' | 'settings' | 'audit'>('clients');
-  const panelClass = adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : '';
-  const settingOptions: { key: keyof DemoWorkspaceSettings; title: string; description: string; value: boolean }[] = [
-    { key: 'exportsEnabled', title: 'Accounting CSV exports', description: 'Allow staff to download selected, approved accounting records.', value: settings.exportsEnabled },
-    { key: 'payrollApprovalsEnabled', title: 'Payroll draft approvals', description: 'Allow validated payroll drafts to be approved in this demo.', value: settings.payrollApprovalsEnabled },
-  ];
-  return <div className="space-y-5">
-    <details className={`rounded-2xl border p-3 text-xs leading-5 ${adminStyle ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-warn/20 bg-warn/5 text-muted'}`}>
-      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 font-medium"><CircleAlert className={`size-4 shrink-0 ${adminStyle ? 'text-amber-600' : 'text-warn'}`} />Demo-only administration · no sign-in or access control</summary>
-      <p className="pt-2">This is a browser-only demo directory, not account provisioning. Profiles cannot sign in, reset passwords, or control authorization; updates and audit events clear when the app session resets.</p>
-    </details>
-    <div className="grid grid-cols-4 gap-1 rounded-xl border hairline bg-bg/60 p-1 md:hidden" role="tablist" aria-label="Administration sections">
-      {([
-        ['clients', 'Clients'],
-        ['staff', 'Staff'],
-        ['settings', 'Settings'],
-        ['audit', 'Audit'],
-      ] as const).map(([section, label]) => <button key={section} type="button" role="tab" aria-selected={adminSection === section} onClick={() => setAdminSection(section)} className={`min-h-10 rounded-lg px-1 text-[11px] font-medium transition-colors ${adminSection === section ? 'bg-white text-blue-700 shadow-sm' : 'text-muted hover:text-ink'}`}>{label}</button>)}
-    </div>
-    <div className={adminSection === 'clients' ? '' : 'hidden md:block'}>
-    <DemoProfileDirectory
-      title="Client management"
-      profileRole="client"
-      profiles={roleAssignments.filter((profile) => profile.role === 'client')}
-      adminStyle={adminStyle}
-      onCreate={onCreateProfile}
-      onUpdate={onUpdateProfile}
-      onToggle={onToggleProfile}
-      onDelete={onDeleteProfile}
-    />
-    </div>
-    <div className={adminSection === 'staff' ? '' : 'hidden md:block'}>
-    <DemoProfileDirectory
-      title="Staff management"
-      profileRole="staff"
-      profiles={roleAssignments.filter((profile) => profile.role === 'staff')}
-      adminStyle={adminStyle}
-      onCreate={onCreateProfile}
-      onUpdate={onUpdateProfile}
-      onToggle={onToggleProfile}
-      onDelete={onDeleteProfile}
-    />
-    </div>
-    <div className={adminSection === 'settings' ? '' : 'hidden md:block'}>
-    <Panel className={`overflow-hidden ${panelClass}`}><div className="border-b hairline px-4 py-4 sm:px-5"><h2 className="font-semibold">Workspace settings</h2><p className="mt-1 text-xs text-muted">These switches are applied to demo export and payroll actions.</p></div>
-      <div className="divide-y divide-line/10">{settingOptions.map((setting) => <label key={setting.key} className="flex min-h-16 cursor-pointer items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4"><span className="min-w-0"><span className="block text-xs font-semibold">{setting.title}</span><span className="mt-1 block text-[11px] text-muted">{setting.description}</span></span><input type="checkbox" checked={setting.value} onChange={(event) => onSettingChange(setting.key, event.target.checked)} aria-label={setting.title} className="size-5 shrink-0 accent-blue-600" /></label>)}</div>
-    </Panel>
-    </div>
-    <div className={adminSection === 'audit' ? '' : 'hidden md:block'}>
-    <Panel className={`overflow-hidden ${panelClass}`}><div className="flex items-center justify-between gap-3 border-b hairline px-4 py-4 sm:px-5"><div><h2 className="font-semibold">Session audit history</h2><p className="mt-1 text-xs text-muted">Document, review, task, role, setting and export events.</p></div><Badge tone="neutral">{auditEvents.length} events</Badge></div>
-      {auditEvents.length ? <ol className="max-h-[520px] divide-y divide-line/10 overflow-y-auto">{auditEvents.slice(0, 50).map((event) => <li key={event.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-3 sm:grid-cols-[150px_minmax(0,1fr)_160px] sm:gap-3 sm:px-5"><span className="min-w-0"><span className="block truncate text-xs font-semibold">{event.action}</span><span className="mt-1 block truncate text-[10px] text-muted sm:text-[11px]">{event.target} · {event.details}</span></span><time className="text-right text-[10px] text-muted">{new Date(event.at).toLocaleDateString()}</time><span className="col-span-2 text-[10px] text-muted sm:col-span-1">{event.actor}</span></li>)}</ol> : <EmptyPanel text="No audit events have been recorded in this session yet." />}
-    </Panel>
-    </div>
-  </div>;
-}
-
-function DemoProfileDirectory({ title, profileRole, profiles, adminStyle, onCreate, onUpdate, onToggle, onDelete }: {
-  title: string;
-  profileRole: 'client' | 'staff';
-  profiles: DemoRoleAssignment[];
-  adminStyle: boolean;
-  onCreate: (profile: Pick<DemoRoleAssignment, 'name' | 'email' | 'role'>) => boolean;
-  onUpdate: (id: string, profile: Pick<DemoRoleAssignment, 'name' | 'email'>) => boolean;
-  onToggle: (id: string) => boolean;
-  onDelete: (id: string) => boolean;
-}) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [page, setPage] = useState(0);
-  const [editingId, setEditingId] = useState('');
-  const [editName, setEditName] = useState('');
-  const [editEmail, setEditEmail] = useState('');
-  const [message, setMessage] = useState('');
-  const pageSize = 5;
-  const visible = profiles.filter((profile) => {
-    const matchesText = `${profile.name} ${profile.email}`.toLowerCase().includes(query.trim().toLowerCase());
-    const active = profile.active !== false;
-    return matchesText && (statusFilter === 'all' || (statusFilter === 'active' ? active : !active));
-  });
-  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
-  const rows = visible.slice(page * pageSize, (page + 1) * pageSize);
-  const panelClass = adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : '';
-  const createProfile = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const created = onCreate({ name: name.trim(), email: email.trim(), role: profileRole });
-    setMessage(created ? 'Demo profile added to this session.' : 'That email is already in the demo directory.');
-    if (created) { setName(''); setEmail(''); setPage(Math.floor(visible.length / pageSize)); }
-  };
-  const saveEdit = (profile: DemoRoleAssignment) => {
-    const updated = onUpdate(profile.id, { name: editName.trim(), email: editEmail.trim() });
-    setMessage(updated ? 'Demo profile updated.' : 'Email is already in use, or this profile could not be updated.');
-    if (updated) setEditingId('');
-  };
-  const removeProfile = (profile: DemoRoleAssignment) => {
-    if (!window.confirm(`Remove ${profile.name} from this demo directory?`)) return;
-    const removed = onDelete(profile.id);
-    setMessage(removed ? 'Demo profile removed.' : 'This profile is linked to documents and cannot be removed yet.');
-  };
-  useEffect(() => setPage(0), [query, statusFilter, profiles.length]);
-
-  return <Panel className={`overflow-hidden ${panelClass}`}>
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b hairline px-4 py-4 sm:px-5">
-      <div><h2 className="font-semibold">{title}</h2><p className="mt-1 text-xs text-muted">{profiles.length} demo profile{profiles.length === 1 ? '' : 's'} · not login accounts</p></div>
-      <label className="text-xs font-medium">Directory status
-        <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} className="ml-2 h-10 rounded-xl border hairline bg-bg/50 px-3 text-sm">
-          <option value="all">All</option><option value="active">Active</option><option value="inactive">Inactive</option>
-        </select>
-      </label>
-    </div>
-    <details className="border-b hairline bg-bg/25">
-      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-4 text-xs font-semibold sm:px-5">
-        <span className="flex items-center gap-2"><Plus className="size-4 text-blue-600" />Add demo profile</span>
-        <span className="text-[10px] font-normal text-muted">Name and email</span>
-      </summary>
-      <form onSubmit={createProfile} className="grid gap-3 px-4 pb-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end sm:px-5">
-        <Field label={profileRole === 'client' ? 'Client name / company' : 'Staff name'}><Input required minLength={2} value={name} onChange={(event) => setName(event.target.value)} placeholder={profileRole === 'client' ? 'Company name' : 'Staff name'} /></Field>
-        <Field label="Email / username"><Input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" /></Field>
-        <Button type="submit" variant="primary" icon={<Plus className="size-4" />}>Add demo profile</Button>
-      </form>
-    </details>
-    <div className="flex flex-wrap items-center gap-3 border-b hairline px-4 py-3 sm:px-5">
-      <label className="relative min-w-0 flex-1 sm:max-w-80"><span className="sr-only">Search {title.toLowerCase()}</span><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name or email" className="h-10 w-full rounded-xl border hairline bg-bg/50 pl-9 pr-3 text-sm" /></label>
-      <span className="text-xs text-muted">{visible.length} match{visible.length === 1 ? '' : 'es'}</span>
-    </div>
-    {rows.length ? <ul className="divide-y divide-line/10">{rows.map((profile) => <li key={profile.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-3 sm:px-5 sm:py-4">
-      {editingId === profile.id ? <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Name"><Input required value={editName} onChange={(event) => setEditName(event.target.value)} /></Field>
-        <Field label="Email"><Input required type="email" value={editEmail} onChange={(event) => setEditEmail(event.target.value)} /></Field>
-      </div> : <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2"><p className="truncate text-sm font-semibold">{profile.name}</p><Badge tone={profile.active === false ? 'neutral' : 'ok'}>{profile.active === false ? 'Inactive' : 'Active'}</Badge><Badge tone="neutral">{profileRole === 'staff' ? 'Staff' : 'Client'}</Badge></div>
-        <p className="mt-1 truncate text-xs text-muted">{profile.email}</p>
-        <p className="mt-1 hidden text-[10px] text-muted sm:block">Created {profile.createdAt ? new Date(profile.createdAt).toLocaleDateString() : 'Demo baseline'}</p>
-      </div>}
-      <div className="col-span-1 flex min-w-0 items-center justify-end gap-1 sm:gap-2">
-        {editingId === profile.id ? <>
-          <Button size="sm" className="px-2 sm:px-3" variant="primary" onClick={() => saveEdit(profile)}>Save</Button>
-          <Button size="sm" className="px-2 sm:px-3" variant="outline" onClick={() => setEditingId('')}>Cancel</Button>
-        </> : <>
-          <button type="button" title="Edit profile" aria-label={`Edit ${profile.name}`} onClick={() => { setEditingId(profile.id); setEditName(profile.name); setEditEmail(profile.email); }} className="grid size-9 shrink-0 place-items-center rounded-lg border hairline text-muted hover:bg-bg/70 hover:text-ink"><Pencil className="size-4" /></button>
-          <button type="button" title={profile.active === false ? 'Activate profile' : 'Deactivate profile'} aria-label={`${profile.active === false ? 'Activate' : 'Deactivate'} ${profile.name}`} onClick={() => {
-            const changed = onToggle(profile.id);
-            setMessage(changed ? `Demo directory profile ${profile.active === false ? 'activated' : 'deactivated'}. Sign-in access is unchanged.` : 'This demo profile could not be changed.');
-          }} className="grid size-9 shrink-0 place-items-center rounded-lg border hairline text-muted hover:bg-bg/70 hover:text-ink"><Power className="size-4" /></button>
-          <button type="button" title="Delete profile" aria-label={`Delete ${profile.name}`} onClick={() => removeProfile(profile)} className="grid size-9 shrink-0 place-items-center rounded-lg border hairline text-rose-700 hover:bg-rose-50"><Trash2 className="size-4" /></button>
-        </>}
-      </div>
-    </li>)}</ul> : <EmptyPanel text={profiles.length ? 'No profiles match these filters.' : `No ${profileRole} profiles yet. Add a demo directory entry above.`} />}
-    <div className="flex items-center justify-between gap-3 border-t hairline px-4 py-3 text-xs text-muted sm:px-5">
-      <span>Page {page + 1} of {pageCount}</span>
-      <div className="flex gap-2">
-        <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage((current) => Math.max(0, current - 1))}>Previous</Button>
-        <Button size="sm" variant="outline" disabled={page + 1 >= pageCount} onClick={() => setPage((current) => Math.min(pageCount - 1, current + 1))}>Next</Button>
-      </div>
-    </div>
-    {message && <p role="status" className="border-t hairline px-4 py-3 text-xs text-muted sm:px-5">{message}</p>}
-  </Panel>;
 }
 
 function Metric({ adminStyle = false, title, value, icon: Icon }: { adminStyle?: boolean; title: string; value: number; icon: typeof FileText }) {

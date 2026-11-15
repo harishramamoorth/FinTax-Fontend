@@ -2471,14 +2471,13 @@ textarea, input, select { color-scheme: inherit; }
 
 .client-bottom-nav {
   position: fixed;
-  inset-inline-start: 50%;
-  bottom: max(8px, env(safe-area-inset-bottom));
-  z-index: 30;
-  width: calc(100% - 24px);
-  max-width: 28rem;
+  bottom: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
+  z-index: 50;
+  width: 100%;
   margin: 0;
-  transform: translateX(-50%);
-  pointer-events: none;
+  pointer-events: auto !important;
 }
 
 .client-bottom-nav .workspace-bottom-dock {

@@ -100,6 +100,139 @@ function documentRecord(
 export const CLIENT_DEMO_PROFILES: ClientDemoProfile[] = profiles;
 
 export const CLIENT_DEMO_DOCUMENTS: DemoDocument[] = [
+  // ─── April 2026 (Approved, 4 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0426', 'April-consulting-revenue.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-04-18', counterparty: 'Rheinland Bürobedarf KG', reference: 'RE-2026-412',
+    netAmount: '4033.61', vatRate: '19', vatAmount: '766.39', grossAmount: '4800.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0426', 'April-office-hardware.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-04-10', counterparty: 'TechStore Köln GmbH', reference: 'TS-4091',
+    netAmount: '1050.42', vatRate: '19', vatAmount: '199.58', grossAmount: '1250.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0426', 'April-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-04-30', counterparty: 'Rheinland Bank AG', reference: 'BK-0426',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0426', 'April-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-04-30', counterparty: '2 employees', reference: 'PAY-0426',
+  }, { 'Pay period': 'April 2026', 'Gross payroll': '8500.00 EUR', 'Net payroll': '6800.00 EUR' }),
+
+  // ─── May 2026 (Approved, 5 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0526', 'May-consulting-service.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-05-14', counterparty: 'Elbe Projekt GmbH', reference: 'RE-2026-518',
+    netAmount: '4370.00', vatRate: '19', vatAmount: '830.30', grossAmount: '5200.30',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0526', 'May-software-licenses.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-05-09', counterparty: 'CloudWerk GmbH', reference: 'CW-509',
+    netAmount: '747.90', vatRate: '19', vatAmount: '142.10', grossAmount: '890.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0526', 'May-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-05-31', counterparty: 'Rheinland Bank AG', reference: 'BK-0526',
+  }),
+  documentRecord(profiles[0], 'MUS-REC-0526', 'May-travel-receipts.pdf', 'receipt', 'approved', {
+    documentDate: '2026-05-22', counterparty: 'Deutsche Bahn AG', reference: 'DB-522',
+    netAmount: '286.13', vatRate: '19', vatAmount: '54.37', grossAmount: '340.50',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0526', 'May-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-05-31', counterparty: '2 employees', reference: 'PAY-0526',
+  }, { 'Pay period': 'May 2026', 'Gross payroll': '8500.00 EUR', 'Net payroll': '6800.00 EUR' }),
+
+  // ─── June 2026 (Approved, 6 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0626', 'June-project-invoicing.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-06-15', counterparty: 'Westfalen Consulting KG', reference: 'RE-2026-620',
+    netAmount: '5378.15', vatRate: '19', vatAmount: '1021.85', grossAmount: '6400.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0626', 'June-cloud-hosting.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-06-11', counterparty: 'CloudWerk GmbH', reference: 'CW-611',
+    netAmount: '436.97', vatRate: '19', vatAmount: '83.03', grossAmount: '520.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0626', 'June-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-06-30', counterparty: 'Rheinland Bank AG', reference: 'BK-0626',
+  }),
+  documentRecord(profiles[0], 'MUS-REC-0626', 'June-client-dinner.pdf', 'receipt', 'approved', {
+    documentDate: '2026-06-20', counterparty: 'Restaurant Rheinblick', reference: 'REC-620',
+    netAmount: '176.47', vatRate: '19', vatAmount: '33.53', grossAmount: '210.00',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0626', 'June-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-06-30', counterparty: '2 employees', reference: 'PAY-0626',
+  }, { 'Pay period': 'June 2026', 'Gross payroll': '8500.00 EUR', 'Net payroll': '6800.00 EUR' }),
+  documentRecord(profiles[0], 'MUS-TAX-0626', 'June-advance-vat-submission.pdf', 'correspondence', 'approved', {
+    documentDate: '2026-06-25', counterparty: 'Finanzamt Köln', reference: 'FA-USt-Q2',
+  }),
+
+  // ─── July 2026 (Approved, 4 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0726', 'July-strategy-workshop.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-07-16', counterparty: 'Hessen Media GmbH', reference: 'RE-2026-714',
+    netAmount: '3445.38', vatRate: '19', vatAmount: '654.62', grossAmount: '4100.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0726', 'July-telecom-expenses.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-07-08', counterparty: 'Telekom Deutschland GmbH', reference: 'TEL-708',
+    netAmount: '319.33', vatRate: '19', vatAmount: '60.67', grossAmount: '380.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0726', 'July-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-07-31', counterparty: 'Rheinland Bank AG', reference: 'BK-0726',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0726', 'July-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-07-31', counterparty: '2 employees', reference: 'PAY-0726',
+  }, { 'Pay period': 'July 2026', 'Gross payroll': '8500.00 EUR', 'Net payroll': '6800.00 EUR' }),
+
+  // ─── August 2026 (Approved, 7 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0826', 'August-retainer-fee.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-08-12', counterparty: 'Rheinland Bürobedarf KG', reference: 'RE-2026-802',
+    netAmount: '4873.95', vatRate: '19', vatAmount: '926.05', grossAmount: '5800.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-INV-0827', 'August-additional-services.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-08-28', counterparty: 'Elbe Projekt GmbH', reference: 'RE-2026-828',
+    netAmount: '1176.47', vatRate: '19', vatAmount: '223.53', grossAmount: '1400.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0826', 'August-subcontractor.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-08-19', counterparty: 'IT-Spezialist Meyer', reference: 'SUB-819',
+    netAmount: '1638.66', vatRate: '19', vatAmount: '311.34', grossAmount: '1950.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0826', 'August-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-08-31', counterparty: 'Rheinland Bank AG', reference: 'BK-0826',
+  }),
+  documentRecord(profiles[0], 'MUS-REC-0826', 'August-fuel-receipts.pdf', 'receipt', 'approved', {
+    documentDate: '2026-08-24', counterparty: 'Aral Tankstelle Köln', reference: 'AR-824',
+    netAmount: '155.46', vatRate: '19', vatAmount: '29.54', grossAmount: '185.00',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0826', 'August-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-08-31', counterparty: '2 employees', reference: 'PAY-0826',
+  }, { 'Pay period': 'August 2026', 'Gross payroll': '8500.00 EUR', 'Net payroll': '6800.00 EUR' }),
+  documentRecord(profiles[0], 'MUS-TAX-0826', 'August-vat-return.pdf', 'correspondence', 'approved', {
+    documentDate: '2026-08-15', counterparty: 'Finanzamt Köln', reference: 'FA-USt-08',
+  }),
+
+  // ─── September 2026 (CSV Available / Approved, 8 files) ───
+  documentRecord(profiles[0], 'MUS-INV-0926', 'September-consulting-fee.pdf', 'sales_invoice', 'approved', {
+    documentDate: '2026-09-15', counterparty: 'Hessen Media GmbH', reference: 'RE-2026-915',
+    netAmount: '6050.42', vatRate: '19', vatAmount: '1149.58', grossAmount: '7200.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0926', 'September-rent-utilities.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-09-02', counterparty: 'Immobilien Köln Nord', reference: 'MIETE-09',
+    netAmount: '1764.71', vatRate: '19', vatAmount: '335.29', grossAmount: '2100.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-PUR-0927', 'September-marketing-campaign.pdf', 'purchase_invoice', 'approved', {
+    documentDate: '2026-09-12', counterparty: 'Online Marketing Werk GmbH', reference: 'OM-912',
+    netAmount: '1260.50', vatRate: '19', vatAmount: '239.50', grossAmount: '1500.00',
+  }, {}, 'paid'),
+  documentRecord(profiles[0], 'MUS-BANK-0926', 'September-bank-statement.pdf', 'bank_statement', 'approved', {
+    documentDate: '2026-09-30', counterparty: 'Rheinland Bank AG', reference: 'BK-0926',
+  }),
+  documentRecord(profiles[0], 'MUS-REC-0926', 'September-supplies-receipt.pdf', 'receipt', 'approved', {
+    documentDate: '2026-09-18', counterparty: 'Staples Bürobedarf', reference: 'ST-918',
+    netAmount: '243.70', vatRate: '19', vatAmount: '46.30', grossAmount: '290.00',
+  }),
+  documentRecord(profiles[0], 'MUS-PAY-0926', 'September-payroll-summary.pdf', 'payroll', 'approved', {
+    documentDate: '2026-09-30', counterparty: '2 employees', reference: 'PAY-0926',
+  }, { 'Pay period': 'September 2026', 'Gross payroll': '8500.00 EUR', 'Deductions': '1700.00 EUR', 'Net payroll': '6800.00 EUR' }),
+  documentRecord(profiles[0], 'MUS-COR-0926', 'September-client-confirmation.pdf', 'correspondence', 'approved', {
+    documentDate: '2026-09-22', counterparty: 'FinTax Beratung', reference: 'CONF-0926',
+  }),
+  documentRecord(profiles[0], 'MUS-TAX-0926', 'September-tax-notice.pdf', 'correspondence', 'approved', {
+    documentDate: '2026-09-25', counterparty: 'Finanzamt Köln', reference: 'FA-K-0926',
+  }),
+
+  // ─── October 2026 (Action Required / Review, 5 files) ───
   documentRecord(profiles[0], 'MUS-INV-1026', 'October-sales-invoice-1026.pdf', 'sales_invoice', 'approved', {
     documentDate: '2026-10-08', counterparty: 'Rheinland Bürobedarf KG', reference: 'MUS-INV-1026',
     netAmount: '2500.00', vatRate: '19', vatAmount: '475.00', grossAmount: '2975.00',
@@ -121,9 +254,6 @@ export const CLIENT_DEMO_DOCUMENTS: DemoDocument[] = [
     'Transaction 2': '2026-10-12 · CloudWerk GmbH · Debit: 535.50 EUR',
     'Transaction 3': '2026-10-18 · Elbe Projekt GmbH · Credit: 714.00 EUR',
   }),
-  documentRecord(profiles[0], 'MUS-PAY-0926', 'September-payroll-summary.pdf', 'payroll', 'approved', {
-    documentDate: '2026-09-30', counterparty: '2 employees', reference: 'PAY-0926',
-  }, { 'Pay period': 'September 2026', 'Gross payroll': '8500.00 EUR', 'Deductions': '1700.00 EUR', 'Net payroll': '6800.00 EUR' }),
   documentRecord(profiles[0], 'MUS-FA-1026', 'Finanzamt-VAT-notice-October.pdf', 'correspondence', 'action_required', {
     documentDate: '2026-10-16', counterparty: 'Finanzamt Köln', reference: 'FA-K-2026-881',
     description: 'VAT prepayment of EUR 1,420 due 10 November 2026.',

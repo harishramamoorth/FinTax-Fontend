@@ -38,7 +38,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ThemeSync />
-        {children}
+        <React.Suspense fallback={null}>
+          {children}
+        </React.Suspense>
         <Toaster />
       </QueryClientProvider>
     </ErrorBoundary>
