@@ -7,6 +7,7 @@ import { pickHandles as sides, type Topology } from './topology';
 
 const nodeTypes = { agent: AgentNode };
 const edgeTypes = { signal: SignalEdge };
+
 const W = 190, H = 80;
 
 export function AgentCanvas({ topology, selectedId, onSelect }: { topology: Topology; selectedId: string | null; onSelect: (id: string | null) => void }) {
