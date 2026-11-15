@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
+import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguage';
+import { t3 } from '../clientPageUtils';
 
 export type UploadAreaId = 'formation' | 'payroll' | 'accounting' | 'correspondence';
 
@@ -30,6 +32,87 @@ export interface AreaDefinition {
   description: string;
   icon: React.ComponentType<{ className?: string }>;
   options: string[];
+}
+
+const AREA_TRANSLATIONS: Record<
+  UploadAreaId,
+  {
+    title: { en: string; de: string; ar: string };
+    description: { en: string; de: string; ar: string };
+  }
+> = {
+  formation: {
+    title: { en: 'Formation', de: 'Unternehmensgründung', ar: 'تأسيس الشركة' },
+    description: {
+      en: 'One-time company setup, registry extracts, articles of association, and ID verification.',
+      de: 'Einmalige Firmengründung, Handelsregisterauszüge, Gesellschaftsvertrag und Legitimation.',
+      ar: 'إعداد الشركة لأول مرة، مستخرجات السجل، عقد التأسيس، والتحقق من الهوية.',
+    },
+  },
+  payroll: {
+    title: { en: 'Payroll', de: 'Lohnbuchhaltung', ar: 'الرواتب والأجور' },
+    description: {
+      en: 'Monthly payroll reports, sickness notes, timesheets, new hires, departures, and leave.',
+      de: 'Monatliche Lohnabrechnungen, Krankmeldungen, Stundenzettel, Ein- und Austritte, Urlaub.',
+      ar: 'تقارير الرواتب الشهرية، الإجازات المرضية، جداول الدوام، الموظفون الجدد والمغادرون.',
+    },
+  },
+  accounting: {
+    title: { en: 'Accounting', de: 'Buchhaltung', ar: 'المحاسبة' },
+    description: {
+      en: 'Statements, incoming/outgoing invoices, receipts, and fuel tickets for bookkeeping.',
+      de: 'Kontoauszüge, Ein- und Ausgangsrechnungen, Quittungen und Tankbelege für die Buchführung.',
+      ar: 'كشوف الحسابات، فواتير الشراء والبيع، الإيصالات وفواتير الوقود لمسك الدفاتر.',
+    },
+  },
+  correspondence: {
+    title: { en: 'Correspondence', de: 'Schriftverkehr & Verträge', ar: 'المراسلات والعقود' },
+    description: {
+      en: 'Letters, official notices from authorities, commercial contracts, and lease agreements.',
+      de: 'Behördenbriefe, amtliche Bescheide, gewerbliche Verträge und Mietvereinbarungen.',
+      ar: 'الخطابات، الإشعارات الحكومية، العقود التجارية، واتفاقيات الإيجار.',
+    },
+  },
+};
+
+const OPTION_TRANSLATIONS: Record<string, { en: string; de: string; ar: string }> = {
+  'ID card / Passport': { en: 'ID card / Passport', de: 'Personalausweis / Reisepass', ar: 'بطاقة الهوية / جواز السفر' },
+  'Business registration': { en: 'Business registration', de: 'Gewerbeanmeldung', ar: 'التسجيل التجاري' },
+  'Commercial register extract': { en: 'Commercial register extract', de: 'Handelsregisterauszug', ar: 'مستخرج السجل التجاري' },
+  'Articles of association': { en: 'Articles of association', de: 'Gesellschaftsvertrag', ar: 'عقد التأسيس' },
+  'Tax number': { en: 'Tax number', de: 'Steuernummer / USt-IdNr.', ar: 'الرقم الضريبي' },
+  'Bank details (IBAN)': { en: 'Bank details (IBAN)', de: 'Bankverbindung (IBAN)', ar: 'بيانات الحساب البنكي (IBAN)' },
+  'Social security documents': { en: 'Social security documents', de: 'Sozialversicherungsunterlagen', ar: 'وثائق التأمين الاجتماعي' },
+  'Payroll documents': { en: 'Payroll documents', de: 'Lohnabrechnungen', ar: 'مستندات الرواتب' },
+  'Sick notes': { en: 'Sick notes', de: 'Krankmeldungen (AU)', ar: 'الإجازات المرضية' },
+  'Timesheets': { en: 'Timesheets', de: 'Stundenzettel / Zeiterfassung', ar: 'جداول ساعات العمل' },
+  'New employees': { en: 'New employees', de: 'Neue Mitarbeiter', ar: 'موظفون جدد' },
+  'Departures': { en: 'Departures', de: 'Mitarbeiter-Austritte', ar: 'مغادرة العمل' },
+  'Leave / time off': { en: 'Leave / time off', de: 'Urlaub / Abwesenheiten', ar: 'الإجازات والعطلات' },
+  'Bank statements': { en: 'Bank statements', de: 'Kontoauszüge', ar: 'كشوف الحساب البنكي' },
+  'Incoming invoices': { en: 'Incoming invoices', de: 'Eingangsrechnungen', ar: 'فواتير الشراء (الواردة)' },
+  'Outgoing invoices': { en: 'Outgoing invoices', de: 'Ausgangsrechnungen', ar: 'فواتير المبيعات (الصادرة)' },
+  'Cash receipts': { en: 'Cash receipts', de: 'Barbelege / Kassenbelege', ar: 'الإيصالات النقدية' },
+  'Business meal receipts': { en: 'Business meal receipts', de: 'Bewirtungsbelege', ar: 'إيصالات الضيافة والعمل' },
+  'Fuel receipts': { en: 'Fuel receipts', de: 'Tankbelege', ar: 'إيصالات الوقود' },
+  'Letters from authorities': { en: 'Letters from authorities', de: 'Behördenschreiben / Bescheide', ar: 'خطابات الجهات الرسمية' },
+  'Contracts / lease agreements': { en: 'Contracts / lease agreements', de: 'Verträge / Mietverträge', ar: 'العقود واتفاقيات الإيجار' },
+  'Other documents': { en: 'Other documents', de: 'Sonstige Dokumente', ar: 'مستندات أخرى' },
+  'Other': { en: 'Other', de: 'Sonstiges', ar: 'أخرى' },
+};
+
+function localizeOption(opt: string, lang: 'en' | 'de' | 'ar'): string {
+  const trans = OPTION_TRANSLATIONS[opt];
+  if (!trans) return opt;
+  return trans[lang] || trans.en;
+}
+
+function localizeAreaTitle(areaId: UploadAreaId, lang: 'en' | 'de' | 'ar'): string {
+  return AREA_TRANSLATIONS[areaId]?.title[lang] || AREA_TRANSLATIONS[areaId]?.title.en || areaId;
+}
+
+function localizeAreaDesc(areaId: UploadAreaId, lang: 'en' | 'de' | 'ar'): string {
+  return AREA_TRANSLATIONS[areaId]?.description[lang] || AREA_TRANSLATIONS[areaId]?.description.en || '';
 }
 
 export const UPLOAD_AREAS: AreaDefinition[] = [
@@ -197,6 +280,7 @@ export default function ClientUploadInterface({
   onGoToDashboard,
   onGoToRegister,
 }: ClientUploadInterfaceProps) {
+  const portalLang = usePortalLanguage((state) => state.language) || 'en';
   const [targetMonth, setTargetMonth] = useState<string>(selectedMonth);
   const [selectedArea, setSelectedArea] = useState<UploadAreaId>(initialArea);
   const [selectedOption, setSelectedOption] = useState<string>(() => {
@@ -319,7 +403,7 @@ export default function ClientUploadInterface({
               type="button"
               onClick={onGoToDashboard}
               className="flex size-8 sm:size-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition shrink-0 mt-0.5 sm:mt-0"
-              title="Back to Monthly Dashboard"
+              title={t3(portalLang, 'Back to Monthly Dashboard', 'Zurück zur Monatsübersicht', 'العودة إلى لوحة التحكم')}
             >
               <ArrowLeft className="size-4" />
             </button>
@@ -327,17 +411,17 @@ export default function ClientUploadInterface({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-700">
-                Monthly Document Intake
+                {t3(portalLang, 'Monthly Document Intake', 'Monatlicher Belegeingang', 'استلام المستندات الشهرية')}
               </span>
               <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[10px] font-bold text-[#0B7F99]">
-                4 Functional Areas
+                {t3(portalLang, '4 Functional Areas', '4 Funktionsbereiche', '4 مجالات وظيفية')}
               </span>
             </div>
             <h2 className="text-sm sm:text-base font-bold text-slate-900 break-words leading-tight mt-0.5">
-              Upload for {companyName} — {targetMonth}
+              {t3(portalLang, 'Upload for', 'Hochladen für', 'رفع لـ')} {companyName} — {localizeMonthName(targetMonth, portalLang)}
             </h2>
             <p className="text-[11px] sm:text-xs text-slate-500 leading-relaxed line-clamp-2 sm:line-clamp-none mt-0.5">
-              Financial Year: {selectedYear} · Organized by functional area in your document register
+              {t3(portalLang, 'Financial Year:', 'Wirtschaftsjahr:', 'السنة المالية:')} {selectedYear} · {t3(portalLang, 'Organized by functional area in your document register', 'Organisiert nach Funktionsbereich in Ihrem Belegregister', 'منظمة حسب المجال الوظيفي في سجل المستندات')}
             </p>
           </div>
         </div>
@@ -352,7 +436,7 @@ export default function ClientUploadInterface({
               className="h-10 sm:h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-800 focus:border-[#0B7F99] focus:ring-1 focus:ring-[#0B7F99] focus:outline-none cursor-pointer"
             >
               {uploadMonths.map((m) => (
-                <option key={m} value={m}>{m}</option>
+                <option key={m} value={m}>{localizeMonthName(m, portalLang)}</option>
               ))}
             </select>
           </div>
@@ -363,7 +447,7 @@ export default function ClientUploadInterface({
               className="min-w-0 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 h-10 sm:h-9 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-xs"
             >
               <FolderOpen className="size-3.5 text-slate-500" />
-              <span className="truncate">Register</span>
+              <span className="truncate">{t3(portalLang, 'Register', 'Belegregister', 'السجل')}</span>
             </button>
           )}
           {onGoToDashboard && (
@@ -373,14 +457,14 @@ export default function ClientUploadInterface({
               className="min-w-0 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 h-10 sm:h-9 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-xs"
             >
               <Calendar className="size-3.5 text-slate-500" />
-              <span>Monthly</span>
+              <span>{t3(portalLang, 'Monthly', 'Monat', 'شهري')}</span>
             </button>
           )}
         </div>
       </div>
 
       {uploadComplete ? (
-        /* Customer-Facing 5-Step Confirmation Screen (Requirements 2 & 3) */
+        /* Customer-Facing 5-Step Confirmation Screen */
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
@@ -391,24 +475,26 @@ export default function ClientUploadInterface({
           </div>
 
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Documents uploaded successfully</h3>
+            <h3 className="text-lg font-bold text-slate-900">
+              {t3(portalLang, 'Documents uploaded successfully', 'Dokumente erfolgreich hochgeladen', 'تم رفع المستندات بنجاح')}
+            </h3>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
-              Your documents are being processed. You will be notified when the review is complete.
+              {t3(portalLang, 'Your documents are being processed. You will be notified when the review is complete.', 'Ihre Dokumente werden verarbeitet. Sie werden benachrichtigt, sobald die Prüfung abgeschlossen ist.', 'يتم الآن معالجة مستنداتك. سيتم إشعارك فور اكتمال مراجعة الفريق.')}
             </p>
           </div>
 
           {/* 5-Step Progress Roadmap */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 text-left mb-3">
-              Processing Status Roadmap
+              {t3(portalLang, 'Processing Status Roadmap', 'Verarbeitungs-Roadmap', 'مراحل سير المعالجة')}
             </h4>
             <div className="grid grid-cols-5 gap-1 sm:gap-2">
               {[
-                { step: '1', label: 'Documents Uploaded', status: 'completed' },
-                { step: '2', label: 'Processing', status: 'active' },
-                { step: '3', label: 'Staff Review', status: 'upcoming' },
-                { step: '4', label: 'Approved', status: 'upcoming' },
-                { step: '5', label: 'CSV Available', status: 'upcoming' },
+                { step: '1', label: t3(portalLang, 'Documents Uploaded', 'Dokumente hochgeladen', 'تم رفع المستندات'), status: 'completed' },
+                { step: '2', label: t3(portalLang, 'Processing', 'In Verarbeitung', 'قيد المعالجة'), status: 'active' },
+                { step: '3', label: t3(portalLang, 'Staff Review', 'FinTax-Prüfung', 'مراجعة الفريق'), status: 'upcoming' },
+                { step: '4', label: t3(portalLang, 'Approved', 'Freigegeben', 'معتمد'), status: 'upcoming' },
+                { step: '5', label: t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV جاهز'), status: 'upcoming' },
               ].map(({ step, label, status }) => (
                 <div key={step} className="flex flex-col items-center text-center">
                   <div
@@ -446,7 +532,7 @@ export default function ClientUploadInterface({
               className="rounded-xl text-xs"
               icon={<UploadCloud className="size-4" />}
             >
-              Upload Additional Files
+              {t3(portalLang, 'Upload Additional Files', 'Weitere Dateien hochladen', 'رفع ملفات إضافية')}
             </Button>
             {onGoToRegister && (
               <Button
@@ -456,7 +542,7 @@ export default function ClientUploadInterface({
                 className="rounded-xl text-xs text-sky-800 border-sky-200 hover:bg-sky-50 font-bold"
                 icon={<FolderOpen className="size-4" />}
               >
-                View in Document Register
+                {t3(portalLang, 'View in Document Register', 'Im Belegregister ansehen', 'عرض في سجل المستندات')}
               </Button>
             )}
             {onGoToDashboard && (
@@ -467,7 +553,7 @@ export default function ClientUploadInterface({
                 className="bg-[#0B7F99] text-white hover:bg-[#096B82] rounded-xl text-xs font-bold"
                 icon={<ArrowRight className="size-4" />}
               >
-                Go to Monthly Dashboard
+                {t3(portalLang, 'Go to Monthly Dashboard', 'Zur Monatsübersicht', 'الانتقال للوحة الشهرية')}
               </Button>
             )}
           </div>
@@ -479,7 +565,7 @@ export default function ClientUploadInterface({
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                1. Choose a Document Area
+                {t3(portalLang, '1. Choose a Document Area', '1. Belegbereich auswählen', '1. اختر مجال المستند')}
               </label>
             </div>
 
@@ -517,10 +603,10 @@ export default function ClientUploadInterface({
                     </div>
                     <div>
                       <h4 className="text-xs sm:text-base font-bold text-slate-900 leading-tight">
-                        {area.title}
+                        {localizeAreaTitle(area.id, portalLang)}
                       </h4>
                       <p className="mt-1 text-[11px] sm:text-xs text-slate-500 leading-relaxed line-clamp-2 sm:line-clamp-none">
-                        {area.description}
+                        {localizeAreaDesc(area.id, portalLang)}
                       </p>
                     </div>
                   </button>
@@ -533,10 +619,10 @@ export default function ClientUploadInterface({
           <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3">
             <div className="border-b border-slate-100 pb-2.5">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                2. Type of Documents ({currentAreaDef.title.toUpperCase()})
+                {t3(portalLang, '2. Type of Documents', '2. Dokumenttyp', '2. نوع المستند')} ({localizeAreaTitle(currentAreaDef.id, portalLang).toUpperCase()})
               </label>
               <p className="text-xs text-slate-500 mt-0.5">
-                Select the document type for this upload batch
+                {t3(portalLang, 'Select the document type for this upload batch', 'Wählen Sie den Belegtyp für diesen Upload-Stapel', 'حدد نوع المستند لهذه المجموعة')}
               </p>
             </div>
 
@@ -556,7 +642,9 @@ export default function ClientUploadInterface({
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70'
                     }`}
                   >
-                    <span className={`min-w-0 text-[11px] sm:text-sm leading-tight break-words ${isSelected ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>{option}</span>
+                    <span className={`min-w-0 text-[11px] sm:text-sm leading-tight break-words ${isSelected ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>
+                      {localizeOption(option, portalLang)}
+                    </span>
                     <span
                       className={`flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition-all ${
                         isSelected
@@ -575,7 +663,7 @@ export default function ClientUploadInterface({
           {/* STEP 3: DRAG & DROP UPLOAD ZONE */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
-              3. Choose Files or Drop Them Here
+              {t3(portalLang, '3. Choose Files or Drop Them Here', '3. Dateien auswählen oder hier ablegen', '3. اختر الملفات أو اسحبها هنا')}
             </label>
             <div
               onDragOver={(e) => {
@@ -611,14 +699,16 @@ export default function ClientUploadInterface({
                 <UploadCloud className="size-5 sm:size-7" />
               </div>
               <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                Tap to choose files <span className="font-normal text-slate-500 hidden sm:inline">or drop them here</span>
+                {t3(portalLang, 'Tap to choose files', 'Tippen zum Auswählen', 'انقر لاختيار الملفات')} <span className="font-normal text-slate-500 hidden sm:inline">{t3(portalLang, 'or drop them here', 'oder hier ablegen', 'أو اسحبها هنا')}</span>
               </h4>
               <p className="mt-1 text-[11px] sm:text-xs text-slate-500 max-w-md">
-                PDF, photos, Word, Excel, CSV · Up to 20 MB · Multiple files enabled
+                {t3(portalLang, 'PDF, photos, Word, Excel, CSV · Up to 20 MB · Multiple files enabled', 'PDF, Fotos, Word, Excel, CSV · Bis zu 20 MB · Mehrere Dateien möglich', 'PDF، صور، Word، Excel، CSV · حتى 20 ميغابايت · مسموح بملفات متعددة')}
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <span className="rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-sky-800 break-words text-center">
-                  Tagging as: <span className="font-bold text-sky-900">{currentAreaDef.title}</span> &rarr; <span className="font-bold text-sky-900">{selectedOption}</span>
+                  {t3(portalLang, 'Tagging as:', 'Kategorisierung als:', 'التصنيف كـ:')}{' '}
+                  <span className="font-bold text-sky-900">{localizeAreaTitle(currentAreaDef.id, portalLang)}</span> &rarr;{' '}
+                  <span className="font-bold text-sky-900">{localizeOption(selectedOption, portalLang)}</span>
                 </span>
               </div>
               <div className="mt-3 flex items-center justify-center gap-2 sm:hidden" onClick={(e) => e.stopPropagation()}>
@@ -629,7 +719,7 @@ export default function ClientUploadInterface({
                   className="rounded-xl bg-[#0B7F99] text-white text-xs h-9"
                   icon={<UploadCloud className="size-3.5" />}
                 >
-                  Browse Files
+                  {t3(portalLang, 'Browse Files', 'Dateien durchsuchen', 'استعراض الملفات')}
                 </Button>
                 <Button
                   variant="outline"
@@ -638,7 +728,7 @@ export default function ClientUploadInterface({
                   className="rounded-xl border-slate-300 text-slate-700 text-xs h-9"
                   icon={<Camera className="size-3.5 text-[#0B7F99]" />}
                 >
-                  Camera Scan
+                  {t3(portalLang, 'Camera Scan', 'Kamera-Scan', 'مسح بالكاميرا')}
                 </Button>
               </div>
             </div>
@@ -649,14 +739,14 @@ export default function ClientUploadInterface({
             <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                  Ready to Upload ({queuedFiles.length} file{queuedFiles.length > 1 ? 's' : ''})
+                  {t3(portalLang, 'Ready to Upload', 'Bereit zum Upload', 'جاهز للرفع')} ({queuedFiles.length} {queuedFiles.length > 1 ? t3(portalLang, 'files', 'Dateien', 'ملفات') : t3(portalLang, 'file', 'Datei', 'ملف')})
                 </span>
                 <button
                   type="button"
                   onClick={() => setQueuedFiles([])}
                   className="text-xs text-rose-600 hover:text-rose-700 font-semibold"
                 >
-                  Clear All
+                  {t3(portalLang, 'Clear All', 'Alle entfernen', 'مسح الكل')}
                 </button>
               </div>
 
@@ -685,7 +775,7 @@ export default function ClientUploadInterface({
                             >
                               {areaDef.options.map((opt) => (
                                 <option key={opt} value={opt}>
-                                  {opt}
+                                  {localizeOption(opt, portalLang)}
                                 </option>
                               ))}
                             </select>
@@ -697,7 +787,7 @@ export default function ClientUploadInterface({
                         type="button"
                         onClick={() => removeFile(qf.id)}
                         className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
-                        title="Remove file before submission"
+                        title={t3(portalLang, 'Remove file before submission', 'Datei vor dem Einreichen entfernen', 'إزالة الملف قبل الإرسال')}
                       >
                         <Trash2 className="size-4" />
                       </button>
@@ -710,7 +800,7 @@ export default function ClientUploadInterface({
               {uploading && (
                 <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 space-y-2">
                   <div className="flex justify-between text-xs font-bold text-sky-900">
-                    <span>Uploading and queuing files for processing...</span>
+                    <span>{t3(portalLang, 'Uploading and queuing files for processing...', 'Dateien werden hochgeladen und zur Verarbeitung eingereiht...', 'جارٍ رفع الملفات وإدراجها للمعالجة...')}</span>
                     <span>{uploadProgress}%</span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-sky-200">
@@ -733,8 +823,8 @@ export default function ClientUploadInterface({
                   icon={<UploadCloud className="size-4" />}
                 >
                   {uploading
-                    ? 'Processing Upload...'
-                    : `Upload & Submit ${queuedFiles.length} File${queuedFiles.length > 1 ? 's' : ''}`}
+                    ? t3(portalLang, 'Processing Upload...', 'Upload wird verarbeitet...', 'جارٍ معالجة الرفع...')
+                    : `${t3(portalLang, 'Upload & Submit', 'Hochladen & Einreichen', 'رفع وإرسال')} ${queuedFiles.length} ${queuedFiles.length > 1 ? t3(portalLang, 'Files', 'Dateien', 'ملفات') : t3(portalLang, 'File', 'Datei', 'ملف')}`}
                 </Button>
               </div>
             </div>

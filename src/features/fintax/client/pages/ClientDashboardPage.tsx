@@ -103,19 +103,19 @@ export default function ClientDashboardPage({
 
   const updateDocument = useDemoDocumentsStore((state) => state.updateDocument);
   const addDocument = useDemoDocumentsStore((state) => state.addDocument);
-  const portalLang = usePortalLanguage((state) => state.language);
+  const portalLang = usePortalLanguage((state) => state.language) || (language as any) || 'en';
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
 
   const openTasks = activePeriod?.checklist.filter((item) => item.required && item.state === 'missing') ?? [];
   const checklistSummary = !activePeriod
-    ? 'No active period'
+    ? t3(portalLang, 'No active period', 'Keine aktive Periode', 'لا توجد فترة نشطة')
     : openTasks.length
-      ? `${openTasks.length} checklist items to finish`
-      : 'Checklist complete';
+      ? `${openTasks.length} ${t3(portalLang, 'checklist items to finish', 'Punkte auf der Checkliste offen', 'عناصر متبقية في القائمة')}`
+      : t3(portalLang, 'Checklist complete', 'Checkliste vollständig', 'اكتملت القائمة');
   const selectedPeriodDate = activePeriod
     ? new Date(activePeriod.year, activePeriod.month - 1, 1)
     : new Date();
-  const selectedMonth = selectedPeriodDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const selectedMonth = selectedPeriodDate.toLocaleDateString(portalLang === 'de' ? 'de-DE' : portalLang === 'ar' ? 'ar-EG' : 'en-US', { month: 'long', year: 'numeric' });
   const financialYearStart = selectedPeriodDate.getMonth() + 1 >= 4
     ? selectedPeriodDate.getFullYear()
     : selectedPeriodDate.getFullYear() - 1;
@@ -176,11 +176,11 @@ export default function ClientDashboardPage({
               {/* Portal Heading & Active Client Badge */}
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-[#e3c36d]">
-                  FinTax Consulting Client Portal
+                  {t3(portalLang, 'FinTax Consulting Client Portal', 'FinTax Consulting Mandantenportal', 'بوابة عملاء FinTax للاستشارات')}
                 </p>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[10px] font-medium text-white/90">
                   <span className="size-1.5 rounded-full bg-emerald-400" />
-                  Active Client
+                  {t3(portalLang, 'Active Client', 'Aktiver Mandant', 'عميل نشط')}
                 </span>
               </div>
 
@@ -191,8 +191,8 @@ export default function ClientDashboardPage({
                   <span className="text-[#e3c36d]">{clientCompanyName}</span>
                 </h1>
                 <p className="mt-1 text-xs sm:text-sm leading-relaxed text-white/80">
-                  Your documents and monthly checklist, all in one place.
-                  <span className="hidden sm:inline"> · {advisorFirm} · Advisor ID: {advisorId}</span>
+                  {t3(portalLang, 'Your documents and monthly checklist, all in one place.', 'Ihre Dokumente und monatliche Checkliste an einem Ort.', 'مستنداتك وقائمتك الشهرية، كلها في مكان واحد.')}
+                  <span className="hidden sm:inline"> · {advisorFirm} · {t3(portalLang, 'Advisor ID:', 'Berater-ID:', 'معرف المستشار:')} {advisorId}</span>
                 </p>
               </div>
 
@@ -203,11 +203,11 @@ export default function ClientDashboardPage({
                 className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-white/10 p-2.5 sm:px-3.5 sm:py-2 text-xs text-white text-left hover:bg-white/15 transition cursor-pointer"
               >
                 <CalendarClock className="size-4 text-[#F0D18B] shrink-0" />
-                <span className="font-medium text-white/80">Next step:</span>
+                <span className="font-medium text-white/80">{t3(portalLang, 'Next step:', 'Nächster Schritt:', 'الخطوة التالية:')}</span>
                 <span className="font-semibold text-white">
                   {checklistSummary}
                 </span>
-                <span className="ms-auto text-[10px] text-[#e3c36d] underline font-bold">View checklist &rarr;</span>
+                <span className="ms-auto text-[10px] text-[#e3c36d] underline font-bold">{t3(portalLang, 'View checklist →', 'Checkliste ansehen →', 'عرض القائمة ←')}</span>
               </button>
 
               {/* Upload a Document Button: Full-width on mobile */}
@@ -217,7 +217,7 @@ export default function ClientDashboardPage({
                 className="client-main-upload-action flex w-full sm:w-auto sm:self-start min-h-11 items-center justify-center gap-2 rounded-xl bg-[#0B7F99] px-5 text-xs sm:text-sm font-bold text-white shadow-sm transition hover:bg-[#096A80] active:scale-[0.99]"
               >
                 <Upload className="size-4" />
-                <span>Upload a document</span>
+                <span>{t3(portalLang, 'Upload a document', 'Dokument hochladen', 'رفع مستند')}</span>
               </button>
             </div>
           </section>
@@ -235,8 +235,8 @@ export default function ClientDashboardPage({
                 }`}
               >
                 <Calendar className="size-3.5" />
-                <span className="sm:hidden">Months</span>
-                <span className="hidden sm:inline">Monthly Accounting (12 Months)</span>
+                <span className="sm:hidden">{t3(portalLang, 'Months', 'Monate', 'الأشهر')}</span>
+                <span className="hidden sm:inline">{t3(portalLang, 'Monthly Accounting (12 Months)', 'Monatliche Buchhaltung (12 Monate)', 'المحاسبة الشهرية (12 شهرًا)')}</span>
               </button>
               <button
                 type="button"
@@ -248,8 +248,8 @@ export default function ClientDashboardPage({
                 }`}
               >
                 <Building2 className="size-3.5" />
-                <span className="sm:hidden">Vault</span>
-                <span className="hidden sm:inline">Company Vault & Tasks</span>
+                <span className="sm:hidden">{t3(portalLang, 'Vault', 'Tresor', 'الخزينة')}</span>
+                <span className="hidden sm:inline">{t3(portalLang, 'Company Vault & Tasks', 'Unternehmensarchiv & Aufgaben', 'خزينة الشركة والمهام')}</span>
                 {openTasks.length > 0 && (
                   <span className="size-4 rounded-full bg-amber-500 text-white text-[10px] font-black flex items-center justify-center">
                     {openTasks.length}

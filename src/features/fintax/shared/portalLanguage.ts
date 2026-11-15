@@ -459,6 +459,36 @@ export function isRtl(language: PortalLanguage): boolean {
   return language === 'ar';
 }
 
+export const CALENDAR_MONTH_NAMES_EN = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+export const CALENDAR_MONTH_NAMES_DE = [
+  'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
+  'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
+] as const;
+
+export const CALENDAR_MONTH_NAMES_AR = [
+  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+] as const;
+
+export function localizeMonthName(monthName: string, lang: PortalLanguage): string {
+  if (!monthName) return '';
+  const parts = monthName.trim().split(/\s+/);
+  const enMonth = parts[0];
+  const year = parts.slice(1).join(' ');
+  const idx = CALENDAR_MONTH_NAMES_EN.findIndex((m) => m.toLowerCase() === enMonth.toLowerCase());
+  if (idx === -1) return monthName;
+  const localized = lang === 'de' ? CALENDAR_MONTH_NAMES_DE[idx] : lang === 'ar' ? CALENDAR_MONTH_NAMES_AR[idx] : CALENDAR_MONTH_NAMES_EN[idx];
+  return year ? `${localized} ${year}` : localized;
+}
+
+export function t3(language: PortalLanguage, en: string, de: string, ar: string): string {
+  return language === 'de' ? de : language === 'ar' ? ar : en;
+}
+
 export function portalExtractionNote(language: PortalLanguage, note: string): string {
   const t = (key: MessageKey) => portalText(language, key);
   if (note.startsWith('No readable text or cell values')) return t('noReadableValuesNote');

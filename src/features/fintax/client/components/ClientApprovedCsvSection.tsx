@@ -24,6 +24,8 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
+import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguage';
+import { t3 } from '../clientPageUtils';
 
 export interface ApprovedCsvRecord {
   id: string;
@@ -140,6 +142,7 @@ export default function ClientApprovedCsvSection({
   const [downloadSuccessNotice, setDownloadSuccessNotice] = useState<string | null>(null);
 
   // Source records: use passed records if non-empty, otherwise use rich defaults adapted to selected company
+  const portalLang = usePortalLanguage((state) => state.language) || 'en';
   const effectiveRecords = useMemo(() => {
     const base = records && records.length > 0 ? records : DEFAULT_APPROVED_CSV_RECORDS;
     if (!selectedCompany) return base;
@@ -193,7 +196,7 @@ export default function ClientApprovedCsvSection({
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    setDownloadSuccessNotice(`Downloaded ${record.csvFilename} for ${record.month}`);
+    setDownloadSuccessNotice(`Downloaded ${record.csvFilename} for ${localizeMonthName(record.month, portalLang)}`);
     setTimeout(() => setDownloadSuccessNotice(null), 4000);
   };
 
@@ -228,8 +231,8 @@ export default function ClientApprovedCsvSection({
               type="button"
               onClick={onBack}
               className="flex size-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition shrink-0 cursor-pointer active:scale-95"
-              title="Back to Monthly Dashboard"
-              aria-label="Back to Monthly Dashboard"
+              title={t3(portalLang, 'Back to Monthly Dashboard', 'Zurück zur Monatsübersicht', 'العودة إلى لوحة التحكم الشهرية')}
+              aria-label={t3(portalLang, 'Back to Monthly Dashboard', 'Zurück zur Monatsübersicht', 'العودة إلى لوحة التحكم الشهرية')}
             >
               <ArrowLeft className="size-4" />
             </button>
@@ -239,11 +242,13 @@ export default function ClientApprovedCsvSection({
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">Approved CSV exports</h3>
-              <Badge tone="ok">{effectiveRecords.length} Available</Badge>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                {t3(portalLang, 'Approved CSV exports', 'Freigegebene CSV-Exporte', 'ملفات CSV المعتمدة')}
+              </h3>
+              <Badge tone="ok">{effectiveRecords.length} {t3(portalLang, 'Available', 'Verfügbar', 'متاح')}</Badge>
             </div>
             <p className="text-xs text-slate-500 truncate mt-0.5">
-              Review and download approved Agenda SKR03 exports for {selectedCompany || 'this client'}.
+              {t3(portalLang, `Review and download approved Agenda SKR03 exports for ${selectedCompany || 'this client'}.`, `Freigegebene Agenda-SKR03-Exporte für ${selectedCompany || 'diesen Mandanten'} einsehen und herunterladen.`, `راجع وحمّل ملفات تصدير Agenda SKR03 المعتمدة لـ ${selectedCompany || 'هذا العميل'}.`)}
             </p>
           </div>
         </div>
@@ -264,7 +269,7 @@ export default function ClientApprovedCsvSection({
               className="hidden sm:inline-flex rounded-xl text-xs shrink-0 font-bold"
               icon={<ArrowLeft className="size-3.5" />}
             >
-              Monthly Overview
+              {t3(portalLang, 'Monthly Overview', 'Monatsübersicht', 'نظرة عامة شهرية')}
             </Button>
           )}
         </div>
@@ -272,10 +277,10 @@ export default function ClientApprovedCsvSection({
 
       {/* Quick Month Filter Chips */}
       <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
-        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0">FILTER MONTH:</span>
+        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0">{t3(portalLang, 'FILTER MONTH:', 'MONAT FILTERN:', 'تصفية الشهر:')}</span>
         {[
-          { id: 'all', label: `All Months (${effectiveRecords.length})` },
-          ...availableMonths.map((month) => ({ id: month, label: month })),
+          { id: 'all', label: t3(portalLang, `All Months (${effectiveRecords.length})`, `Alle Monate (${effectiveRecords.length})`, `جميع الأشهر (${effectiveRecords.length})`) },
+          ...availableMonths.map((month) => ({ id: month, label: localizeMonthName(month, portalLang) })),
         ].map((m) => (
           <button
             key={m.id}
@@ -299,7 +304,7 @@ export default function ClientApprovedCsvSection({
             }}
             className="text-xs font-bold text-rose-600 hover:text-rose-800 ml-1 shrink-0 whitespace-nowrap cursor-pointer"
           >
-            Clear Filters
+            {t3(portalLang, 'Clear Filters', 'Filter löschen', 'مسح الفلاتر')}
           </button>
         )}
       </div>
@@ -314,7 +319,7 @@ export default function ClientApprovedCsvSection({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search export filename, month, or details..."
+              placeholder={t3(portalLang, 'Search export filename, month, or details...', 'Dateiname, Monat oder Details suchen...', 'ابحث عن اسم الملف أو الشهر أو التفاصيل...')}
               className="h-9 sm:h-10 w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-8 pr-3 text-xs text-slate-800 placeholder-slate-400 focus:border-[#0B7F99] focus:bg-white focus:outline-none"
             />
           </div>
@@ -325,18 +330,18 @@ export default function ClientApprovedCsvSection({
             <select
               value={selectedMonthFilter}
               onChange={(e) => setSelectedMonthFilter(e.target.value)}
-              aria-label="Filter CSV by month"
+              aria-label={t3(portalLang, 'Filter CSV by month', 'CSV nach Monat filtern', 'تصفية ملفات CSV حسب الشهر')}
               className="h-9 sm:h-10 w-full sm:w-auto appearance-none rounded-xl border border-slate-200 bg-white pl-8 pr-8 text-xs font-semibold text-slate-700 hover:border-slate-300 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
             >
-              <option value="all">All Months ({effectiveRecords.length})</option>
-              {availableMonths.map((month) => <option key={month} value={month}>{month}</option>)}
+              <option value="all">{t3(portalLang, `All Months (${effectiveRecords.length})`, `Alle Monate (${effectiveRecords.length})`, `جميع الأشهر (${effectiveRecords.length})`)}</option>
+              {availableMonths.map((month) => <option key={month} value={month}>{localizeMonthName(month, portalLang)}</option>)}
             </select>
             <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 size-3.5 text-slate-400" />
           </div>
         </div>
 
         <div className="text-xs font-bold text-slate-500 shrink-0 text-right sm:text-left">
-          Showing {filteredRecords.length} of {effectiveRecords.length} exports
+          {t3(portalLang, 'Showing', 'Angezeigt', 'عرض')} {filteredRecords.length} {t3(portalLang, 'of', 'von', 'من')} {effectiveRecords.length} {t3(portalLang, 'exports', 'Exporte', 'ملفات')}
         </div>
       </div>
 
@@ -346,10 +351,10 @@ export default function ClientApprovedCsvSection({
           <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
             <FileSpreadsheet className="mx-auto size-9 text-slate-300 mb-2" />
             <p className="text-xs font-bold text-slate-600">
-              {effectiveRecords.length ? 'No exports match these filters' : 'No approved CSV exports yet'}
+              {effectiveRecords.length ? t3(portalLang, 'No exports match these filters', 'Keine Exporte entsprechen diesen Filtern', 'لا توجد ملفات تطابق هذه الفلاتر') : t3(portalLang, 'No approved CSV exports yet', 'Noch keine freigegebenen CSV-Exporte', 'لا توجد ملفات CSV معتمدة بعد')}
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {effectiveRecords.length ? 'Try clearing your search or month filter.' : `Approved exports for ${selectedCompany || 'this client'} will appear here when available.`}
+              {effectiveRecords.length ? t3(portalLang, 'Try clearing your search or month filter.', 'Löschen Sie Ihre Suche oder den Monatsfilter.', 'جرّب مسح البحث أو تصفية الشهر.') : t3(portalLang, `Approved exports for ${selectedCompany || 'this client'} will appear here when available.`, `Freigegebene Exporte für ${selectedCompany || 'diesen Mandanten'} erscheinen hier, sobald verfügbar.`, `ستظهر هنا ملفات التصدير المعتمدة لـ ${selectedCompany || 'هذا العميل'} فور توفرها.`)}
             </p>
           </div>
         ) : (
@@ -363,12 +368,12 @@ export default function ClientApprovedCsvSection({
                 {/* Header: Month & Status Badge */}
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <h4 className="text-sm font-bold text-slate-900 truncate">{rec.month}</h4>
+                    <h4 className="text-sm font-bold text-slate-900 truncate">{localizeMonthName(rec.month, portalLang)}</h4>
                     <p className="text-[11px] text-slate-400 truncate">{rec.company} · {rec.financialYear}</p>
                   </div>
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200 shrink-0">
                     <CheckCircle2 className="size-3 text-emerald-600" />
-                    {rec.exportStatus}
+                    {rec.exportStatus === 'Approved' ? t3(portalLang, 'Approved', 'Freigegeben', 'معتمد') : t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV متاح')}
                   </span>
                 </div>
 
@@ -379,7 +384,7 @@ export default function ClientApprovedCsvSection({
                     <span className="font-mono text-[11px] font-bold text-slate-800 truncate">{rec.csvFilename}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
-                    <span className="font-semibold text-slate-600">{rec.documentCount} docs</span>
+                    <span className="font-semibold text-slate-600">{rec.documentCount} {t3(portalLang, 'docs', 'Dokumente', 'مستندات')}</span>
                     <span className="text-slate-300">·</span>
                     <span className="font-bold text-slate-900">{rec.totalGrossAmount}</span>
                   </div>
@@ -403,7 +408,7 @@ export default function ClientApprovedCsvSection({
                     onClick={() => setViewingCsv(rec)}
                     icon={<Eye className="size-3.5" />}
                   >
-                    View
+                    {t3(portalLang, 'View', 'Ansehen', 'عرض')}
                   </Button>
                   <Button
                     variant="outline"
@@ -412,7 +417,7 @@ export default function ClientApprovedCsvSection({
                     onClick={() => setViewingHistory(rec)}
                     icon={<History className="size-3.5" />}
                   >
-                    History
+                    {t3(portalLang, 'History', 'Verlauf', 'السجل')}
                   </Button>
                   {canDownload && (
                     <Button
@@ -422,7 +427,7 @@ export default function ClientApprovedCsvSection({
                       onClick={() => handleDownloadCsv(rec)}
                       icon={<Download className="size-3.5" />}
                     >
-                      Download
+                      {t3(portalLang, 'Download', 'Herunterladen', 'تنزيل')}
                     </Button>
                   )}
                 </div>
@@ -438,12 +443,12 @@ export default function ClientApprovedCsvSection({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-4 py-3">Month & Company</th>
-                <th className="px-4 py-3">CSV Filename</th>
-                <th className="px-4 py-3">Approval Date</th>
-                <th className="px-4 py-3">Approved By</th>
-                <th className="px-4 py-3">Export Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
+                <th className="px-4 py-3">{t3(portalLang, 'Month & Company', 'Monat & Unternehmen', 'الشهر والشركة')}</th>
+                <th className="px-4 py-3">{t3(portalLang, 'CSV Filename', 'CSV-Dateiname', 'اسم ملف CSV')}</th>
+                <th className="px-4 py-3">{t3(portalLang, 'Approval Date', 'Freigabedatum', 'تاريخ الاعتماد')}</th>
+                <th className="px-4 py-3">{t3(portalLang, 'Approved By', 'Freigegeben von', 'معتمد من')}</th>
+                <th className="px-4 py-3">{t3(portalLang, 'Export Status', 'Exportstatus', 'حالة التصدير')}</th>
+                <th className="px-4 py-3 text-right">{t3(portalLang, 'Actions', 'Aktionen', 'الإجراءات')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -452,10 +457,10 @@ export default function ClientApprovedCsvSection({
                   <td colSpan={6} className="py-12 text-center">
                     <FileSpreadsheet className="mx-auto size-9 text-slate-300 mb-2" />
                     <p className="text-xs font-bold text-slate-600">
-                      {records.length ? 'No exports match these filters' : 'No approved CSV exports yet'}
+                      {records.length ? t3(portalLang, 'No exports match these filters', 'Keine Exporte entsprechen diesen Filtern', 'لا توجد ملفات تطابق هذه الفلاتر') : t3(portalLang, 'No approved CSV exports yet', 'Noch keine freigegebenen CSV-Exporte', 'لا توجد ملفات CSV معتمدة بعد')}
                     </p>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      {records.length ? 'Try clearing your search or month filter.' : `Approved exports for ${selectedCompany || 'this client'} will appear here when available.`}
+                      {records.length ? t3(portalLang, 'Try clearing your search or month filter.', 'Löschen Sie Ihre Suche oder den Monatsfilter.', 'جرّب مسح البحث أو تصفية الشهر.') : t3(portalLang, `Approved exports for ${selectedCompany || 'this client'} will appear here when available.`, `Freigegebene Exporte für ${selectedCompany || 'diesen Mandanten'} erscheinen hier, sobald verfügbar.`, `ستظهر هنا ملفات التصدير المعتمدة لـ ${selectedCompany || 'هذا العميل'} فور توفرها.`)}
                     </p>
                   </td>
                 </tr>
@@ -465,7 +470,7 @@ export default function ClientApprovedCsvSection({
                   return (
                     <tr key={rec.id} className="hover:bg-slate-50/60 transition-colors">
                       <td className="px-4 py-3.5">
-                        <div className="font-bold text-slate-900">{rec.month}</div>
+                        <div className="font-bold text-slate-900">{localizeMonthName(rec.month, portalLang)}</div>
                         <div className="text-[11px] text-slate-400">{rec.company} · {rec.financialYear}</div>
                       </td>
                       <td className="px-4 py-3.5">
@@ -474,7 +479,7 @@ export default function ClientApprovedCsvSection({
                           <span className="truncate max-w-[220px]">{rec.csvFilename}</span>
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {rec.documentCount} documents · {rec.totalGrossAmount} total
+                          {rec.documentCount} {t3(portalLang, 'documents', 'Dokumente', 'مستندات')} · {rec.totalGrossAmount} {t3(portalLang, 'total', 'Gesamt', 'الإجمالي')}
                         </div>
                       </td>
                       <td className="px-4 py-3.5">
@@ -489,7 +494,7 @@ export default function ClientApprovedCsvSection({
                       <td className="px-4 py-3.5">
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
                           <CheckCircle2 className="size-3" />
-                          {rec.exportStatus}
+                          {rec.exportStatus === 'Approved' ? t3(portalLang, 'Approved', 'Freigegeben', 'معتمد') : t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV متاح')}
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-right">
@@ -501,7 +506,7 @@ export default function ClientApprovedCsvSection({
                             onClick={() => setViewingCsv(rec)}
                             icon={<Eye className="size-3" />}
                           >
-                            View CSV
+                            {t3(portalLang, 'View CSV', 'CSV ansehen', 'عرض ملف CSV')}
                           </Button>
                           <Button
                             variant="outline"
@@ -510,17 +515,17 @@ export default function ClientApprovedCsvSection({
                             onClick={() => setViewingHistory(rec)}
                             icon={<History className="size-3" />}
                           >
-                            History
+                            {t3(portalLang, 'History', 'Verlauf', 'السجل')}
                           </Button>
                           {canDownload && (
                             <Button
                               variant="primary"
                               size="sm"
-                              className="rounded-lg h-8 px-3 text-xs bg-emerald-600 text-white hover:bg-emerald-700"
+                              className="rounded-lg h-8 px-2.5 text-xs bg-emerald-600 text-white hover:bg-emerald-700 font-bold"
                               onClick={() => handleDownloadCsv(rec)}
                               icon={<Download className="size-3" />}
                             >
-                              Download
+                              {t3(portalLang, 'Download', 'Herunterladen', 'تنزيل')}
                             </Button>
                           )}
                         </div>
@@ -594,11 +599,11 @@ export default function ClientApprovedCsvSection({
 
               <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3">
                 <span className="text-[11px] text-slate-500">
-                  Total Entries: {viewingCsv.rows.length} · Formatted for immediate Agenda import
+                  {t3(portalLang, 'Total Entries:', 'Gesamteinträge:', 'إجمالي المدخلات:')} {viewingCsv.rows.length} · Agenda SKR03
                 </span>
                 <div className="flex items-center gap-2">
                   <Button variant="outline" size="sm" onClick={() => setViewingCsv(null)} className="rounded-xl">
-                    Close
+                    {t3(portalLang, 'Close', 'Schließen', 'إغلاق')}
                   </Button>
                   <Button
                     variant="primary"
@@ -607,7 +612,7 @@ export default function ClientApprovedCsvSection({
                     onClick={() => handleDownloadCsv(viewingCsv)}
                     icon={<Download className="size-3.5" />}
                   >
-                    Download CSV
+                    {t3(portalLang, 'Download CSV', 'CSV herunterladen', 'تنزيل ملف CSV')}
                   </Button>
                 </div>
               </div>
@@ -632,8 +637,8 @@ export default function ClientApprovedCsvSection({
                     <ShieldCheck className="size-4" />
                   </span>
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">Approval & Workflow Audit Trail</h3>
-                    <p className="text-[11px] text-slate-500">{viewingHistory.month} · {viewingHistory.company}</p>
+                    <h3 className="text-sm font-bold text-slate-900">{t3(portalLang, 'Approval & Workflow Audit Trail', 'Freigabe- und Workflow-Protokoll', 'سجل الاعتماد ومسار العمل')}</h3>
+                    <p className="text-[11px] text-slate-500">{localizeMonthName(viewingHistory.month, portalLang)} · {viewingHistory.company}</p>
                   </div>
                 </div>
                 <button

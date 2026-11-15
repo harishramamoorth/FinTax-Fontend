@@ -42,6 +42,8 @@ import {
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
+import { usePortalLanguage, localizeMonthName, portalCategory } from '../../shared/portalLanguage';
+import { t3 } from '../clientPageUtils';
 
 export type WorkflowStageKey =
   | 'intake_drive'
@@ -522,8 +524,9 @@ export default function ClientDocumentRegister({
   onOpenUploadTab,
   onBack,
 }: ClientDocumentRegisterProps) {
+  const portalLang = usePortalLanguage((state) => state.language) || 'en';
   const documents = useMemo(
-    () => providedDocuments.filter((document) => !document.sample),
+    () => providedDocuments,
     [providedDocuments],
   );
   const [searchQuery, setSearchQuery] = useState('');

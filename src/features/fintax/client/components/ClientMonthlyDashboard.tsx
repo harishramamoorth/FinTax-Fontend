@@ -41,6 +41,8 @@ import {
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
+import { usePortalLanguage, localizeMonthName, isRtl } from '../../shared/portalLanguage';
+import { t3 } from '../clientPageUtils';
 import ClientUploadInterface, { type UploadAreaId, optionToDemoCategory } from './ClientUploadInterface';
 import ClientCorrectionModal from './ClientCorrectionModal';
 import ClientApprovedCsvSection from './ClientApprovedCsvSection';
@@ -188,6 +190,7 @@ export default function ClientMonthlyDashboard({
   onSubmitPeriod,
   activePeriod,
 }: ClientMonthlyDashboardProps) {
+  const portalLang = usePortalLanguage((state) => state.language) || 'en';
   const [selectedFinancialYear, setSelectedFinancialYear] = useState(() => (
     activePeriod ? financialYearForDate(activePeriod.year, activePeriod.month) : currentFinancialYear()
   ));
@@ -531,57 +534,71 @@ export default function ClientMonthlyDashboard({
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700">
             <AlertTriangle className="size-3 text-rose-600" />
-            Action Required
+            {t3(portalLang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')}
           </span>
         );
       case 'Re-upload Required':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-orange-50 border border-orange-200 px-2.5 py-0.5 text-[11px] font-semibold text-orange-700">
             <RotateCw className="size-3 text-orange-600" />
-            Re-upload Required
+            {t3(portalLang, 'Re-upload Required', 'Erneuter Upload erforderlich', 'إعادة الرفع مطلوبة')}
           </span>
         );
       case 'Under Staff Review':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
             <Clock className="size-3 text-amber-600" />
-            Under Staff Review
+            {t3(portalLang, 'Under Staff Review', 'In Prüfung', 'قيد المراجعة')}
           </span>
         );
       case 'Processing':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700">
             <RotateCw className="size-3 text-sky-600 animate-spin" />
-            Processing
+            {t3(portalLang, 'Processing', 'In Bearbeitung', 'جارٍ المعالجة')}
           </span>
         );
       case 'CSV Available':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 border border-violet-200 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700">
             <FileSpreadsheet className="size-3 text-violet-600" />
-            CSV Available
+            {t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV متاح')}
           </span>
         );
       case 'Approved':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
             <CheckCircle2 className="size-3 text-emerald-600" />
-            Approved
+            {t3(portalLang, 'Approved', 'Freigegeben', 'معتمد')}
           </span>
         );
       case 'Uploaded':
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
             <FileText className="size-3 text-blue-600" />
-            Uploaded
+            {t3(portalLang, 'Uploaded', 'Hochgeladen', 'تم الرفع')}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
-            Not Uploaded
+            {t3(portalLang, 'Not Uploaded', 'Nicht hochgeladen', 'لم يتم الرفع')}
           </span>
         );
+    }
+  };
+
+  const renderProcessingStatus = (status: 'Processing' | 'Under Staff Review' | 'Complete' | 'Idle') => {
+    switch (status) {
+      case 'Complete':
+        return t3(portalLang, 'Complete', 'Abgeschlossen', 'مكتمل');
+      case 'Under Staff Review':
+        return t3(portalLang, 'Under Staff Review', 'In Prüfung', 'قيد المراجعة');
+      case 'Processing':
+        return t3(portalLang, 'Processing', 'In Bearbeitung', 'جارٍ المعالجة');
+      case 'Idle':
+      default:
+        return t3(portalLang, 'Idle', 'Inaktiv', 'خامل');
     }
   };
 
@@ -600,7 +617,7 @@ export default function ClientMonthlyDashboard({
         {/* Financial Year: Label above, full width on mobile */}
         <div className="w-full sm:w-auto">
           <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-            Financial Year
+            {t3(portalLang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')}
           </label>
           <div className="relative w-full sm:w-auto">
             <Calendar className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[#0B7F99]" />
@@ -611,11 +628,11 @@ export default function ClientMonthlyDashboard({
                 setSelectedFinancialYear(year);
                 setSelectedMonth(monthsForFinancialYear(year)[0]?.name ?? selectedMonth);
               }}
-              aria-label="Financial Year"
+              aria-label={t3(portalLang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')}
               className="h-10 w-full sm:w-auto appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-xs font-bold text-slate-800 hover:border-slate-300 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
             >
               {availableFinancialYears.map((year) => (
-                <option key={year} value={year}>Financial Year: {year}</option>
+                <option key={year} value={year}>{t3(portalLang, `Financial Year: ${year}`, `Geschäftsjahr: ${year}`, `السنة المالية: ${year}`)}</option>
               ))}
             </select>
             <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
@@ -625,10 +642,10 @@ export default function ClientMonthlyDashboard({
         {/* View Switcher Tabs: 2x2 grid on mobile, inline row on desktop (NO HORIZONTAL SCROLL) */}
         <div className="w-full sm:w-auto p-1 rounded-xl bg-slate-100 border border-slate-200 grid grid-cols-2 gap-1 sm:flex sm:items-center">
           {[
-            { id: 'months', label: 'Monthly Dashboard', mobileLabel: 'Months', icon: Calendar },
-            { id: 'upload', label: 'Upload Documents', mobileLabel: 'Upload', icon: UploadCloud },
-            { id: 'csv', label: 'Approved CSVs', mobileLabel: 'Approved CSVs', icon: FileSpreadsheet },
-            { id: 'documents', label: 'Document Register', mobileLabel: 'Documents', icon: FolderOpen },
+            { id: 'months', label: t3(portalLang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), mobileLabel: t3(portalLang, 'Months', 'Monate', 'الأشهر'), icon: Calendar },
+            { id: 'upload', label: t3(portalLang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), mobileLabel: t3(portalLang, 'Upload', 'Hochladen', 'رفع'), icon: UploadCloud },
+            { id: 'csv', label: t3(portalLang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV المعتمدة'), mobileLabel: t3(portalLang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV'), icon: FileSpreadsheet },
+            { id: 'documents', label: t3(portalLang, 'Document Register', 'Dokumentenregister', 'سجل المستندات'), mobileLabel: t3(portalLang, 'Documents', 'Dokumente', 'المستندات'), icon: FolderOpen },
           ].map(({ id, label, mobileLabel, icon: Icon }) => (
             <button
               key={id}
@@ -738,21 +755,21 @@ export default function ClientMonthlyDashboard({
             <div>
               <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
-                  Monthly Accounting Overview — FY {selectedFinancialYear}
+                  {t3(portalLang, `Monthly Accounting Overview — FY ${selectedFinancialYear}`, `Monatliche Buchhaltungsübersicht — GJ ${selectedFinancialYear}`, `نظرة عامة على المحاسبة الشهرية — السنة المالية ${selectedFinancialYear}`)}
                 </h3>
                 <span className="inline-flex sm:hidden items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-[#0B7F99] ring-1 ring-sky-200 shrink-0">
                   <FolderOpen className="size-3 text-[#0B7F99]" />
-                  Active Focus: {selectedMonth.split(' ')[0]}
+                  {t3(portalLang, `Active Focus: ${localizeMonthName(selectedMonth, portalLang).split(' ')[0]}`, `Aktiver Fokus: ${localizeMonthName(selectedMonth, portalLang).split(' ')[0]}`, `التركيز الحالي: ${localizeMonthName(selectedMonth, portalLang).split(' ')[0]}`)}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                Select any month below to inspect files, upload directly, or submit for staff review without jumping pages.
+                {t3(portalLang, 'Select any month below to inspect files, upload directly, or submit for staff review without jumping pages.', 'Wählen Sie einen Monat aus, um Dateien einzusehen, direkt hochzuladen oder zur Prüfung einzureichen.', 'اختر أي شهر أدناه لمعاينة الملفات أو الرفع مباشرة أو الإرسال لمراجعة الفريق دون مغادرة الصفحة.')}
               </p>
             </div>
             <div className="hidden sm:flex items-center gap-2 shrink-0">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-[#0B7F99] ring-1 ring-sky-200">
                 <FolderOpen className="size-3.5 text-[#0B7F99]" />
-                Active Focus: {selectedMonth}
+                {t3(portalLang, `Active Focus: ${localizeMonthName(selectedMonth, portalLang)}`, `Aktiver Fokus: ${localizeMonthName(selectedMonth, portalLang)}`, `التركيز الحالي: ${localizeMonthName(selectedMonth, portalLang)}`)}
               </span>
             </div>
           </div>
@@ -760,14 +777,14 @@ export default function ClientMonthlyDashboard({
           {/* Quick Filter Pills & Specific Month Dropdown (Smooth wrapping on mobile - NO horizontal scroll) */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-0.5">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-0.5 shrink-0">FILTER:</span>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-0.5 shrink-0">{t3(portalLang, 'FILTER:', 'FILTER:', 'تصفية:')}</span>
               {[
-                { id: 'uploaded', label: `Uploaded Months (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})` },
-                { id: 'action', label: 'Action Required', count: monthCards.filter((m) => m.overallStatus === 'Action Required').length },
-                { id: 'review', label: 'Under Review', count: monthCards.filter((m) => m.overallStatus === 'Under Staff Review' || m.overallStatus === 'Processing').length },
-                { id: 'approved', label: 'Approved & CSV', count: monthCards.filter((m) => m.overallStatus === 'Approved' || m.overallStatus === 'CSV Available').length },
-                { id: 'not_uploaded', label: 'Missing Uploads', count: monthCards.filter((m) => m.overallStatus === 'Not Uploaded').length },
-                { id: 'all', label: `All Months (${monthCards.length})` },
+                { id: 'uploaded', label: t3(portalLang, `Uploaded Months (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`, `Hochgeladene Monate (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`, `الأشهر المرفوعة (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`) },
+                { id: 'action', label: `${t3(portalLang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')} (${monthCards.filter((m) => m.overallStatus === 'Action Required').length})` },
+                { id: 'review', label: `${t3(portalLang, 'Under Review', 'In Prüfung', 'قيد المراجعة')} (${monthCards.filter((m) => m.overallStatus === 'Under Staff Review' || m.overallStatus === 'Processing').length})` },
+                { id: 'approved', label: `${t3(portalLang, 'Approved & CSV', 'Freigegeben & CSV', 'معتمد و CSV')} (${monthCards.filter((m) => m.overallStatus === 'Approved' || m.overallStatus === 'CSV Available').length})` },
+                { id: 'not_uploaded', label: `${t3(portalLang, 'Missing Uploads', 'Fehlende Uploads', 'مستندات مفقودة')} (${monthCards.filter((m) => m.overallStatus === 'Not Uploaded').length})` },
+                { id: 'all', label: t3(portalLang, `All Months (${monthCards.length})`, `Alle Monate (${monthCards.length})`, `جميع الأشهر (${monthCards.length})`) },
               ].map((f) => (
                 <button
                   key={f.id}
@@ -798,13 +815,13 @@ export default function ClientMonthlyDashboard({
                     handleSelectMonth(e.target.value);
                   }
                 }}
-                aria-label="Filter by month"
+                aria-label={t3(portalLang, 'Filter by month', 'Nach Monat filtern', 'تصفية حسب الشهر')}
                 className="h-8 w-full sm:w-auto appearance-none rounded-xl border border-slate-200 bg-white pl-8 pr-8 text-xs font-bold text-slate-800 hover:border-slate-300 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
               >
-                <option value="all">Filter by Month: All ({monthCards.length})</option>
+                <option value="all">{t3(portalLang, `Filter by Month: All (${monthCards.length})`, `Nach Monat filtern: Alle (${monthCards.length})`, `تصفية حسب الشهر: الكل (${monthCards.length})`)}</option>
                 {monthCards.map((m) => (
                   <option key={m.id} value={m.name}>
-                    {m.name} ({m.overallStatus})
+                    {localizeMonthName(m.name, portalLang)}
                   </option>
                 ))}
               </select>
@@ -841,7 +858,7 @@ export default function ClientMonthlyDashboard({
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-sm font-bold text-slate-900 truncate">{m.name}</span>
+                        <span className="text-sm font-bold text-slate-900 truncate">{localizeMonthName(m.name, portalLang)}</span>
                         {isSelected && (
                           <span className="size-2 rounded-full bg-[#0B7F99] ring-2 ring-sky-200 shrink-0" title="Selected Month" />
                         )}
@@ -852,7 +869,7 @@ export default function ClientMonthlyDashboard({
                     {/* Workflow Progress: Percentage & Responsive Progress Bar */}
                     <div className="mt-2.5 space-y-1">
                       <div className="flex justify-between text-[11px] text-slate-500 font-medium">
-                        <span>Workflow Progress</span>
+                        <span>{t3(portalLang, 'Workflow Progress', 'Workflow-Fortschritt', 'تقدم سير العمل')}</span>
                         <span className="font-bold text-slate-800">{m.completionPct}%</span>
                       </div>
                       <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
@@ -874,14 +891,14 @@ export default function ClientMonthlyDashboard({
                     {/* Document Information: Documents & Review Status */}
                     <div className="mt-3 space-y-1.5 border-t border-slate-100 pt-2.5 text-xs">
                       <div className="flex justify-between items-center text-slate-600">
-                        <span className="text-[11px] text-slate-500">Documents:</span>
+                        <span className="text-[11px] text-slate-500">{t3(portalLang, 'Documents:', 'Dokumente:', 'المستندات:')}</span>
                         <span className="font-semibold text-slate-800 text-[11px]">
-                          {m.documentCount > 0 ? `${m.documentCount} files (${m.totalSizeMb} MB)` : 'None'}
+                          {m.documentCount > 0 ? `${m.documentCount} ${t3(portalLang, 'files', 'Dateien', 'ملفات')} (${m.totalSizeMb} MB)` : t3(portalLang, 'None', 'Keine', 'لا يوجد')}
                         </span>
                       </div>
                       <div className="flex justify-between items-center text-slate-600">
-                        <span className="text-[11px] text-slate-500">Review Status:</span>
-                        <span className="font-semibold text-slate-800 text-[11px]">{m.processingStatus}</span>
+                        <span className="text-[11px] text-slate-500">{t3(portalLang, 'Review Status:', 'Prüfstatus:', 'حالة المراجعة:')}</span>
+                        <span className="font-semibold text-slate-800 text-[11px]">{renderProcessingStatus(m.processingStatus)}</span>
                       </div>
                     </div>
                   </div>
@@ -898,7 +915,7 @@ export default function ClientMonthlyDashboard({
                         className="w-full flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs font-bold bg-[#0B7F99] text-white hover:bg-[#096A80] transition shadow-xs active:scale-95 cursor-pointer"
                       >
                         <UploadCloud className="size-3.5" />
-                        <span>Upload Files for {m.name.split(' ')[0]}</span>
+                        <span>{t3(portalLang, `Upload Files for ${localizeMonthName(m.name, portalLang).split(' ')[0]}`, `Dateien hochladen für ${localizeMonthName(m.name, portalLang).split(' ')[0]}`, `رفع ملفات لشهر ${localizeMonthName(m.name, portalLang).split(' ')[0]}`)}</span>
                       </button>
                     ) : (
                       <button
@@ -917,7 +934,7 @@ export default function ClientMonthlyDashboard({
                             : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200/80'
                         }`}
                       >
-                        <span>{isExpanded ? 'Hide Files & Upload' : 'Show Files & Upload'}</span>
+                        <span>{isExpanded ? t3(portalLang, 'Hide Files & Upload', 'Dateien ausblenden', 'إخفاء الملفات') : t3(portalLang, 'Show Files & Upload', 'Dateien anzeigen & hochladen', 'عرض الملفات والرفع')}</span>
                         <ChevronDown className={`size-3.5 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
                       </button>
                     )}
@@ -932,13 +949,13 @@ export default function ClientMonthlyDashboard({
                           className="pt-2 border-t border-slate-100 space-y-2 overflow-hidden"
                         >
                           <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                            <span>Files ({monthDocs.length})</span>
-                            <span className="text-[#0B7F99] text-[10px] font-semibold">{m.name.split(' ')[0]}</span>
+                            <span>{t3(portalLang, 'Files', 'Dateien', 'الملفات')} ({monthDocs.length})</span>
+                            <span className="text-[#0B7F99] text-[10px] font-semibold">{localizeMonthName(m.name, portalLang).split(' ')[0]}</span>
                           </div>
 
                           {monthDocs.length === 0 ? (
                             <p className="rounded-xl bg-slate-50 p-2.5 text-center text-xs text-slate-400">
-                              No files uploaded yet for this month.
+                              {t3(portalLang, 'No files uploaded yet for this month.', 'Noch keine Dateien für diesen Monat hochgeladen.', 'لم يتم رفع أي ملفات لهذا الشهر بعد.')}
                             </p>
                           ) : (
                             <div className="space-y-1.5 max-h-36 overflow-y-auto overscroll-contain pr-0.5">
@@ -958,7 +975,7 @@ export default function ClientMonthlyDashboard({
                                       ? 'bg-rose-100 text-rose-800'
                                       : 'bg-amber-100 text-amber-800'
                                   }`}>
-                                    {doc.status === 'approved' ? 'Approved' : doc.status === 'action_required' ? 'Action' : 'Review'}
+                                    {doc.status === 'approved' ? t3(portalLang, 'Approved', 'Freigegeben', 'معتمد') : doc.status === 'action_required' ? t3(portalLang, 'Action', 'Aktion', 'إجراء') : t3(portalLang, 'Review', 'Prüfung', 'مراجعة')}
                                   </span>
                                 </div>
                               ))}
@@ -974,7 +991,7 @@ export default function ClientMonthlyDashboard({
                             className="w-full flex items-center justify-center gap-1 rounded-xl bg-slate-900 text-white py-1.5 text-xs font-bold hover:bg-slate-800 transition"
                           >
                             <UploadCloud className="size-3.5" />
-                            <span>Open In-Place Month Intake</span>
+                            <span>{t3(portalLang, 'Open In-Place Month Intake', 'Direkteingang öffnen', 'فتح نافذة الإدخال للشهر')}</span>
                           </button>
                         </motion.div>
                       )}
@@ -999,12 +1016,12 @@ export default function ClientMonthlyDashboard({
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-base sm:text-lg font-black text-slate-900">
-                      {selectedMonth} — Documents & Intake
+                      {localizeMonthName(selectedMonth, portalLang)} — {t3(portalLang, 'Documents & Intake', 'Dokumente & Eingang', 'المستندات والإدخال')}
                     </h3>
                     {renderStatusBadge(currentActiveMonthData.overallStatus)}
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {activeCompanyName} · {currentMonthDocuments.length} files in this month’s document register
+                    {activeCompanyName} · {currentMonthDocuments.length} {t3(portalLang, 'files in this month’s document register', 'Dateien im Dokumentenregister dieses Monats', 'ملفات في سجل مستندات هذا الشهر')}
                   </p>
                 </div>
               </div>
@@ -1020,7 +1037,7 @@ export default function ClientMonthlyDashboard({
                       onClick={() => setPreviewCsvMonth(selectedMonth)}
                       icon={<Eye className="size-3.5" />}
                     >
-                      View Approved Documents
+                      {t3(portalLang, 'View Approved Documents', 'Freigegebene Dokumente anzeigen', 'عرض المستندات المعتمدة')}
                     </Button>
                     <Button
                       variant="primary"
@@ -1029,13 +1046,13 @@ export default function ClientMonthlyDashboard({
                       onClick={() => handleDownloadMonthCsv(selectedMonth)}
                       icon={<Download className="size-3.5" />}
                     >
-                      Download Document CSV
+                      {t3(portalLang, 'Download Document CSV', 'Dokumenten-CSV herunterladen', 'تنزيل ملف CSV للمستندات')}
                     </Button>
                   </div>
                 ) : currentActiveMonthData.overallStatus === 'Under Staff Review' ? (
                   <div className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 border border-amber-200 w-full sm:w-auto text-center">
                     <Clock className="size-3.5 text-amber-600 shrink-0" />
-                    <span>Documents are under review</span>
+                    <span>{t3(portalLang, 'Documents are under review', 'Dokumente werden geprüft', 'المستندات قيد المراجعة')}</span>
                   </div>
                 ) : currentActiveMonthData.overallStatus === 'Action Required' ? (
                   <Button
@@ -1045,7 +1062,7 @@ export default function ClientMonthlyDashboard({
                     onClick={() => setCorrectionModalDoc(actionRequiredDoc ?? null)}
                     icon={<AlertTriangle className="size-3.5" />}
                   >
-                    Resolve Issue
+                    {t3(portalLang, 'Resolve Issue', 'Problem beheben', 'حل المشكلة')}
                   </Button>
                 ) : currentMonthDocuments.length > 0 ? (
                   <Button
@@ -1055,7 +1072,7 @@ export default function ClientMonthlyDashboard({
                     onClick={() => requestPeriodSubmission(currentActiveMonthData)}
                     icon={<Send className="size-4" />}
                   >
-                    Continue to submission checklist
+                    {t3(portalLang, 'Continue to submission checklist', 'Weiter zur Einreichungs-Checkliste', 'المتابعة إلى قائمة التحقق للإرسال')}
                   </Button>
                 ) : null}
               </div>
@@ -1070,10 +1087,10 @@ export default function ClientMonthlyDashboard({
                   </span>
                   <div>
                     <h4 className="text-xs font-black uppercase tracking-wider text-slate-900">
-                      Upload Files Directly to {selectedMonth}
+                      {t3(portalLang, `Upload Files Directly to ${localizeMonthName(selectedMonth, portalLang)}`, `Dateien direkt für ${localizeMonthName(selectedMonth, portalLang)} hochladen`, `رفع الملفات مباشرة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
                     </h4>
                     <p className="text-[11px] text-slate-500">
-                      Uploaded files are immediately saved to {selectedMonth} and displayed below
+                      {t3(portalLang, `Uploaded files are immediately saved to ${localizeMonthName(selectedMonth, portalLang)} and displayed below`, `Hochgeladene Dateien werden sofort für ${localizeMonthName(selectedMonth, portalLang)} gespeichert und unten angezeigt`, `تُحفظ الملفات المرفوعة فورًا لشهر ${localizeMonthName(selectedMonth, portalLang)} وتظهر أدناه`)}
                     </p>
                   </div>
                 </div>
@@ -1085,6 +1102,13 @@ export default function ClientMonthlyDashboard({
                   const cfg = AREA_CONFIG[areaId];
                   const Icon = cfg.icon;
                   const isSelected = inlineArea === areaId;
+                  const localizedTitle = areaId === 'accounting'
+                    ? t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة')
+                    : areaId === 'payroll'
+                    ? t3(portalLang, 'Payroll', 'Lohnbuchhaltung', 'كشوف الرواتب')
+                    : areaId === 'formation'
+                    ? t3(portalLang, 'Formation', 'Gründungsunterlagen', 'تأسيس الشركة')
+                    : t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات');
                   return (
                     <button
                       key={areaId}
@@ -1100,7 +1124,7 @@ export default function ClientMonthlyDashboard({
                       }`}
                     >
                       <Icon className="size-3.5" />
-                      <span>{cfg.title}</span>
+                      <span>{localizedTitle}</span>
                     </button>
                   );
                 })}
@@ -1108,7 +1132,7 @@ export default function ClientMonthlyDashboard({
 
               {/* Document Sub-Type Selector */}
               <div className="flex flex-wrap items-center gap-2">
-                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Document Type:</label>
+                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">{t3(portalLang, 'Document Type:', 'Dokumenttyp:', 'نوع المستند:')}</label>
                 <div className="flex flex-wrap gap-1">
                   {AREA_CONFIG[inlineArea].options.map((opt) => (
                     <button
@@ -1167,10 +1191,10 @@ export default function ClientMonthlyDashboard({
                 </span>
 
                 <p className="text-sm font-bold text-slate-900">
-                  {inlineUploading ? 'Uploading & Processing Document...' : `Drop files here for ${selectedMonth}`}
+                  {inlineUploading ? t3(portalLang, 'Uploading & Processing Document...', 'Dokument wird hochgeladen & verarbeitet...', 'جارٍ رفع المستند ومعالجته...') : t3(portalLang, `Drop files here for ${localizeMonthName(selectedMonth, portalLang)}`, `Dateien hier für ${localizeMonthName(selectedMonth, portalLang)} ablegen`, `أفلت الملفات هنا لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
                 </p>
                 <p className="text-xs text-slate-500 max-w-sm mt-0.5">
-                  Assigned as <span className="font-semibold text-[#0B7F99]">{inlineOption}</span> ({AREA_CONFIG[inlineArea].title})
+                  {t3(portalLang, 'Assigned as', 'Zugewiesen als', 'مخصص كـ')} <span className="font-semibold text-[#0B7F99]">{inlineOption}</span>
                 </p>
 
                 <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
@@ -1182,7 +1206,7 @@ export default function ClientMonthlyDashboard({
                     className="bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl font-bold shadow-sm"
                     icon={<Plus className="size-3.5" />}
                   >
-                    Browse Files
+                    {t3(portalLang, 'Browse Files', 'Dateien auswählen', 'استعراض الملفات')}
                   </Button>
                   <Button
                     variant="outline"
@@ -1192,7 +1216,7 @@ export default function ClientMonthlyDashboard({
                     className="rounded-xl border-slate-300 text-slate-700 hover:bg-slate-50 font-bold sm:hidden"
                     icon={<Camera className="size-3.5 text-[#0B7F99]" />}
                   >
-                    Scan with Camera
+                    {t3(portalLang, 'Scan with Camera', 'Mit Kamera scannen', 'مسح بالكاميرا')}
                   </Button>
                 </div>
               </div>
@@ -1203,14 +1227,14 @@ export default function ClientMonthlyDashboard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    Uploaded Documents under {selectedMonth}
+                    {t3(portalLang, `Uploaded Documents under ${localizeMonthName(selectedMonth, portalLang)}`, `Hochgeladene Dokumente unter ${localizeMonthName(selectedMonth, portalLang)}`, `المستندات المرفوعة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
                   </h4>
                   <p className="text-xs text-slate-500">
-                    All receipts, invoices, and bank statements assigned to {selectedMonth}
+                    {t3(portalLang, `All receipts, invoices, and bank statements assigned to ${localizeMonthName(selectedMonth, portalLang)}`, `Alle Belege, Rechnungen und Kontoauszüge für ${localizeMonthName(selectedMonth, portalLang)}`, `جميع الإيصالات والفواتير وكشوف الحساب المخصصة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Badge tone="ok">{filteredCurrentMonthDocuments.length} of {currentMonthDocuments.length} Documents</Badge>
+                  <Badge tone="ok">{filteredCurrentMonthDocuments.length} {t3(portalLang, 'of', 'von', 'من')} {currentMonthDocuments.length} {t3(portalLang, 'Documents', 'Dokumente', 'مستندات')}</Badge>
                 </div>
               </div>
 
@@ -1223,7 +1247,7 @@ export default function ClientMonthlyDashboard({
                       type="text"
                       value={monthDocSearch}
                       onChange={(e) => setMonthDocSearch(e.target.value)}
-                      placeholder={`Search ${selectedMonth} files...`}
+                      placeholder={t3(portalLang, `Search ${localizeMonthName(selectedMonth, portalLang)} files...`, `${localizeMonthName(selectedMonth, portalLang)} Dateien durchsuchen...`, `بحث في ملفات ${localizeMonthName(selectedMonth, portalLang)}...`)}
                       className="h-8 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#0B7F99] focus:outline-none"
                     />
                     {monthDocSearch && (
@@ -1239,12 +1263,12 @@ export default function ClientMonthlyDashboard({
 
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { id: 'all', label: `All (${currentMonthDocuments.length})` },
-                      { id: 'invoices', label: 'Invoices' },
-                      { id: 'bank', label: 'Bank' },
-                      { id: 'storage', label: 'Vault' },
-                      { id: 'action', label: 'Attention' },
-                      { id: 'approved', label: 'Approved' },
+                      { id: 'all', label: `${t3(portalLang, 'All', 'Alle', 'الكل')} (${currentMonthDocuments.length})` },
+                      { id: 'invoices', label: t3(portalLang, 'Invoices', 'Rechnungen', 'الفواتير') },
+                      { id: 'bank', label: t3(portalLang, 'Bank', 'Bank', 'البنك') },
+                      { id: 'storage', label: t3(portalLang, 'Vault', 'Archiv', 'الخزينة') },
+                      { id: 'action', label: t3(portalLang, 'Attention', 'Achtung', 'تنبيه') },
+                      { id: 'approved', label: t3(portalLang, 'Approved', 'Freigegeben', 'معتمد') },
                     ].map((f) => (
                       <button
                         key={f.id}
@@ -1269,7 +1293,7 @@ export default function ClientMonthlyDashboard({
                         }}
                         className="text-xs font-bold text-rose-600 hover:text-rose-800 ml-1 whitespace-nowrap"
                       >
-                        Reset
+                        {t3(portalLang, 'Reset', 'Zurücksetzen', 'إعادة ضبط')}
                       </button>
                     )}
                   </div>
@@ -1279,15 +1303,15 @@ export default function ClientMonthlyDashboard({
               {currentMonthDocuments.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-8 text-center">
                   <FileText className="mx-auto size-8 text-slate-300 mb-2" />
-                  <p className="text-xs font-bold text-slate-600">No documents uploaded for {selectedMonth} yet</p>
+                  <p className="text-xs font-bold text-slate-600">{t3(portalLang, `No documents uploaded for ${localizeMonthName(selectedMonth, portalLang)} yet`, `Noch keine Dokumente für ${localizeMonthName(selectedMonth, portalLang)} hochgeladen`, `لم يتم رفع أي مستندات لشهر ${localizeMonthName(selectedMonth, portalLang)} بعد`)}</p>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Use the upload box above to add receipts or bank statements directly to this month.
+                    {t3(portalLang, 'Use the upload box above to add receipts or bank statements directly to this month.', 'Nutzen Sie das Upload-Feld oben, um Belege oder Kontoauszüge direkt hinzuzufügen.', 'استخدم مربع الرفع أعلاه لإضافة الإيصالات أو كشوف الحساب مباشرة لهذا الشهر.')}
                   </p>
                 </div>
               ) : filteredCurrentMonthDocuments.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-2">
-                  <p className="text-xs font-bold text-slate-700">No documents match the active filter</p>
-                  <p className="text-[11px] text-slate-500">Try changing your search term or filter category.</p>
+                  <p className="text-xs font-bold text-slate-700">{t3(portalLang, 'No documents match the active filter', 'Keine Dokumente entsprechen dem aktiven Filter', 'لا توجد مستندات تطابق عامل التصفية الحالي')}</p>
+                  <p className="text-[11px] text-slate-500">{t3(portalLang, 'Try changing your search term or filter category.', 'Ändern Sie Ihren Suchbegriff oder die Filterkategorie.', 'جرّب تغيير عبارة البحث أو فئة التصفية.')}</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -1296,7 +1320,7 @@ export default function ClientMonthlyDashboard({
                     }}
                     className="text-xs font-bold text-[#0B7F99] hover:underline"
                   >
-                    Reset filters
+                    {t3(portalLang, 'Reset filters', 'Filter zurücksetzen', 'إعادة تعيين الفلاتر')}
                   </button>
                 </div>
               ) : (

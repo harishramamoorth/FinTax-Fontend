@@ -28,7 +28,7 @@ import ClientDashboardPage from './pages/ClientDashboardPage';
 import type { ClientDocumentFilter } from './pages/ClientDocumentHistoryPage';
 import { areaOf } from './clientUi';
 import { t3 } from './clientPageUtils';
-import { usePortalLanguage } from '../shared/portalLanguage';
+import { usePortalLanguage, localizeMonthName } from '../shared/portalLanguage';
 import safeStorage from '@/lib/safeStorage';
 
 import HelpBot from '../shared/HelpBot';
@@ -122,9 +122,37 @@ export default function ClientWorkspace({
     ? documents.filter((document) => activePeriod.documentIds.includes(document.id))
     : [];
   const activePeriodDate = activePeriod ? new Date(activePeriod.year, activePeriod.month - 1, 1) : null;
+  const portalLanguage = usePortalLanguage((state) => state.language);
+  const setPortalLanguage = usePortalLanguage((state) => state.setLanguage);
+
+  const [lang, setLang] = useState<'en' | 'de' | 'ar'>(() => {
+    const saved = safeStorage.getItem('fintax-language') || safeStorage.getItem('fintax-portal-language');
+    return saved === 'de' || saved === 'ar' ? saved : 'en';
+  });
+
+  useEffect(() => {
+    if (portalLanguage && portalLanguage !== lang) {
+      setLang(portalLanguage);
+    }
+  }, [portalLanguage, lang]);
+
+  const handleLanguageChange = (next: 'en' | 'de' | 'ar') => {
+    setLang(next);
+    setPortalLanguage(next);
+    safeStorage.setItem('fintax-language', next);
+    safeStorage.setItem('fintax-portal-language', next);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = next;
+      document.documentElement.dir = next === 'ar' ? 'rtl' : 'ltr';
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fintax-language-change', { detail: next }));
+    }
+  };
+
   const activePeriodMonthLabel = activePeriodDate
-    ? activePeriodDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-    : 'No period selected';
+    ? localizeMonthName(activePeriodDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }), lang)
+    : t3(lang, 'No period selected', 'Kein Zeitraum ausgewählt', 'لم يتم تحديد فترة');
   const activeFinancialYearStart = activePeriodDate
     ? activePeriodDate.getMonth() + 1 >= 4 ? activePeriodDate.getFullYear() : activePeriodDate.getFullYear() - 1
     : null;
@@ -135,18 +163,18 @@ export default function ClientWorkspace({
     ['action_required', 'needs_information', 'rejected', 'password_required'].includes(document.status),
   );
   const activePeriodStatusLabel = activePeriodNeedsAction
-    ? 'Action Required'
+    ? t3(lang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')
     : activePeriod?.status === 'in_review'
-      ? 'In Review'
+      ? t3(lang, 'In Review', 'In Prüfung', 'قيد المراجعة')
       : activePeriod?.status === 'submitted'
-        ? 'Submitted'
+        ? t3(lang, 'Submitted', 'Eingereicht', 'تم الإرسال')
         : activePeriod?.status === 'changes_requested'
-          ? 'Changes Requested'
+          ? t3(lang, 'Changes Requested', 'Änderungen erbeten', 'تم طلب تعديلات')
           : activePeriod?.status === 'completed'
-            ? 'Completed'
+            ? t3(lang, 'Completed', 'Abgeschlossen', 'مكتمل')
             : activePeriod
-              ? 'Open'
-              : 'Unavailable';
+              ? t3(lang, 'Open', 'Offen', 'مفتوح')
+              : t3(lang, 'Unavailable', 'Nicht verfügbar', 'غير متاح');
   const periodReadOnly = activePeriod?.status === 'submitted' || activePeriod?.status === 'in_review' || activePeriod?.status === 'completed';
   const canFinishPeriod = Boolean(activePeriod
     && isChecklistComplete(activePeriod.checklist)
@@ -158,10 +186,6 @@ export default function ClientWorkspace({
     ...(activePeriodDocuments.some((document) => document.status === 'action_required' || document.status === 'password_required') ? ['Resolve document processing failures.'] : []),
     ...(activePeriodDocuments.some((document) => document.clientSaved === false && document.extractedText !== undefined) ? ['Review and save each extracted document before submitting the month.'] : []),
   ] : ['No monthly period is available for this client.'];
-  const [lang, setLang] = useState<'en' | 'de' | 'ar'>(() => {
-    const saved = safeStorage.getItem('fintax-language');
-    return saved === 'de' || saved === 'ar' ? saved : 'en';
-  });
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [activeBottomSection, setActiveBottomSection] = useState('client-overview');
   const [demoBannerVisible, setDemoBannerVisible] = useState(true);
@@ -961,7 +985,7 @@ export default function ClientWorkspace({
               <p className={`text-[10px] font-medium ${
                 attention.length > 0 ? 'text-rose-700' : 'text-slate-500'
               }`}>
-                {attention.length > 0 ? 'Needs action' : 'All clear'}
+                {attention.length > 0 ? t3(lang, 'Needs action', 'Handlung erforderlich', 'مطلوب إجراء') : t3(lang, 'All clear', 'Alles erledigt', 'مكتمل')}
               </p>
             </div>
           </div>
@@ -972,10 +996,10 @@ export default function ClientWorkspace({
               {t3(lang, 'Workflow Navigation', 'Workflow-Navigation', 'تنقل سير العمل')}
             </p>
             {[
-              { id: 'months' as const, label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), sub: '12-month overview', icon: Calendar, count: null },
-              { id: 'upload' as const, label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), sub: '4 categories & intake', icon: UploadCloud, count: t3(lang, 'Intake', 'Eingang', 'إدخال') },
+              { id: 'months' as const, label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), sub: t3(lang, '12-month overview', '12-Monats-Übersicht', 'نظرة عامة على 12 شهرًا'), icon: Calendar, count: null },
+              { id: 'upload' as const, label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), sub: t3(lang, '4 categories & intake', '4 Kategorien & Eingang', '4 فئات وإدخال'), icon: UploadCloud, count: t3(lang, 'Intake', 'Eingang', 'إدخال') },
               { id: 'csv' as const, label: t3(lang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV المعتمدة'), sub: t3(lang, 'View available exports', 'Verfügbare Exporte ansehen', 'عرض الملفات المتاحة'), icon: FileSpreadsheet, count: null },
-              { id: 'documents' as const, label: t3(lang, 'Document Register', 'Dokumentenverlauf', 'سجل المستندات'), sub: 'All uploaded files', icon: FolderOpen, count: `${documents.length}` },
+              { id: 'documents' as const, label: t3(lang, 'Document Register', 'Dokumentenregister', 'سجل المستندات'), sub: t3(lang, 'All uploaded files', 'Alle hochgeladenen Dateien', 'جميع الملفات المرفوعة'), icon: FolderOpen, count: `${documents.length}` },
             ].map(({ id, label, sub, icon: Icon, count }) => {
               const isSelected = dashboardTab === id;
               return (
@@ -1016,7 +1040,7 @@ export default function ClientWorkspace({
           {/* Active Period Quick Card */}
           <div className="my-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 shrink-0">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Active Period</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{t3(lang, 'Active Period', 'Aktiver Zeitraum', 'الفترة النشطة')}</span>
               <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
                 activePeriodNeedsAction || activePeriod?.status === 'changes_requested' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
               }`}>
@@ -1024,15 +1048,15 @@ export default function ClientWorkspace({
               </span>
             </div>
             <p className="text-xs font-bold text-slate-900">{activePeriodMonthLabel}</p>
-            {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">Financial Year {activePeriodFinancialYear}</p>}
+            {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">{t3(lang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')} {activePeriodFinancialYear}</p>}
             <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-              <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {activePeriodDocuments.length === 1 ? 'file' : 'files'} uploaded</span>
+              <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {t3(lang, activePeriodDocuments.length === 1 ? 'file uploaded' : 'files uploaded', activePeriodDocuments.length === 1 ? 'Datei hochgeladen' : 'Dateien hochgeladen', 'ملفات تم رفعها')}</span>
               <button
                 type="button"
                 onClick={() => goToDashboardTab(activePeriodNeedsAction ? 'months' : 'upload')}
                 className="text-[11px] font-bold text-[#0B7F99] hover:text-[#096B82] flex items-center gap-1"
               >
-                <span>{activePeriodNeedsAction ? 'Resolve' : 'Upload'}</span>
+                <span>{activePeriodNeedsAction ? t3(lang, 'Resolve', 'Lösen', 'حل المشكلة') : t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
                 <ArrowRight className="size-3" />
               </button>
             </div>
@@ -1061,7 +1085,7 @@ export default function ClientWorkspace({
                   value={lang}
                   onChange={(e) => {
                     const next = e.target.value;
-                    if (next === 'en' || next === 'de' || next === 'ar') setLang(next);
+                    if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
                   }}
                   aria-label="Portal Language"
                   className="bg-transparent text-[11px] font-bold text-slate-700 cursor-pointer focus:outline-none"
@@ -1161,7 +1185,7 @@ export default function ClientWorkspace({
                     <span className="sr-only">{t3(lang, 'Language', 'Sprache', 'اللغة')}</span>
                     <select value={lang} onChange={(event) => {
                       const next = event.target.value;
-                      if (next === 'en' || next === 'de' || next === 'ar') setLang(next);
+                      if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
                     }} aria-label={t3(lang, 'Language', 'Sprache', 'اللغة')} className="h-9 max-w-[5.25rem] bg-transparent text-xs text-ink sm:max-w-[4.75rem] lg:max-w-none">
                       <option value="en">English (EN)</option>
                       <option value="de">Deutsch (DE)</option>
@@ -1326,7 +1350,7 @@ export default function ClientWorkspace({
                   {/* Active Period Quick Card */}
                   <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3">
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Active Period</span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{t3(lang, 'Active Period', 'Aktiver Zeitraum', 'الفترة النشطة')}</span>
                       <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
                         activePeriodNeedsAction || activePeriod?.status === 'changes_requested' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
                       }`}>
@@ -1334,15 +1358,15 @@ export default function ClientWorkspace({
                       </span>
                     </div>
                     <p className="text-xs font-bold text-slate-900">{activePeriodMonthLabel}</p>
-                    {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">Financial Year {activePeriodFinancialYear}</p>}
+                    {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">{t3(lang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')} {activePeriodFinancialYear}</p>}
                     <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-                      <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {activePeriodDocuments.length === 1 ? 'file' : 'files'} uploaded</span>
+                      <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {t3(lang, activePeriodDocuments.length === 1 ? 'file uploaded' : 'files uploaded', activePeriodDocuments.length === 1 ? 'Datei hochgeladen' : 'Dateien hochgeladen', 'ملفات تم رفعها')}</span>
                       <button
                         type="button"
                         onClick={() => goToDashboardTab(activePeriodNeedsAction ? 'months' : 'upload')}
                         className="text-[11px] font-bold text-[#0B7F99] hover:text-[#096B82] flex items-center gap-1"
                       >
-                        <span>{activePeriodNeedsAction ? 'Resolve' : 'Upload'}</span>
+                        <span>{activePeriodNeedsAction ? t3(lang, 'Resolve', 'Lösen', 'حل المشكلة') : t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
                         <ArrowRight className="size-3" />
                       </button>
                     </div>
@@ -1354,7 +1378,7 @@ export default function ClientWorkspace({
                       <label className="block text-xs font-semibold text-slate-600">{t3(lang, 'Language', 'Sprache', 'اللغة')}
                         <select value={lang} onChange={(event) => {
                           const next = event.target.value;
-                          if (next === 'en' || next === 'de' || next === 'ar') setLang(next);
+                          if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
                         }} aria-label="Portal language" className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800"><option value="en">English (EN)</option><option value="de">Deutsch (DE)</option><option value="ar">العربية (AR)</option></select>
                       </label>
                       <label className="block text-xs font-semibold text-slate-600">{t3(lang, 'Theme', 'Darstellung', 'المظهر')}
@@ -1576,7 +1600,7 @@ export default function ClientWorkspace({
                   <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
                     dashboardTab === 'months' ? 'text-[#0B7F99]' : 'text-slate-500'
                   }`}>
-                    Overview
+                    {t3(lang, 'Overview', 'Übersicht', 'نظرة عامة')}
                   </span>
                 </button>
               </li>
@@ -1602,7 +1626,7 @@ export default function ClientWorkspace({
                   <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
                     dashboardTab === 'csv' ? 'text-[#0B7F99]' : 'text-slate-500'
                   }`}>
-                    CSVs
+                    {t3(lang, 'CSVs', 'CSVs', 'ملفات CSV')}
                   </span>
                 </button>
               </li>
@@ -1623,7 +1647,7 @@ export default function ClientWorkspace({
                   <span className={`text-[11px] mt-1 font-bold tracking-tight ${
                     dashboardTab === 'upload' ? 'text-[#0B7F99]' : 'text-slate-500'
                   }`}>
-                    Upload
+                    {t3(lang, 'Upload', 'Hochladen', 'رفع')}
                   </span>
                 </button>
               </li>
@@ -1649,7 +1673,7 @@ export default function ClientWorkspace({
                   <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
                     dashboardTab === 'documents' ? 'text-[#0B7F99]' : 'text-slate-500'
                   }`}>
-                    Documents
+                    {t3(lang, 'Documents', 'Dokumente', 'المستندات')}
                   </span>
                 </button>
               </li>
