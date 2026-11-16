@@ -339,10 +339,10 @@ export function getDocumentWorkflowInfo(doc: DemoDocument, companyName: string):
         },
         {
           id: 5,
-          title: 'Agenda CSV Export',
+          title: 'Final Approval',
           description: 'Paused until replacement document is uploaded and approved.',
           status: 'pending',
-          actor: 'Agenda SKR03 Generator',
+          actor: 'Tax Advisor',
         },
       ],
     };

@@ -83,6 +83,14 @@ const OPTION_TRANSLATIONS: Record<string, { en: string; de: string; ar: string }
   'Tax number': { en: 'Tax number', de: 'Steuernummer / USt-IdNr.', ar: 'الرقم الضريبي' },
   'Bank details (IBAN)': { en: 'Bank details (IBAN)', de: 'Bankverbindung (IBAN)', ar: 'بيانات الحساب البنكي (IBAN)' },
   'Social security documents': { en: 'Social security documents', de: 'Sozialversicherungsunterlagen', ar: 'وثائق التأمين الاجتماعي' },
+  'Payslips': { en: 'Payslips', de: 'Lohnabrechnungen', ar: 'قسائم الرواتب' },
+  'Payroll Reports': { en: 'Payroll Reports', de: 'Lohnberichte', ar: 'تقارير الرواتب' },
+  'Salary Certificates': { en: 'Salary Certificates', de: 'Gehaltsbescheinigungen', ar: 'شهادات الراتب' },
+  'Overtime Records': { en: 'Overtime Records', de: 'Überstundennachweise', ar: 'سجلات العمل الإضافي' },
+  'Allowances & Deductions': { en: 'Allowances & Deductions', de: 'Zulagen & Abzüge', ar: 'البدلات والاستقطاعات' },
+  'WPS / SIF Files': { en: 'WPS / SIF Files', de: 'WPS / SIF-Dateien', ar: 'ملفات WPS / SIF' },
+  'Final Settlement': { en: 'Final Settlement', de: 'Endabrechnung', ar: 'التسوية النهائية' },
+  'Others': { en: 'Others', de: 'Sonstiges', ar: 'أخرى' },
   'Payroll documents': { en: 'Payroll documents', de: 'Lohnabrechnungen', ar: 'مستندات الرواتب' },
   'Sick notes': { en: 'Sick notes', de: 'Krankmeldungen (AU)', ar: 'الإجازات المرضية' },
   'Timesheets': { en: 'Timesheets', de: 'Stundenzettel / Zeiterfassung', ar: 'جداول ساعات العمل' },
@@ -90,6 +98,7 @@ const OPTION_TRANSLATIONS: Record<string, { en: string; de: string; ar: string }
   'Departures': { en: 'Departures', de: 'Mitarbeiter-Austritte', ar: 'مغادرة العمل' },
   'Leave / time off': { en: 'Leave / time off', de: 'Urlaub / Abwesenheiten', ar: 'الإجازات والعطلات' },
   'Bank statements': { en: 'Bank statements', de: 'Kontoauszüge', ar: 'كشوف الحساب البنكي' },
+  'Cash Statement': { en: 'Cash Statement', de: 'Kassenbericht / Barbelege', ar: 'كشف الصندوق / النقدية' },
   'Incoming invoices': { en: 'Incoming invoices', de: 'Eingangsrechnungen', ar: 'فواتير الشراء (الواردة)' },
   'Outgoing invoices': { en: 'Outgoing invoices', de: 'Ausgangsrechnungen', ar: 'فواتير المبيعات (الصادرة)' },
   'Cash receipts': { en: 'Cash receipts', de: 'Barbelege / Kassenbelege', ar: 'الإيصالات النقدية' },
@@ -137,32 +146,28 @@ export const UPLOAD_AREAS: AreaDefinition[] = [
     id: 'payroll',
     title: 'Payroll',
     isStorageOnly: true,
-    description: 'Monthly payroll reports, sickness notes, timesheets, new hires, departures, and leave.',
+    description: 'Payslips, payroll reports, salary certificates, overtime records, and WPS files.',
     icon: Users,
     options: [
-      'Payroll documents',
-      'Sick notes',
-      'Timesheets',
-      'New employees',
-      'Departures',
-      'Leave / time off',
-      'Other',
+      'Payslips',
+      'Payroll Reports',
+      'Salary Certificates',
+      'Overtime Records',
+      'Allowances & Deductions',
+      'WPS / SIF Files',
+      'Final Settlement',
+      'Others',
     ],
   },
   {
     id: 'accounting',
     title: 'Accounting',
     isStorageOnly: false,
-    description: 'Statements, incoming/outgoing invoices, receipts, and fuel tickets for bookkeeping.',
+    description: 'Bank statements and cash statements for bookkeeping.',
     icon: Receipt,
     options: [
       'Bank statements',
-      'Incoming invoices',
-      'Outgoing invoices',
-      'Cash receipts',
-      'Business meal receipts',
-      'Fuel receipts',
-      'Other',
+      'Cash Statement',
     ],
   },
   {
@@ -195,13 +200,20 @@ export function optionToDemoCategory(area: UploadAreaId, option: string): DemoCa
       return 'payroll';
 
     // Payroll
+    case 'Payslips':
+    case 'Payroll Reports':
+    case 'Salary Certificates':
+    case 'Allowances & Deductions':
+    case 'WPS / SIF Files':
+    case 'Final Settlement':
     case 'Payroll documents':
     case 'Leave / time off':
       return 'payroll';
-    case 'Sick notes':
-      return 'sick_note';
+    case 'Overtime Records':
     case 'Timesheets':
       return 'timesheet';
+    case 'Sick notes':
+      return 'sick_note';
     case 'New employees':
     case 'Departures':
       return 'employee_record';
@@ -209,11 +221,14 @@ export function optionToDemoCategory(area: UploadAreaId, option: string): DemoCa
     // Accounting
     case 'Bank statements':
       return 'bank_statement';
+    case 'Cash Statement':
+    case 'Cash statement':
+    case 'Cash receipts':
+      return 'cash_book';
     case 'Incoming invoices':
       return 'purchase_invoice';
     case 'Outgoing invoices':
       return 'sales_invoice';
-    case 'Cash receipts':
     case 'Business meal receipts':
     case 'Fuel receipts':
       return 'receipt';
@@ -285,7 +300,7 @@ export default function ClientUploadInterface({
   const [selectedArea, setSelectedArea] = useState<UploadAreaId>(initialArea);
   const [selectedOption, setSelectedOption] = useState<string>(() => {
     const defaultDef = UPLOAD_AREAS.find((a) => a.id === initialArea) ?? UPLOAD_AREAS[2];
-    return defaultDef.options[0] ?? 'Incoming invoices';
+    return defaultDef.options[0] ?? 'Bank statements';
   });
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -454,7 +469,7 @@ export default function ClientUploadInterface({
             <button
               type="button"
               onClick={onGoToDashboard}
-              className="min-w-0 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 h-10 sm:h-9 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-xs"
+              className="hidden sm:flex min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 h-10 sm:h-9 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-xs"
             >
               <Calendar className="size-3.5 text-slate-500" />
               <span>{t3(portalLang, 'Monthly', 'Monat', 'شهري')}</span>

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, ArrowRight, BarChart3, Building2, Calendar, CalendarClock, CheckCircle2, ChevronDown, CircleAlert, FileSearch, FileSpreadsheet, FileText,
+  AlertTriangle, ArrowRight, BarChart3, Building2, Calendar, CalendarClock, CheckCircle2, ChevronDown, CircleAlert, FileSearch, FileText,
   FileUp, Folder, FolderOpen, Languages, ListChecks, LockKeyhole, LogOut, Menu, MoreHorizontal, Paperclip, Receipt,
   ShieldCheck, Moon, Sun, Upload, UploadCloud, UserRound, Wallet, X,
 } from 'lucide-react';
@@ -153,12 +153,9 @@ export default function ClientWorkspace({
   const activePeriodMonthLabel = activePeriodDate
     ? localizeMonthName(activePeriodDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }), lang)
     : t3(lang, 'No period selected', 'Kein Zeitraum ausgewählt', 'لم يتم تحديد فترة');
-  const activeFinancialYearStart = activePeriodDate
-    ? activePeriodDate.getMonth() + 1 >= 4 ? activePeriodDate.getFullYear() : activePeriodDate.getFullYear() - 1
+  const activePeriodFinancialYear = activePeriodDate
+    ? String(activePeriodDate.getFullYear())
     : null;
-  const activePeriodFinancialYear = activeFinancialYearStart === null
-    ? null
-    : `${activeFinancialYearStart}–${activeFinancialYearStart + 1}`;
   const activePeriodNeedsAction = activePeriodDocuments.some((document) =>
     ['action_required', 'needs_information', 'rejected', 'password_required'].includes(document.status),
   );
@@ -199,10 +196,10 @@ export default function ClientWorkspace({
   const [uploadNote, setUploadNote] = useState('');
   const [selectedUploadTypeIds, setSelectedUploadTypeIds] = useState(['a-purchase']);
   const [queuedUploads, setQueuedUploads] = useState<QueuedClientUpload[]>([]);
-  const [dashboardTab, setDashboardTab] = useState<'months' | 'upload' | 'csv' | 'documents' | 'tasks'>(() => {
+  const [dashboardTab, setDashboardTab] = useState<'months' | 'upload' | 'documents' | 'tasks'>(() => {
     if (typeof window !== 'undefined') {
       const saved = safeStorage.getItem('fintax-client-tab');
-      if (saved && ['months', 'upload', 'csv', 'documents', 'tasks'].includes(saved)) {
+      if (saved && ['months', 'upload', 'documents', 'tasks'].includes(saved)) {
         return saved as any;
       }
     }
@@ -275,6 +272,9 @@ export default function ClientWorkspace({
   }, []);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', darkMode ? 'dark' : 'light');
+    }
     const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (metaTheme) metaTheme.content = darkMode ? '#0B1220' : '#F7F4EC';
   }, [darkMode]);
@@ -491,13 +491,12 @@ export default function ClientWorkspace({
     setActiveBottomSection(clientPage === 'documents' ? 'client-documents' : 'client-overview');
   }, [clientPage]);
 
-  const goToDashboardTab = (tab: 'months' | 'upload' | 'csv' | 'documents' | 'tasks') => {
+  const goToDashboardTab = (tab: 'months' | 'upload' | 'documents' | 'tasks') => {
     setDashboardTab(tab);
     setActiveBottomSection(
       tab === 'upload' ? 'client-upload' :
       tab === 'documents' ? 'client-documents' :
-      tab === 'tasks' ? 'client-demo-tasks' :
-      tab === 'csv' ? 'client-overview' : 'client-overview'
+      tab === 'tasks' ? 'client-demo-tasks' : 'client-overview'
     );
     setNavigationOpen(false);
     if (typeof window !== 'undefined') {
@@ -932,21 +931,24 @@ export default function ClientWorkspace({
             </span>
           </div>
 
-          {/* Company Profile Card */}
-          <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-xs">
+          {/* Company Profile Card (Single & Consolidated) */}
+          <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs">
             <div className="flex items-center gap-2.5">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
                 {(activeClient.company || activeClient.name || 'M').charAt(0).toUpperCase()}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-bold text-slate-900 leading-tight">
                   {activeClient.company || activeClient.name}
                 </p>
+                <p className="truncate text-[11px] text-slate-500 font-medium">
+                  {activeClient.email || activeClientEmail}
+                </p>
                 <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200/80">
+                  <span className="inline-flex items-center gap-1 text-[9px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/80">
                     Advisor ID: {activeClient.advisorId || '7'}
                   </span>
-                  <span className="text-[10px] text-slate-500 font-medium truncate">
+                  <span className="text-[10px] text-slate-400 font-medium truncate">
                     {activeClient.country || 'Germany'}
                   </span>
                 </div>
@@ -954,60 +956,54 @@ export default function ClientWorkspace({
             </div>
           </div>
 
-          {/* Quick Metrics */}
-          <div className="grid grid-cols-2 gap-2 my-3 shrink-0">
-            <div className="rounded-xl bg-sky-50 border border-sky-200 p-2.5 shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800">
-                  {t3(lang, 'Total Docs', 'Dokumente', 'المستندات')}
-                </span>
-                <FileText className="size-3.5 text-[#0B7F99]" />
-              </div>
-              <p className="mt-1 text-lg font-black text-sky-950">{documents.length}</p>
-              <p className="text-[10px] text-sky-700 font-medium">Stored files</p>
-            </div>
-            <div className={`rounded-xl border p-2.5 shadow-xs ${
-              attention.length > 0 ? 'bg-rose-50/80 border-rose-200/90' : 'bg-slate-50 border-slate-200/80'
-            }`}>
-              <div className="flex items-center justify-between">
-                <span className={`text-[10px] font-bold uppercase tracking-wider ${
-                  attention.length > 0 ? 'text-rose-800' : 'text-slate-600'
-                }`}>
-                  {t3(lang, 'Attention', 'Aktion', 'إجراء')}
-                </span>
-                <AlertTriangle className={`size-3.5 ${
-                  attention.length > 0 ? 'text-rose-600 animate-pulse' : 'text-slate-400'
-                }`} />
-              </div>
-              <p className={`mt-1 text-lg font-black ${
-                attention.length > 0 ? 'text-rose-950' : 'text-slate-700'
-              }`}>{attention.length}</p>
-              <p className={`text-[10px] font-medium ${
-                attention.length > 0 ? 'text-rose-700' : 'text-slate-500'
-              }`}>
-                {attention.length > 0 ? t3(lang, 'Needs action', 'Handlung erforderlich', 'مطلوب إجراء') : t3(lang, 'All clear', 'Alles erledigt', 'مكتمل')}
-              </p>
-            </div>
-          </div>
-
           {/* Navigation Links */}
-          <nav className="space-y-1 shrink-0">
+          <nav aria-label={t3(lang, 'Workflow Navigation', 'Workflow-Navigation', 'تنقل سير العمل')} className="mt-4 space-y-1.5 shrink-0">
             <p className="mb-2 px-1 text-[10px] font-bold uppercase tracking-[.14em] text-slate-400">
               {t3(lang, 'Workflow Navigation', 'Workflow-Navigation', 'تنقل سير العمل')}
             </p>
             {[
-              { id: 'months' as const, label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), sub: t3(lang, '12-month overview', '12-Monats-Übersicht', 'نظرة عامة على 12 شهرًا'), icon: Calendar, count: null },
-              { id: 'upload' as const, label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), sub: t3(lang, '4 categories & intake', '4 Kategorien & Eingang', '4 فئات وإدخال'), icon: UploadCloud, count: t3(lang, 'Intake', 'Eingang', 'إدخال') },
-              { id: 'csv' as const, label: t3(lang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV المعتمدة'), sub: t3(lang, 'View available exports', 'Verfügbare Exporte ansehen', 'عرض الملفات المتاحة'), icon: FileSpreadsheet, count: null },
-              { id: 'documents' as const, label: t3(lang, 'Document Register', 'Dokumentenregister', 'سجل المستندات'), sub: t3(lang, 'All uploaded files', 'Alle hochgeladenen Dateien', 'جميع الملفات المرفوعة'), icon: FolderOpen, count: `${documents.length}` },
-            ].map(({ id, label, sub, icon: Icon, count }) => {
+              {
+                id: 'months' as const,
+                label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'),
+                sub: t3(lang, '12-month overview', '12-Monats-Übersicht', 'نظرة عامة على 12 شهرًا'),
+                icon: Calendar,
+                badge: attention.length > 0 ? (
+                  <span className="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold flex items-center gap-1">
+                    <span className="size-1.5 rounded-full bg-rose-600 animate-pulse" />
+                    {attention.length}
+                  </span>
+                ) : null,
+              },
+              {
+                id: 'upload' as const,
+                label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'),
+                sub: t3(lang, '4 categories & intake', '4 Kategorien & Eingang', '4 فئات وإدخال'),
+                icon: UploadCloud,
+                badge: (
+                  <span className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-[10px] font-bold">
+                    {t3(lang, 'Intake', 'Eingang', 'إدخال')}
+                  </span>
+                ),
+              },
+              {
+                id: 'documents' as const,
+                label: t3(lang, 'Document Register', 'Dokumentenregister', 'سجل المستندات'),
+                sub: t3(lang, 'All uploaded files', 'Alle hochgeladenen Dateien', 'جميع الملفات المرفوعة'),
+                icon: FolderOpen,
+                badge: (
+                  <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
+                    {documents.length}
+                  </span>
+                ),
+              },
+            ].map(({ id, label, sub, icon: Icon, badge }) => {
               const isSelected = dashboardTab === id;
               return (
                 <button
                   key={id}
                   type="button"
                   onClick={() => goToDashboardTab(id)}
-                  className={`group relative flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3 py-1.5 text-start transition-all ${
+                  className={`group relative flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3 py-2 text-start transition-all ${
                     isSelected
                       ? 'bg-sky-50 font-bold text-sky-950 border border-sky-300 shadow-xs ring-1 ring-sky-200/50'
                       : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
@@ -1025,62 +1021,20 @@ export default function ClientWorkspace({
                     <span className="block truncate text-xs font-bold leading-tight">{label}</span>
                     <span className="block truncate text-[10px] text-slate-500 leading-snug">{sub}</span>
                   </div>
-                  {count && (
-                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      isSelected ? 'bg-[#0B7F99] text-white' : 'bg-slate-100 text-slate-600'
-                    }`}>
-                      {count}
-                    </span>
-                  )}
+                  {badge && <div className="shrink-0">{badge}</div>}
                 </button>
               );
             })}
           </nav>
 
-          {/* Active Period Quick Card */}
-          <div className="my-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 shrink-0">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{t3(lang, 'Active Period', 'Aktiver Zeitraum', 'الفترة النشطة')}</span>
-              <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                activePeriodNeedsAction || activePeriod?.status === 'changes_requested' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
-              }`}>
-                {activePeriodStatusLabel}
-              </span>
-            </div>
-            <p className="text-xs font-bold text-slate-900">{activePeriodMonthLabel}</p>
-            {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">{t3(lang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')} {activePeriodFinancialYear}</p>}
-            <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-              <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {t3(lang, activePeriodDocuments.length === 1 ? 'file uploaded' : 'files uploaded', activePeriodDocuments.length === 1 ? 'Datei hochgeladen' : 'Dateien hochgeladen', 'ملفات تم رفعها')}</span>
-              <button
-                type="button"
-                onClick={() => goToDashboardTab(activePeriodNeedsAction ? 'months' : 'upload')}
-                className="text-[11px] font-bold text-[#0B7F99] hover:text-[#096B82] flex items-center gap-1"
-              >
-                <span>{activePeriodNeedsAction ? t3(lang, 'Resolve', 'Lösen', 'حل المشكلة') : t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
-                <ArrowRight className="size-3" />
-              </button>
-            </div>
-          </div>
-
           <div className="flex-1 min-h-2" />
 
           {/* Desktop Sidebar Footer */}
           <div className="shrink-0 pt-3 border-t border-slate-200/90 space-y-2.5">
-            {/* Client Account Row */}
-            <div className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5">
-              <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#0B7F99] text-white font-bold text-xs">
-                {activeClient.name ? activeClient.name.slice(0, 2).toUpperCase() : 'CL'}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-bold text-slate-900 leading-tight">{activeClient.name}</p>
-                <p className="truncate text-[10px] text-slate-500">{activeClient.email || activeClientEmail}</p>
-              </div>
-            </div>
-
             {/* Preferences: Language & Theme Mode */}
-            <div className="flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-1.5">
-                <Languages className="size-3.5 text-amber-600" />
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50/90 border border-slate-200/80 p-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Languages className="size-3.5 text-[#0B7F99] shrink-0" />
                 <select
                   value={lang}
                   onChange={(e) => {
@@ -1088,7 +1042,7 @@ export default function ClientWorkspace({
                     if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
                   }}
                   aria-label="Portal Language"
-                  className="bg-transparent text-[11px] font-bold text-slate-700 cursor-pointer focus:outline-none"
+                  className="bg-transparent text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none"
                 >
                   <option value="en">English (EN)</option>
                   <option value="de">Deutsch (DE)</option>
@@ -1103,22 +1057,33 @@ export default function ClientWorkspace({
                   safeStorage.setItem('fintax-client-theme', next);
                   setThemeMode(next);
                 }}
-                className="grid size-7 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition shadow-2xs"
                 title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               >
-                {darkMode ? <Sun className="size-3.5 text-amber-500" /> : <Moon className="size-3.5" />}
+                {darkMode ? <Sun className="size-3.5 text-amber-500" /> : <Moon className="size-3.5 text-slate-600" />}
+                <span className="text-[11px] font-bold">{darkMode ? 'Dark' : 'Light'}</span>
               </button>
             </div>
 
-            {/* Log Out Button */}
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 text-xs font-bold text-white transition-all hover:bg-slate-800 shadow-sm"
-            >
-              <LogOut className="size-3.5" />
-              <span>{t3(lang, 'Log out', 'Abmelden', 'تسجيل الخروج')}</span>
-            </button>
+            {/* Quick Actions: Help Guide & Log Out */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={openHelpGuide}
+                className="flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 transition shadow-2xs"
+              >
+                <CircleAlert className="size-3.5 text-[#0B7F99]" />
+                <span>{t3(lang, 'Help', 'Hilfe', 'مساعدة')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="flex min-h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-xs font-bold text-white hover:bg-slate-800 transition shadow-xs"
+              >
+                <LogOut className="size-3.5" />
+                <span>{t3(lang, 'Log out', 'Abmelden', 'خروج')}</span>
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -1126,39 +1091,59 @@ export default function ClientWorkspace({
         <div className="flex-1 min-w-0 flex flex-col w-full overflow-x-hidden">
           <header data-scrolled={headerScrolled} className="client-topbar sticky top-0 z-30 bg-[#f7f4ec]/95 px-2 pt-2 sm:px-4">
             <div className="client-topbar-card mx-auto max-w-6xl rounded-2xl border border-[#e8e2d2] bg-white px-3 py-2 shadow-sm sm:px-5 sm:py-3">
-              {/* MOBILE HEADER (< sm): Compact, single-row, hamburger left, logo & name center, profile right */}
+              {/* MOBILE HEADER (< sm): Sleek, spacious single-row header */}
               <div className="flex sm:hidden items-center justify-between h-11 w-full gap-2">
-                <button
-                  type="button"
-                  aria-label={t3(lang, 'Open page navigation', 'Seitennavigation öffnen', 'فتح تنقل الصفحة')}
-                  aria-controls="client-page-navigation"
-                  aria-expanded={navigationOpen}
-                  onClick={() => setNavigationOpen(true)}
-                  className="grid size-9 shrink-0 place-items-center rounded-xl border border-[#e8e2d2] bg-white text-slate-700 hover:text-[#0B7F99] transition active:scale-95 shadow-xs"
-                >
-                  <Menu className="size-4" />
-                </button>
+                {/* Left: Navigation Hamburger & FinTax Brand Mark */}
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    aria-label={t3(lang, 'Open page navigation', 'Seitennavigation öffnen', 'فتح تنقل الصفحة')}
+                    aria-controls="client-page-navigation"
+                    aria-expanded={navigationOpen}
+                    onClick={() => setNavigationOpen(true)}
+                    className="grid size-9 shrink-0 place-items-center rounded-xl border border-slate-200/90 bg-slate-50/90 text-slate-700 hover:text-[#0B7F99] hover:bg-white active:scale-95 transition shadow-2xs"
+                  >
+                    <Menu className="size-4" />
+                  </button>
 
-                <div className="flex items-center gap-2 min-w-0 max-w-[calc(100%-88px)] justify-center">
-                  <LocalizedFinTaxLogo language={lang} className="h-6 w-auto shrink-0" />
-                  <div className="min-w-0 text-left">
+                  <LocalizedFinTaxLogo language={lang} markOnly className="shrink-0" />
+
+                  <div className="h-4 w-px bg-slate-200/90 shrink-0" aria-hidden="true" />
+
+                  {/* Client Company Name & Status Indicator */}
+                  <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-bold text-slate-900 leading-tight">
                       {activeClient.name || 'Your company'}
                     </p>
-                    <p className="text-[10px] text-slate-400 font-medium leading-none truncate">
-                      {t3(lang, 'Client portal', 'Kundenportal', 'بوابة العميل')}
-                    </p>
+                    <div className="flex items-center gap-1 leading-none mt-0.5">
+                      <span className="size-1.5 rounded-full bg-emerald-500 shrink-0" />
+                      <span className="text-[10px] font-semibold text-slate-500 truncate">
+                        {t3(lang, 'Client portal', 'Kundenportal', 'بوابة العميل')}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  aria-label={t3(lang, 'Open account and settings', 'Konto und Einstellungen öffnen', 'فتح الحساب والإعدادات')}
-                  onClick={() => setNavigationOpen(true)}
-                  className="grid size-9 shrink-0 place-items-center rounded-full border border-[#e8e2d2] bg-white text-[#0F1B3D] hover:bg-slate-50 transition active:scale-95 shadow-xs"
-                >
-                  <UserRound className="size-4" />
-                </button>
+                {/* Right: Quick Help & Profile */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Help Guide"
+                    title="Help Guide"
+                    onClick={openHelpGuide}
+                    className="grid size-8.5 place-items-center rounded-xl border border-slate-200/90 bg-slate-50/80 text-[#0B7F99] font-black text-xs hover:bg-white active:scale-95 transition shadow-2xs"
+                  >
+                    ?
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t3(lang, 'Open account and settings', 'Konto und Einstellungen öffnen', 'فتح الحساب والإعدادات')}
+                    onClick={() => setNavigationOpen(true)}
+                    className="grid size-8.5 place-items-center rounded-full border border-slate-200/90 bg-[#0F1B3D] text-white hover:bg-slate-800 active:scale-95 transition shadow-2xs"
+                  >
+                    <UserRound className="size-3.5" />
+                  </button>
+                </div>
               </div>
 
               {/* DESKTOP HEADER (>= sm): Full layout preserved */}
@@ -1173,7 +1158,7 @@ export default function ClientWorkspace({
                 >
                   <Menu className="size-4" />
                 </button>
-                <LocalizedFinTaxLogo language={lang} className="client-mobile-logo client-localized-logo shrink-0 lg:hidden" />
+                <LocalizedFinTaxLogo language={lang} markOnly className="client-mobile-logo client-localized-logo shrink-0 lg:hidden" />
                 <div className="client-topbar-brand min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold leading-tight">{activeClient.name}</p>
                   <p className="client-topbar-subtitle max-w-36 truncate text-xs text-slate-500">{t3(lang, 'Client workspace', 'Kundenbereich', 'مساحة العميل')}</p>
@@ -1241,21 +1226,24 @@ export default function ClientWorkspace({
                   </button>
                 </div>
 
-                {/* Company Profile Card */}
-                <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-xs">
+                {/* Company Profile Card (Single & Consolidated) */}
+                <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs">
                   <div className="flex items-center gap-2.5">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
                       {(activeClient.company || activeClient.name || 'M').charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-bold text-slate-900 leading-tight">
                         {activeClient.company || activeClient.name}
                       </p>
+                      <p className="truncate text-[11px] text-slate-500 font-medium">
+                        {activeClient.email || activeClientEmail}
+                      </p>
                       <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200/80">
+                        <span className="inline-flex items-center gap-1 text-[9px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/80">
                           Advisor ID: {activeClient.advisorId || '7'}
                         </span>
-                        <span className="text-[10px] text-slate-500 font-medium truncate">
+                        <span className="text-[10px] text-slate-400 font-medium truncate">
                           {activeClient.country || 'Germany'}
                         </span>
                       </div>
@@ -1263,61 +1251,55 @@ export default function ClientWorkspace({
                   </div>
                 </div>
 
-                <div className="client-navigation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 space-y-3.5">
-                  {/* Quick Metrics */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="rounded-xl bg-sky-50 border border-sky-200 p-2.5 shadow-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800">
-                          {t3(lang, 'Total Docs', 'Dokumente', 'المستندات')}
-                        </span>
-                        <FileText className="size-3.5 text-[#0B7F99]" />
-                      </div>
-                      <p className="mt-1 text-lg font-black text-sky-950">{documents.length}</p>
-                      <p className="text-[10px] text-sky-700 font-medium">Stored files</p>
-                    </div>
-                    <div className={`rounded-xl border p-2.5 shadow-xs ${
-                      attention.length > 0 ? 'bg-rose-50/80 border-rose-200/90' : 'bg-slate-50 border-slate-200/80'
-                    }`}>
-                      <div className="flex items-center justify-between">
-                        <span className={`text-[10px] font-bold uppercase tracking-wider ${
-                          attention.length > 0 ? 'text-rose-800' : 'text-slate-600'
-                        }`}>
-                          {t3(lang, 'Attention', 'Aktion', 'إجراء')}
-                        </span>
-                        <AlertTriangle className={`size-3.5 ${
-                          attention.length > 0 ? 'text-rose-600 animate-pulse' : 'text-slate-400'
-                        }`} />
-                      </div>
-                      <p className={`mt-1 text-lg font-black ${
-                        attention.length > 0 ? 'text-rose-950' : 'text-slate-700'
-                      }`}>{attention.length}</p>
-                      <p className={`text-[10px] font-medium ${
-                        attention.length > 0 ? 'text-rose-700' : 'text-slate-500'
-                      }`}>
-                        {attention.length > 0 ? 'Needs action' : 'All clear'}
-                      </p>
-                    </div>
-                  </div>
-
+                <div className="client-navigation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 space-y-4">
                   {/* Navigation Links */}
-                  <nav aria-label={t3(lang, 'Client workspace sections', 'Bereiche des Kundenbereichs', 'أقسام مساحة العميل')} className="space-y-1">
+                  <nav aria-label={t3(lang, 'Client workspace sections', 'Bereiche des Kundenbereichs', 'أقسام مساحة العميل')} className="space-y-1.5">
                     <p className="mb-2 px-1 text-[10px] font-bold uppercase tracking-[.14em] text-slate-400">
                       {t3(lang, 'Workflow Navigation', 'Workflow-Navigation', 'تنقل سير العمل')}
                     </p>
                     {[
-                      { id: 'months' as const, label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), sub: '12-month overview', icon: Calendar, count: null },
-                      { id: 'upload' as const, label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), sub: '4 categories & intake', icon: UploadCloud, count: t3(lang, 'Intake', 'Eingang', 'إدخال') },
-                      { id: 'csv' as const, label: t3(lang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV المعتمدة'), sub: t3(lang, 'View available exports', 'Verfügbare Exporte ansehen', 'عرض الملفات المتاحة'), icon: FileSpreadsheet, count: null },
-                      { id: 'documents' as const, label: t3(lang, 'Document Register', 'Dokumentenverlauf', 'سجل المستندات'), sub: 'All uploaded files', icon: FolderOpen, count: `${documents.length}` },
-                    ].map(({ id, label, sub, icon: Icon, count }) => {
+                      {
+                        id: 'months' as const,
+                        label: t3(lang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'),
+                        sub: t3(lang, '12-month overview', '12-Monats-Übersicht', 'نظرة عامة على 12 شهرًا'),
+                        icon: Calendar,
+                        badge: attention.length > 0 ? (
+                          <span className="rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-bold flex items-center gap-1">
+                            <span className="size-1.5 rounded-full bg-rose-600 animate-pulse" />
+                            {attention.length}
+                          </span>
+                        ) : null,
+                      },
+                      {
+                        id: 'upload' as const,
+                        label: t3(lang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'),
+                        sub: t3(lang, '4 categories & intake', '4 Kategorien & Eingang', '4 فئات وإدخال'),
+                        icon: UploadCloud,
+                        badge: (
+                          <span className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-[10px] font-bold">
+                            {t3(lang, 'Intake', 'Eingang', 'إدخال')}
+                          </span>
+                        ),
+                      },
+                      {
+                        id: 'documents' as const,
+                        label: t3(lang, 'Document Register', 'Dokumentenverlauf', 'سجل المستندات'),
+                        sub: t3(lang, 'All uploaded files', 'Alle hochgeladenen Dateien', 'جميع الملفات المرفوعة'),
+                        icon: FolderOpen,
+                        badge: (
+                          <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
+                            {documents.length}
+                          </span>
+                        ),
+                      },
+                    ].map(({ id, label, sub, icon: Icon, badge }) => {
                       const isSelected = dashboardTab === id;
                       return (
                         <button
                           key={id}
                           type="button"
                           onClick={() => goToDashboardTab(id)}
-                          className={`group relative flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3 py-1.5 text-start transition-all ${
+                          className={`group relative flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3 py-2 text-start transition-all ${
                             isSelected
                               ? 'bg-sky-50 font-bold text-sky-950 border border-sky-300 shadow-xs ring-1 ring-sky-200/50'
                               : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
@@ -1335,81 +1317,72 @@ export default function ClientWorkspace({
                             <span className="block truncate text-xs font-bold leading-tight">{label}</span>
                             <span className="block truncate text-[10px] text-slate-500 leading-snug">{sub}</span>
                           </div>
-                          {count && (
-                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                              isSelected ? 'bg-[#0B7F99] text-white' : 'bg-slate-100 text-slate-600'
-                            }`}>
-                              {count}
-                            </span>
-                          )}
+                          {badge && <div className="shrink-0">{badge}</div>}
                         </button>
                       );
                     })}
                   </nav>
 
-                  {/* Active Period Quick Card */}
-                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{t3(lang, 'Active Period', 'Aktiver Zeitraum', 'الفترة النشطة')}</span>
-                      <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                        activePeriodNeedsAction || activePeriod?.status === 'changes_requested' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
-                      }`}>
-                        {activePeriodStatusLabel}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-slate-900">{activePeriodMonthLabel}</p>
-                    {activePeriodFinancialYear && <p className="text-[10px] text-slate-500">{t3(lang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')} {activePeriodFinancialYear}</p>}
-                    <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between">
-                      <span className="text-[10px] text-slate-500">{activePeriodDocuments.length} {t3(lang, activePeriodDocuments.length === 1 ? 'file uploaded' : 'files uploaded', activePeriodDocuments.length === 1 ? 'Datei hochgeladen' : 'Dateien hochgeladen', 'ملفات تم رفعها')}</span>
+                  {/* Preferences: Clean non-truncated section */}
+                  <div className="client-navigation-settings space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-[.14em] text-slate-400">{t3(lang, 'Preferences', 'Einstellungen', 'التفضيلات')}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Languages className="size-3.5 text-[#0B7F99] shrink-0" />
+                        <select
+                          value={lang}
+                          onChange={(event) => {
+                            const next = event.target.value;
+                            if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
+                          }}
+                          aria-label="Portal language"
+                          className="bg-transparent text-xs font-bold text-slate-700 cursor-pointer focus:outline-none"
+                        >
+                          <option value="en">English (EN)</option>
+                          <option value="de">Deutsch (DE)</option>
+                          <option value="ar">العربية (AR)</option>
+                        </select>
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => goToDashboardTab(activePeriodNeedsAction ? 'months' : 'upload')}
-                        className="text-[11px] font-bold text-[#0B7F99] hover:text-[#096B82] flex items-center gap-1"
+                        onClick={() => {
+                          const next = darkMode ? 'light' : 'dark';
+                          safeStorage.setItem('fintax-client-theme', next);
+                          setThemeMode(next);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-2xs"
+                        title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
                       >
-                        <span>{activePeriodNeedsAction ? t3(lang, 'Resolve', 'Lösen', 'حل المشكلة') : t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
-                        <ArrowRight className="size-3" />
+                        {darkMode ? <Sun className="size-3.5 text-amber-500" /> : <Moon className="size-3.5 text-slate-600" />}
+                        <span className="text-[11px]">{darkMode ? 'Dark' : 'Light'}</span>
                       </button>
-                    </div>
-                  </div>
-
-                  <div className="client-navigation-settings space-y-2.5 border-t border-slate-200/80 pt-3">
-                    <p className="px-1 text-[10px] font-bold uppercase tracking-[.14em] text-slate-400">{t3(lang, 'Preferences', 'Einstellungen', 'التفضيلات')}</p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="block text-xs font-semibold text-slate-600">{t3(lang, 'Language', 'Sprache', 'اللغة')}
-                        <select value={lang} onChange={(event) => {
-                          const next = event.target.value;
-                          if (next === 'en' || next === 'de' || next === 'ar') handleLanguageChange(next);
-                        }} aria-label="Portal language" className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800"><option value="en">English (EN)</option><option value="de">Deutsch (DE)</option><option value="ar">العربية (AR)</option></select>
-                      </label>
-                      <label className="block text-xs font-semibold text-slate-600">{t3(lang, 'Theme', 'Darstellung', 'المظهر')}
-                        <select value={themeMode} onChange={(event) => {
-                          const next = event.target.value;
-                          if (next === 'light' || next === 'dark' || next === 'system') {
-                            safeStorage.setItem('fintax-client-theme', next);
-                            setThemeMode(next);
-                          }
-                        }} aria-label={t3(lang, 'Color theme', 'Farbschema', 'سمة الألوان')} className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-800"><option value="system">{t3(lang, 'System', 'System', 'النظام')}</option><option value="light">{t3(lang, 'Light', 'Hell', 'فاتح')}</option><option value="dark">{t3(lang, 'Dark', 'Dunkel', 'داكن')}</option></select>
-                      </label>
                     </div>
                   </div>
                 </div>
 
-                <div className="client-navigation-footer shrink-0 border-t border-slate-200/90 pt-3 space-y-2">
-                  <div className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5">
-                    <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-cyan-700 text-white font-bold text-xs">
-                      {activeClient.name ? activeClient.name.slice(0, 2).toUpperCase() : 'CL'}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-slate-900 leading-tight">{activeClient.name}</p>
-                      <p className="truncate text-[10px] text-slate-500">{activeClient.email || activeClientEmail}</p>
-                    </div>
-                  </div>
+                {/* Footer with Help & Log out (No duplicate Muster GmbH card!) */}
+                <div className="client-navigation-footer shrink-0 border-t border-slate-200/90 pt-3">
                   <div className="grid grid-cols-2 gap-2">
-                    <button type="button" onClick={() => {
-                      openHelpGuide();
-                      setNavigationOpen(false);
-                    }} className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"><CircleAlert className="size-3.5" />{t3(lang, 'Help', 'Hilfe', 'مساعدة')}</button>
-                    <button type="button" onClick={onSignOut} className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-2.5 text-xs font-bold text-white hover:bg-slate-800 shadow-sm"><LogOut className="size-3.5" />{t3(lang, 'Log out', 'Abmelden', 'خروج')}</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openHelpGuide();
+                        setNavigationOpen(false);
+                      }}
+                      className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs transition"
+                    >
+                      <CircleAlert className="size-3.5 text-[#0B7F99]" />
+                      <span>{t3(lang, 'Help', 'Hilfe', 'مساعدة')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSignOut}
+                      className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-2.5 text-xs font-bold text-white hover:bg-slate-800 shadow-sm transition"
+                    >
+                      <LogOut className="size-3.5" />
+                      <span>{t3(lang, 'Log out', 'Abmelden', 'خروج')}</span>
+                    </button>
                   </div>
                 </div>
               </motion.aside>
@@ -1419,7 +1392,7 @@ export default function ClientWorkspace({
         document.body
       )}
 
-      <main className={`client-main relative z-10 mx-auto max-w-6xl w-full overflow-x-hidden space-y-4 px-3 pb-28 pt-4 sm:space-y-6 sm:px-6 sm:pb-20 sm:pt-6 ${clientPage === 'dashboard' ? 'client-main-dashboard' : ''}`}>
+      <main className={`client-main relative z-10 mx-auto max-w-6xl w-full overflow-x-hidden space-y-4 px-3 pb-36 pt-4 sm:space-y-6 sm:px-6 sm:pb-24 sm:pt-6 ${clientPage === 'dashboard' ? 'client-main-dashboard' : ''}`}>
         {clientPage === 'dashboard' && <ClientDashboardPage
           activeTab={dashboardTab}
           onTabChange={setDashboardTab}
@@ -1449,7 +1422,18 @@ export default function ClientWorkspace({
           onUploadReplacement={selectReplacement}
         />}
 
-        {mounted && typeof document !== 'undefined' && helpBotLoaded && createPortal(<HelpBot role="client" launcherVisible={false} openSignal={helpBotOpenSignal} />, document.body)}
+        {mounted && typeof document !== 'undefined' && createPortal(
+          <HelpBot
+            role="client"
+            launcherVisible={!cameraOpen}
+            openSignal={helpBotOpenSignal}
+            activeClient={activeClient}
+            documents={documents}
+            onNavigateTab={goToDashboardTab}
+            onOpenDocument={(id) => setExpandedId(id)}
+          />,
+          document.body
+        )}
 
         {mounted && typeof document !== 'undefined' && cameraOpen && createPortal(
           <div data-theme={darkMode ? 'dark' : 'light'} className="client-camera-backdrop fixed inset-0 z-[95] grid place-items-center bg-[#0B1220]/80 p-4" onMouseDown={(event) => {
@@ -1561,21 +1545,11 @@ export default function ClientWorkspace({
         </div>
       </div>
 
-      {/* Mobile Floating Action Button & Bottom Dock (Matching design reference) */}
+      {/* Mobile Floating Action Button & Bottom Dock */}
       {!cameraOpen && (
         <>
-          {/* Floating Help Guide Button */}
-          <button
-            type="button"
-            onClick={openHelpGuide}
-            aria-label="Help Guide"
-            title="Help Guide"
-            className="fixed bottom-[calc(env(safe-area-inset-bottom)+78px)] right-4 z-50 flex size-12 items-center justify-center rounded-full bg-[#0B7F99] text-white shadow-xl hover:bg-[#096A80] transition-all active:scale-95 md:hidden font-black text-xl leading-none cursor-pointer touch-manipulation select-none"
-          >
-            ?
-          </button>
-
-          {/* Mobile Bottom Dock */}
+          {/* Mobile Bottom Dock */
+          /* Note: Help Guide is now cleanly integrated directly into the mobile header and navigation drawer */}
           <nav
             aria-label="Client mobile bottom navigation"
             style={{ pointerEvents: 'auto' }}
@@ -1605,31 +1579,6 @@ export default function ClientWorkspace({
                 </button>
               </li>
 
-              {/* 2. Approved CSVs (CSVs) */}
-              <li className="flex-1 flex justify-center" style={{ pointerEvents: 'auto' }}>
-                <button
-                  type="button"
-                  onClick={() => goToDashboardTab('csv')}
-                  style={{ pointerEvents: 'auto' }}
-                  className="relative flex w-full flex-col items-center justify-center py-0.5 transition-all cursor-pointer touch-manipulation active:scale-95 select-none"
-                >
-                  <div className={`relative flex size-11 items-center justify-center rounded-2xl transition-all ${
-                    dashboardTab === 'csv'
-                      ? 'bg-[#FFF9F0] text-[#0B7F99] shadow-xs'
-                      : 'bg-transparent text-slate-500 hover:text-slate-800'
-                  }`}>
-                    <FileSpreadsheet className="size-5.5 stroke-[1.8]" />
-                    <span className="absolute -top-1 -right-1 flex size-5 items-center justify-center rounded-full bg-[#E53E3E] text-white text-[10px] font-black shadow-xs ring-2 ring-white">
-                      3
-                    </span>
-                  </div>
-                  <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
-                    dashboardTab === 'csv' ? 'text-[#0B7F99]' : 'text-slate-500'
-                  }`}>
-                    {t3(lang, 'CSVs', 'CSVs', 'ملفات CSV')}
-                  </span>
-                </button>
-              </li>
 
               {/* 3. Upload Documents (Elevated Center Button) */}
               <li className="flex-1 flex justify-center" style={{ pointerEvents: 'auto' }}>

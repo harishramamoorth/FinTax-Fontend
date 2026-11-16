@@ -4,11 +4,30 @@ import type { PortalLanguage } from './portalLanguage';
 export default function LocalizedFinTaxLogo({
   language,
   className = '',
+  markOnly = false,
 }: {
   language: PortalLanguage;
   className?: string;
+  markOnly?: boolean;
 }) {
   const consulting = language === 'de' ? 'Beratung' : language === 'ar' ? 'استشارات' : 'Consulting';
+
+  if (markOnly) {
+    return (
+      <span
+        role="img"
+        aria-label="FinTax"
+        className={`fintax-localized-logo-mark-only ${className}`}
+        dir="ltr"
+        suppressHydrationWarning
+      >
+        <img
+          src={(fintaxLogo as any)?.src || fintaxLogo}
+          alt="FinTax"
+        />
+      </span>
+    );
+  }
 
   return (
     <span

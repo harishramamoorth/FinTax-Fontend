@@ -45,8 +45,8 @@ import { usePortalLanguage, localizeMonthName, isRtl } from '../../shared/portal
 import { t3 } from '../clientPageUtils';
 import ClientUploadInterface, { type UploadAreaId, optionToDemoCategory } from './ClientUploadInterface';
 import ClientCorrectionModal from './ClientCorrectionModal';
-import ClientApprovedCsvSection from './ClientApprovedCsvSection';
 import ClientDocumentRegister from './ClientDocumentRegister';
+import safeStorage from '@/lib/safeStorage';
 
 export type ClientMonthStatus =
   | 'Not Uploaded'
@@ -55,8 +55,7 @@ export type ClientMonthStatus =
   | 'Under Staff Review'
   | 'Action Required'
   | 'Re-upload Required'
-  | 'Approved'
-  | 'CSV Available';
+  | 'Approved';
 
 interface MonthCardData {
   id: string;
@@ -81,8 +80,8 @@ interface ClientMonthlyDashboardProps {
   documents: DemoDocument[];
   currentClientEmail: string;
   companyName?: string;
-  activeTab?: 'months' | 'upload' | 'csv' | 'documents';
-  onTabChange?: (tab: 'months' | 'upload' | 'csv' | 'documents') => void;
+  activeTab?: 'months' | 'upload' | 'documents';
+  onTabChange?: (tab: 'months' | 'upload' | 'documents') => void;
   onUpdateDocument?: (docId: string, update: Partial<DemoDocument>) => void;
   onAddDocuments?: (newDocs: Partial<DemoDocument>[]) => void;
   onOpenUploadTab?: (monthName: string) => void;
@@ -96,27 +95,34 @@ const CALENDAR_MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-function financialYearForDate(year: number, month: number): string {
-  const startYear = month >= 4 ? year : year - 1;
-  return `${startYear}–${startYear + 1}`;
+const SHORT_MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SHORT_MONTHS_DE = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+const SHORT_MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+
+function formatMonthShort(monthIndex: number, lang: string): string {
+  const idx = Math.max(0, Math.min(11, monthIndex));
+  if (lang === 'de') return SHORT_MONTHS_DE[idx] || SHORT_MONTHS_EN[idx];
+  if (lang === 'ar') return SHORT_MONTHS_AR[idx] || SHORT_MONTHS_EN[idx];
+  return SHORT_MONTHS_EN[idx];
+}
+
+function financialYearForDate(year: number, _month?: number): string {
+  return String(year);
 }
 
 function currentFinancialYear(): string {
-  const now = new Date();
-  return financialYearForDate(now.getFullYear(), now.getMonth() + 1);
+  return String(new Date().getFullYear());
 }
 
 function monthsForFinancialYear(financialYear: string): MonthCardData[] {
-  const startYear = Number(financialYear.match(/^(\d{4})/)?.[1]);
-  if (!Number.isFinite(startYear)) return [];
+  const year = Number(financialYear.match(/^(\d{4})/)?.[1]) || new Date().getFullYear();
 
   return Array.from({ length: 12 }, (_, index) => {
-    const date = new Date(startYear, 3 + index, 1);
     return {
-      id: `m-${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`,
-      name: `${CALENDAR_MONTHS[date.getMonth()]} ${date.getFullYear()}`,
-      year: date.getFullYear(),
-      monthIndex: date.getMonth() + 1,
+      id: `m-${year}-${String(index + 1).padStart(2, '0')}`,
+      name: `${CALENDAR_MONTHS[index]} ${year}`,
+      year: year,
+      monthIndex: index + 1,
       uploadStatus: 'Not Uploaded',
       processingStatus: 'Idle',
       approvalStatus: 'Not Started',
@@ -154,13 +160,22 @@ const AREA_CONFIG: Record<UploadAreaId, { title: string; isStorage: boolean; ico
     title: 'Accounting',
     isStorage: false,
     icon: Receipt,
-    options: ['Incoming invoices', 'Bank statements', 'Outgoing invoices', 'Cash receipts', 'Business meal receipts', 'Fuel receipts', 'Other'],
+    options: ['Bank statements', 'Cash Statement'],
   },
   payroll: {
     title: 'Payroll',
     isStorage: true,
     icon: Users,
-    options: ['Payroll documents', 'Sick notes', 'Timesheets', 'New employees', 'Departures', 'Leave / time off', 'Other'],
+    options: [
+      'Payslips',
+      'Payroll Reports',
+      'Salary Certificates',
+      'Overtime Records',
+      'Allowances & Deductions',
+      'WPS / SIF Files',
+      'Final Settlement',
+      'Others',
+    ],
   },
   formation: {
     title: 'Formation',
@@ -194,9 +209,9 @@ export default function ClientMonthlyDashboard({
   const [selectedFinancialYear, setSelectedFinancialYear] = useState(() => (
     activePeriod ? financialYearForDate(activePeriod.year, activePeriod.month) : currentFinancialYear()
   ));
-  const [internalTab, setInternalTab] = useState<'months' | 'upload' | 'csv' | 'documents'>('months');
+  const [internalTab, setInternalTab] = useState<'months' | 'upload' | 'documents'>('months');
   const activeTab = activeTabProp ?? internalTab;
-  const setActiveTab = (tab: 'months' | 'upload' | 'csv' | 'documents') => {
+  const setActiveTab = (tab: 'months' | 'upload' | 'documents') => {
     setInternalTab(tab);
     onTabChange?.(tab);
   };
@@ -219,11 +234,28 @@ export default function ClientMonthlyDashboard({
   const [monthStatusFilter, setMonthStatusFilter] = useState<'uploaded' | 'all' | 'action' | 'review' | 'approved' | 'not_uploaded'>('uploaded');
   const [specificMonthFilter, setSpecificMonthFilter] = useState<string>('all');
   const [expandedMonthCards, setExpandedMonthCards] = useState<Record<string, boolean>>({});
+  const [dashboardLayoutMode, setDashboardLayoutMode] = useState<'focused' | 'grid'>('focused');
+  const [showUploadDropzone, setShowUploadDropzone] = useState(false);
+  const [yearDropdownOpen, setYearDropdownOpen] = useState(false);
+  const yearDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Close year dropdown on outside click
+  useEffect(() => {
+    function handleClickOutside(event: MouseEvent) {
+      if (yearDropdownRef.current && !yearDropdownRef.current.contains(event.target as Node)) {
+        setYearDropdownOpen(false);
+      }
+    }
+    if (yearDropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => document.removeEventListener('mousedown', handleClickOutside);
+    }
+  }, [yearDropdownOpen]);
 
 
   // Inline Quick-Upload state
   const [inlineArea, setInlineArea] = useState<UploadAreaId>('accounting');
-  const [inlineOption, setInlineOption] = useState<string>('Incoming invoices');
+  const [inlineOption, setInlineOption] = useState<string>('Bank statements');
   const [inlineDragOver, setInlineDragOver] = useState(false);
   const [inlineUploading, setInlineUploading] = useState(false);
 
@@ -231,14 +263,25 @@ export default function ClientMonthlyDashboard({
   const [monthDocSearch, setMonthDocSearch] = useState('');
   const [monthDocFilter, setMonthDocFilter] = useState<'all' | 'invoices' | 'bank' | 'storage' | 'action' | 'approved'>('all');
 
-  // Inspection & CSV Modal states
+  // Inspection Modal state
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
-  const [previewCsvMonth, setPreviewCsvMonth] = useState<string | null>(null);
 
   // Hidden file inputs
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const workspaceSectionRef = useRef<HTMLDivElement>(null);
+  const monthStripRef = useRef<HTMLDivElement>(null);
+
+  // Smoothly center the active month in the horizontal strip
+  useEffect(() => {
+    const selectedIndex = CALENDAR_MONTHS.findIndex((name) => selectedMonth.startsWith(name));
+    if (selectedIndex >= 0 && monthStripRef.current) {
+      const activeEl = monthStripRef.current.querySelector<HTMLElement>(`[data-month-index="${selectedIndex + 1}"]`);
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    }
+  }, [selectedMonth]);
 
   // Active client company details
   const activeCompanyName = companyName || 'Your company';
@@ -360,11 +403,6 @@ export default function ClientMonthlyDashboard({
   const currentMonthDocuments = useMemo(() => {
     return getDocumentsForMonth(selectedMonth);
   }, [selectedMonth, clientDocuments]);
-  const previewCsvDocuments = useMemo(
-    () => previewCsvMonth ? getDocumentsForMonth(previewCsvMonth).filter((document) => document.status === 'approved') : [],
-    [previewCsvMonth, clientDocuments],
-  );
-
   // Filtered documents inside the active focused month
   const filteredCurrentMonthDocuments = useMemo(() => {
     return currentMonthDocuments.filter((doc) => {
@@ -409,7 +447,7 @@ export default function ClientMonthlyDashboard({
       if (monthStatusFilter === 'uploaded') return m.overallStatus !== 'Not Uploaded';
       if (monthStatusFilter === 'action') return m.overallStatus === 'Action Required' || m.overallStatus === 'Re-upload Required';
       if (monthStatusFilter === 'review') return m.overallStatus === 'Under Staff Review' || m.overallStatus === 'Processing';
-      if (monthStatusFilter === 'approved') return m.overallStatus === 'Approved' || m.overallStatus === 'CSV Available';
+      if (monthStatusFilter === 'approved') return m.overallStatus === 'Approved';
       if (monthStatusFilter === 'not_uploaded') return m.overallStatus === 'Not Uploaded';
       return true; // 'all'
     });
@@ -456,6 +494,8 @@ export default function ClientMonthlyDashboard({
     if (!files || files.length === 0) return;
     setInlineUploading(true);
 
+    const targetKey = monthKeyFromLabel(selectedMonth) || new Date().toISOString().slice(0, 7);
+
     const newDocs: Partial<DemoDocument>[] = Array.from(files).map((file, index) => ({
       id: `DOC-INLINE-${Date.now()}-${index}`,
       name: file.name,
@@ -469,7 +509,7 @@ export default function ClientMonthlyDashboard({
       file,
       note: `${selectedMonth} · ${inlineOption}`,
       fields: {
-        documentDate: '',
+        documentDate: `${targetKey}-15`,
         counterparty: '',
         reference: '',
         description: '',
@@ -487,44 +527,11 @@ export default function ClientMonthlyDashboard({
         onAddDocuments(newDocs);
       }
       setInlineUploading(false);
+      setShowUploadDropzone(false);
       setSubmissionNotice(`${newDocs.length} file(s) added to the ${selectedMonth} document register.`);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
     }, 400);
-  };
-
-  // Export only approved values present on the actual documents.
-  const handleDownloadMonthCsv = (monthName: string) => {
-    const documents = getDocumentsForMonth(monthName).filter((document) => document.status === 'approved');
-    if (documents.length === 0) {
-      setSubmissionNotice(`There are no approved documents to export for ${monthName}.`);
-      return;
-    }
-
-    const filename = `${activeCompanyName.replace(/[^a-zA-Z0-9_-]+/g, '_')}_${monthKeyFromLabel(monthName)}_documents.csv`;
-    const headers = ['Document date', 'Reference', 'Counterparty', 'Description', 'Net amount', 'VAT rate', 'VAT amount', 'Gross amount', 'Currency', 'Debit account', 'Credit account'];
-    const csvCell = (value: string) => `"${value.replace(/"/g, '""')}"`;
-    const rows = documents.map((document) => [
-      document.fields.documentDate,
-      document.fields.reference,
-      document.fields.counterparty,
-      document.fields.description,
-      document.fields.netAmount,
-      document.fields.vatRate,
-      document.fields.vatAmount,
-      document.fields.grossAmount,
-      document.currency || '',
-      document.fields.debitAccount,
-      document.fields.creditAccount,
-    ].map(csvCell).join(';'));
-    const blob = new Blob([[headers.map(csvCell).join(';'), ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', filename);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    setSubmissionNotice(`Downloaded ${documents.length} approved document records for ${monthName}.`);
   };
 
   // Status Badge Styling Helper
@@ -556,13 +563,6 @@ export default function ClientMonthlyDashboard({
           <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700">
             <RotateCw className="size-3 text-sky-600 animate-spin" />
             {t3(portalLang, 'Processing', 'In Bearbeitung', 'جارٍ المعالجة')}
-          </span>
-        );
-      case 'CSV Available':
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 border border-violet-200 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700">
-            <FileSpreadsheet className="size-3 text-violet-600" />
-            {t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV متاح')}
           </span>
         );
       case 'Approved':
@@ -602,72 +602,16 @@ export default function ClientMonthlyDashboard({
     }
   };
 
-  // Switch month and scroll smoothly to workspace
+  // Switch month and activate focused workspace
   const handleSelectMonth = (monthName: string) => {
     setSelectedMonth(monthName);
-    setTimeout(() => {
-      workspaceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 50);
+    const docs = getDocumentsForMonth(monthName);
+    setShowUploadDropzone(docs.length === 0);
+    setDashboardLayoutMode('focused');
   };
 
   return (
-    <div className="space-y-5">
-      {/* 1. Header Filter Bar: Financial Year Selector & View Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-sm">
-        {/* Financial Year: Label above, full width on mobile */}
-        <div className="w-full sm:w-auto">
-          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-            {t3(portalLang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')}
-          </label>
-          <div className="relative w-full sm:w-auto">
-            <Calendar className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-4 text-[#0B7F99]" />
-            <select
-              value={selectedFinancialYear}
-              onChange={(e) => {
-                const year = e.target.value;
-                setSelectedFinancialYear(year);
-                setSelectedMonth(monthsForFinancialYear(year)[0]?.name ?? selectedMonth);
-              }}
-              aria-label={t3(portalLang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')}
-              className="h-10 w-full sm:w-auto appearance-none rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-xs font-bold text-slate-800 hover:border-slate-300 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
-            >
-              {availableFinancialYears.map((year) => (
-                <option key={year} value={year}>{t3(portalLang, `Financial Year: ${year}`, `Geschäftsjahr: ${year}`, `السنة المالية: ${year}`)}</option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 size-4 text-slate-400" />
-          </div>
-        </div>
-
-        {/* View Switcher Tabs: 2x2 grid on mobile, inline row on desktop (NO HORIZONTAL SCROLL) */}
-        <div className="w-full sm:w-auto p-1 rounded-xl bg-slate-100 border border-slate-200 grid grid-cols-2 gap-1 sm:flex sm:items-center">
-          {[
-            { id: 'months', label: t3(portalLang, 'Monthly Dashboard', 'Monatsübersicht', 'لوحة التحكم الشهرية'), mobileLabel: t3(portalLang, 'Months', 'Monate', 'الأشهر'), icon: Calendar },
-            { id: 'upload', label: t3(portalLang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات'), mobileLabel: t3(portalLang, 'Upload', 'Hochladen', 'رفع'), icon: UploadCloud },
-            { id: 'csv', label: t3(portalLang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV المعتمدة'), mobileLabel: t3(portalLang, 'Approved CSVs', 'Freigegebene CSVs', 'ملفات CSV'), icon: FileSpreadsheet },
-            { id: 'documents', label: t3(portalLang, 'Document Register', 'Dokumentenregister', 'سجل المستندات'), mobileLabel: t3(portalLang, 'Documents', 'Dokumente', 'المستندات'), icon: FolderOpen },
-          ].map(({ id, label, mobileLabel, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (onTabChange) onTabChange(id as any);
-                else setActiveTab(id as any);
-              }}
-              className={`flex items-center justify-center sm:justify-start gap-1.5 rounded-lg px-2 sm:px-3 py-2 sm:py-1.5 text-xs font-semibold transition cursor-pointer ${
-                activeTab === id
-                  ? 'bg-white text-[#0B7F99] shadow-sm ring-1 ring-slate-200/60 font-bold'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-              }`}
-            >
-              <Icon className="size-3.5 shrink-0" />
-              <span className="sm:hidden">{mobileLabel}</span>
-              <span className="hidden sm:inline">{label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
+    <div className="space-y-4">
       {/* Submission or In-Place Notification Banner */}
       {submissionNotice && (
         <motion.div
@@ -689,69 +633,205 @@ export default function ClientMonthlyDashboard({
         </motion.div>
       )}
 
-      {/* Action Required Alert Banner */}
+      {/* Action Required Alert Banner - Compact & Single Action */}
       {actionRequiredDoc && (
         <motion.div
-          initial={{ opacity: 0, y: -8 }}
+          initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl border-2 border-rose-300 bg-rose-50/90 p-3.5 sm:p-4 shadow-sm"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-rose-300 bg-rose-50/90 p-3 sm:px-4 sm:py-2.5 shadow-xs"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-            <div className="flex items-start gap-3 min-w-0">
-              <span className="flex size-10 items-center justify-center rounded-xl bg-rose-100 text-rose-700 ring-2 ring-rose-300 shrink-0 mt-0.5">
-                <ShieldAlert className="size-5 sm:size-6" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-rose-800">
-                    ACTION REQUIRED — {actionRequiredMonthLabel}
-                  </span>
-                  <Badge tone="bad">Correction Needed</Badge>
-                </div>
-                {/* Document filename on separate line */}
-                <h4 className="text-sm font-bold text-slate-900 mt-1 break-all">
-                  Document: {actionRequiredDoc.name}
-                </h4>
-                {/* Issue description below filename */}
-                <p className="text-xs text-rose-900 font-semibold mt-1">
-                  {actionRequiredDoc.clientRequest?.reason || actionRequiredDoc.note || 'This document needs your attention.'}
-                </p>
-                <p className="text-xs text-rose-700 mt-0.5">
-                  Please review the detected discrepancy and upload the corrected document.
-                </p>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex size-7 items-center justify-center rounded-lg bg-rose-100 text-rose-700 ring-1 ring-rose-300 shrink-0">
+              <ShieldAlert className="size-3.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-rose-950">
+                  {t3(portalLang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')} — {actionRequiredMonthLabel}
+                </span>
+                <span className="rounded-full bg-rose-200/90 px-1.5 py-0.2 text-[9px] font-black text-rose-900">
+                  {t3(portalLang, 'Correction Needed', 'Korrektur nötig', 'مطلوب تصحيح')}
+                </span>
               </div>
-            </div>
-
-            {/* Stack buttons vertically on mobile, full-width */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-rose-200 shrink-0">
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full sm:w-auto justify-center bg-white border-rose-300 text-rose-700 hover:bg-rose-100 rounded-xl font-bold min-h-10 text-xs"
-                onClick={() => setCorrectionModalDoc(actionRequiredDoc)}
-                icon={<Eye className="size-3.5" />}
-              >
-                View Issue
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                className="w-full sm:w-auto justify-center bg-rose-600 text-white hover:bg-rose-700 rounded-xl font-bold min-h-10 text-xs shadow-xs"
-                onClick={() => setCorrectionModalDoc(actionRequiredDoc)}
-                icon={<UploadCloud className="size-3.5" />}
-              >
-                Replace Document
-              </Button>
+              <p className="text-[11px] text-rose-800 truncate max-w-sm sm:max-w-xl">
+                <span className="font-semibold text-rose-950">{actionRequiredDoc.name}:</span> {actionRequiredDoc.clientRequest?.reason || actionRequiredDoc.note || 'Discrepancy detected. Please upload corrected document.'}
+              </p>
             </div>
           </div>
+
+          <Button
+            variant="primary"
+            size="sm"
+            className="w-full sm:w-auto h-8 text-xs bg-rose-600 text-white hover:bg-rose-700 rounded-lg font-bold shadow-xs shrink-0"
+            onClick={() => {
+              if (actionRequiredMonthLabel) {
+                setSelectedMonth(actionRequiredMonthLabel);
+                setDashboardLayoutMode('focused');
+              }
+              setCorrectionModalDoc(actionRequiredDoc);
+            }}
+            icon={<UploadCloud className="size-3" />}
+          >
+            {t3(portalLang, 'Replace Document', 'Ersetzen', 'استبدال')}
+          </Button>
         </motion.div>
       )}
 
       {/* TAB 1: Monthly Dashboard View (All-in-One Command Center) */}
       {activeTab === 'months' && (
-        <div className="space-y-5">
-          {/* Section Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="space-y-4">
+          {/* 1. Sleek 12-Month Selector Strip & Layout Toggle (Ultra Low-Scroll on Mobile) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-2.5 sm:p-3 shadow-xs space-y-2">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              {/* Financial Year Selector — Sleek custom button (no native OS select glitches) */}
+              <div className="flex items-center gap-1.5 shrink-0" ref={yearDropdownRef}>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (availableFinancialYears.length > 1) {
+                        setYearDropdownOpen((prev) => !prev);
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-bold transition select-none ${
+                      availableFinancialYears.length > 1
+                        ? 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100 hover:border-slate-300 cursor-pointer'
+                        : 'bg-slate-50 border-slate-200 text-slate-800 cursor-default'
+                    }`}
+                    title={t3(portalLang, 'Financial Year', 'Geschäftsjahr', 'السنة المالية')}
+                  >
+                    <Calendar className="size-3.5 text-[#0B7F99] shrink-0" />
+                    <span className="whitespace-nowrap">{t3(portalLang, 'Year', 'Jahr', 'السنة')} {selectedFinancialYear}</span>
+                    {availableFinancialYears.length > 1 && (
+                      <ChevronDown className={`size-3 text-slate-400 transition-transform ${yearDropdownOpen ? 'rotate-180' : ''}`} />
+                    )}
+                  </button>
+
+                  {/* Custom Floating Year Menu */}
+                  {yearDropdownOpen && availableFinancialYears.length > 1 && (
+                    <div className="absolute left-0 top-full mt-1 z-30 min-w-[120px] rounded-xl border border-slate-200 bg-white p-1 shadow-lg divide-y divide-slate-100">
+                      {availableFinancialYears.map((year) => (
+                        <button
+                          key={year}
+                          type="button"
+                          onClick={() => {
+                            setSelectedFinancialYear(year);
+                            setSelectedMonth(monthsForFinancialYear(year)[0]?.name ?? selectedMonth);
+                            setYearDropdownOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                            year === selectedFinancialYear
+                              ? 'bg-sky-50 text-[#0B7F99]'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {year}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* View Mode Toggle: Focused (Default) vs 12-Month Grid */}
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 border border-slate-200 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDashboardLayoutMode('focused')}
+                  className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    dashboardLayoutMode === 'focused'
+                      ? 'bg-white text-[#0B7F99] shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <Eye className="size-3 shrink-0" />
+                  <span className="hidden sm:inline">{t3(portalLang, 'Focused View', 'Fokus', 'عرض التركيز')}</span>
+                  <span className="sm:hidden">{t3(portalLang, 'Focused', 'Fokus', 'تركيز')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDashboardLayoutMode('grid')}
+                  className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    dashboardLayoutMode === 'grid'
+                      ? 'bg-white text-[#0B7F99] shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <Layers className="size-3 shrink-0" />
+                  <span className="hidden sm:inline">{t3(portalLang, '12-Month Grid', '12-Monats-Raster', 'شبكة 12 شهرًا')}</span>
+                  <span className="sm:hidden">{t3(portalLang, 'Grid', 'Raster', 'شبكة')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Horizontal Scrollable Strip of 12 Months */}
+            <div
+              ref={monthStripRef}
+              className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar scroll-smooth -mx-0.5 px-0.5 select-none"
+            >
+              {monthCards.map((m) => {
+                const isSelected = selectedMonth === m.name;
+                const shortName = formatMonthShort(m.monthIndex - 1, portalLang);
+                const hasAction = m.overallStatus === 'Action Required';
+                const isApproved = m.overallStatus === 'Approved';
+                const isReview = m.overallStatus === 'Under Staff Review';
+
+                return (
+                  <button
+                    key={m.id}
+                    data-month-index={m.monthIndex}
+                    type="button"
+                    onClick={() => handleSelectMonth(m.name)}
+                    className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 sm:py-2 text-xs whitespace-nowrap transition-all shrink-0 cursor-pointer touch-manipulation active:scale-95 ${
+                      isSelected
+                        ? 'bg-[#0B7F99] text-white font-bold shadow-sm ring-2 ring-[#0B7F99]/30'
+                        : hasAction
+                        ? 'bg-rose-50 border border-rose-300 text-rose-900 font-bold hover:bg-rose-100'
+                        : isApproved
+                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-900 font-semibold hover:bg-emerald-100'
+                        : isReview
+                        ? 'bg-amber-50 border border-amber-200 text-amber-900 font-semibold hover:bg-amber-100'
+                        : 'bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className={`size-1.5 rounded-full shrink-0 ${
+                      isSelected
+                        ? 'bg-white'
+                        : hasAction
+                        ? 'bg-rose-500 animate-pulse'
+                        : isApproved
+                        ? 'bg-emerald-500'
+                        : isReview
+                        ? 'bg-amber-500'
+                        : 'bg-slate-300'
+                    }`} />
+
+                    <span>{shortName}</span>
+
+                    {hasAction ? (
+                      <span className={`rounded-full px-1 text-[9px] font-black ${
+                        isSelected ? 'bg-rose-600 text-white' : 'bg-rose-200 text-rose-800'
+                      }`}>
+                        !
+                      </span>
+                    ) : m.documentCount > 0 ? (
+                      <span className={`text-[10px] font-medium ${
+                        isSelected ? 'text-white/90' : 'text-slate-400'
+                      }`}>
+                        ({m.documentCount})
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* MODE A: 12-Month Grid (Only shown when user toggles Grid mode) */}
+          {dashboardLayoutMode === 'grid' && (
+            <div className="space-y-4">
+              {/* Section Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div>
               <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
@@ -782,7 +862,7 @@ export default function ClientMonthlyDashboard({
                 { id: 'uploaded', label: t3(portalLang, `Uploaded Months (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`, `Hochgeladene Monate (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`, `الأشهر المرفوعة (${monthCards.filter((m) => m.overallStatus !== 'Not Uploaded').length})`) },
                 { id: 'action', label: `${t3(portalLang, 'Action Required', 'Handlung erforderlich', 'مطلوب إجراء')} (${monthCards.filter((m) => m.overallStatus === 'Action Required').length})` },
                 { id: 'review', label: `${t3(portalLang, 'Under Review', 'In Prüfung', 'قيد المراجعة')} (${monthCards.filter((m) => m.overallStatus === 'Under Staff Review' || m.overallStatus === 'Processing').length})` },
-                { id: 'approved', label: `${t3(portalLang, 'Approved & CSV', 'Freigegeben & CSV', 'معتمد و CSV')} (${monthCards.filter((m) => m.overallStatus === 'Approved' || m.overallStatus === 'CSV Available').length})` },
+                { id: 'approved', label: `${t3(portalLang, 'Approved', 'Freigegeben', 'معتمد')} (${monthCards.filter((m) => m.overallStatus === 'Approved').length})` },
                 { id: 'not_uploaded', label: `${t3(portalLang, 'Missing Uploads', 'Fehlende Uploads', 'مستندات مفقودة')} (${monthCards.filter((m) => m.overallStatus === 'Not Uploaded').length})` },
                 { id: 'all', label: t3(portalLang, `All Months (${monthCards.length})`, `Alle Monate (${monthCards.length})`, `جميع الأشهر (${monthCards.length})`) },
               ].map((f) => (
@@ -845,8 +925,8 @@ export default function ClientMonthlyDashboard({
                       ? 'border-[#0B7F99] ring-2 ring-[#0B7F99]/40 bg-sky-50/20 shadow-md'
                       : m.overallStatus === 'Action Required'
                       ? 'border-rose-300 bg-rose-50/20'
-                      : m.overallStatus === 'CSV Available'
-                      ? 'border-violet-200 bg-white'
+                      : m.overallStatus === 'Approved'
+                      ? 'border-emerald-200 bg-emerald-50/10'
                       : m.overallStatus === 'Under Staff Review'
                       ? 'border-amber-200 bg-amber-50/10'
                       : m.overallStatus === 'Not Uploaded'
@@ -1001,64 +1081,73 @@ export default function ClientMonthlyDashboard({
               );
             })}
           </div>
+        </div>
+      )}
 
-          {/* DEDICATED INLINE MONTH WORKSPACE: "UNDER THE MONTHLY" */}
-          <div
-            ref={workspaceSectionRef}
-            className="rounded-3xl border-2 border-[#0B7F99] bg-white p-4 sm:p-6 shadow-xl space-y-6"
-          >
-            {/* Header: Focused Month Overview */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-3">
-                <span className="flex size-10 sm:size-11 items-center justify-center rounded-2xl bg-[#0B7F99] text-white font-bold shadow-md shrink-0">
-                  <Calendar className="size-5" />
-                </span>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-base sm:text-lg font-black text-slate-900">
-                      {localizeMonthName(selectedMonth, portalLang)} — {t3(portalLang, 'Documents & Intake', 'Dokumente & Eingang', 'المستندات والإدخال')}
-                    </h3>
-                    {renderStatusBadge(currentActiveMonthData.overallStatus)}
+          {/* DEDICATED INLINE MONTH WORKSPACE: FOCUSED VIEW */}
+          {dashboardLayoutMode === 'focused' && (
+            <div
+              ref={workspaceSectionRef}
+              className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-4"
+            >
+              {/* Header: Focused Month Overview */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                <div className="flex items-center gap-3">
+                  <span className="flex size-9 sm:size-10 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-bold shadow-xs shrink-0">
+                    <Calendar className="size-4.5" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+                        {localizeMonthName(selectedMonth, portalLang)}
+                      </h3>
+                      {renderStatusBadge(currentActiveMonthData.overallStatus)}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {activeCompanyName} · {currentMonthDocuments.length} {t3(portalLang, 'files in this month', 'Dateien in diesem Monat', 'ملفات في هذا الشهر')} · {currentActiveMonthData.completionPct}% {t3(portalLang, 'progress', 'Fortschritt', 'تقدم')}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    {activeCompanyName} · {currentMonthDocuments.length} {t3(portalLang, 'files in this month’s document register', 'Dateien im Dokumentenregister dieses Monats', 'ملفات في سجل مستندات هذا الشهر')}
-                  </p>
                 </div>
-              </div>
 
               {/* Month Primary Actions: Responsive Full-Width on Mobile */}
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                {currentActiveMonthData.overallStatus === 'Approved' || currentActiveMonthData.overallStatus === 'CSV Available' ? (
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="rounded-xl border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-bold justify-center"
-                      onClick={() => setPreviewCsvMonth(selectedMonth)}
-                      icon={<Eye className="size-3.5" />}
-                    >
-                      {t3(portalLang, 'View Approved Documents', 'Freigegebene Dokumente anzeigen', 'عرض المستندات المعتمدة')}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm justify-center"
-                      onClick={() => handleDownloadMonthCsv(selectedMonth)}
-                      icon={<Download className="size-3.5" />}
-                    >
-                      {t3(portalLang, 'Download Document CSV', 'Dokumenten-CSV herunterladen', 'تنزيل ملف CSV للمستندات')}
-                    </Button>
+              <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setShowUploadDropzone((prev) => !prev)}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition shadow-xs h-9 ${
+                    showUploadDropzone
+                      ? 'bg-slate-800 text-white hover:bg-slate-900'
+                      : 'bg-[#0B7F99] text-white hover:bg-[#096A80]'
+                  }`}
+                >
+                  {showUploadDropzone ? (
+                    <>
+                      <X className="size-3.5" />
+                      <span>{t3(portalLang, 'Hide Upload', 'Upload schließen', 'إخفاء الرفع')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <UploadCloud className="size-3.5" />
+                      <span>{t3(portalLang, 'Upload Files', 'Dateien hochladen', 'رفع ملفات')}</span>
+                    </>
+                  )}
+                </button>
+
+                {currentActiveMonthData.overallStatus === 'Approved' ? (
+                  <div className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 border border-emerald-200">
+                    <CheckCircle2 className="size-3.5 text-emerald-600 shrink-0" />
+                    <span>{t3(portalLang, 'Approved', 'Freigegeben', 'معتمد')}</span>
                   </div>
                 ) : currentActiveMonthData.overallStatus === 'Under Staff Review' ? (
-                  <div className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 border border-amber-200 w-full sm:w-auto text-center">
+                  <div className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 border border-amber-200">
                     <Clock className="size-3.5 text-amber-600 shrink-0" />
-                    <span>{t3(portalLang, 'Documents are under review', 'Dokumente werden geprüft', 'المستندات قيد المراجعة')}</span>
+                    <span>{t3(portalLang, 'In Review', 'In Prüfung', 'قيد المراجعة')}</span>
                   </div>
                 ) : currentActiveMonthData.overallStatus === 'Action Required' ? (
                   <Button
                     variant="primary"
                     size="sm"
-                    className="w-full sm:w-auto justify-center bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-sm"
+                    className="flex-1 sm:flex-initial justify-center bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold shadow-xs h-9 text-xs"
                     onClick={() => setCorrectionModalDoc(actionRequiredDoc ?? null)}
                     icon={<AlertTriangle className="size-3.5" />}
                   >
@@ -1068,166 +1157,189 @@ export default function ClientMonthlyDashboard({
                   <Button
                     variant="primary"
                     size="sm"
-                    className="w-full sm:w-auto justify-center bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-sm h-10 text-xs sm:text-sm"
+                    className="flex-1 sm:flex-initial justify-center bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-xs h-9 text-xs"
                     onClick={() => requestPeriodSubmission(currentActiveMonthData)}
-                    icon={<Send className="size-4" />}
+                    icon={<Send className="size-3.5" />}
                   >
-                    {t3(portalLang, 'Continue to submission checklist', 'Weiter zur Einreichungs-Checkliste', 'المتابعة إلى قائمة التحقق للإرسال')}
+                    {t3(portalLang, 'Checklist', 'Checkliste', 'القائمة')}
                   </Button>
                 ) : null}
               </div>
             </div>
 
-            {/* PART 1: INLINE QUICK UPLOAD (Drop or Browse directly for this month) */}
-            <div className="rounded-2xl border border-sky-200/90 bg-gradient-to-br from-sky-50/40 via-white to-slate-50/60 p-3.5 sm:p-5 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <span className="flex size-7 items-center justify-center rounded-lg bg-[#0B7F99] text-white">
-                    <UploadCloud className="size-4" />
+            {/* PART 1: COMPACT INLINE QUICK UPLOAD (Toggled via button above) */}
+            {showUploadDropzone && (
+              <div className="rounded-2xl border border-sky-200/90 bg-gradient-to-br from-sky-50/40 via-white to-slate-50/60 p-3.5 sm:p-4 shadow-sm space-y-3">
+                <div className="flex items-center justify-between gap-2 border-b border-sky-100 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-7 items-center justify-center rounded-lg bg-[#0B7F99] text-white">
+                      <UploadCloud className="size-3.5" />
+                    </span>
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                        {t3(portalLang, `Upload Files directly to ${localizeMonthName(selectedMonth, portalLang)}`, `Dateien direkt für ${localizeMonthName(selectedMonth, portalLang)} hochladen`, `رفع الملفات مباشرة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {t3(portalLang, 'Files will be saved directly into this month', 'Dateien werden direkt diesem Monat zugewiesen', 'سيتم تعيين الملفات لهذا الشهر مباشرة')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowUploadDropzone(false)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
+                    title="Close"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+
+                {/* Area Selector Pills — Full 2x2 Grid on Mobile, Flex on Desktop (NO Horizontal Scroll) */}
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
+                  {(['accounting', 'payroll', 'formation', 'correspondence'] as UploadAreaId[]).map((areaId) => {
+                    const cfg = AREA_CONFIG[areaId];
+                    const Icon = cfg.icon;
+                    const isSelected = inlineArea === areaId;
+                    const localizedTitle = areaId === 'accounting'
+                      ? t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة')
+                      : areaId === 'payroll'
+                      ? t3(portalLang, 'Payroll', 'Lohnbuchhaltung', 'كشوف الرواتب')
+                      : areaId === 'formation'
+                      ? t3(portalLang, 'Formation', 'Gründungsunterlagen', 'تأسيس الشركة')
+                      : t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات');
+                    return (
+                      <button
+                        key={areaId}
+                        type="button"
+                        onClick={() => {
+                          setInlineArea(areaId);
+                          setInlineOption(cfg.options[0]);
+                        }}
+                        className={`flex items-center justify-center sm:justify-start gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition w-full sm:w-auto ${
+                          isSelected
+                            ? 'bg-[#0B7F99] text-white shadow-xs'
+                            : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+                        }`}
+                      >
+                        <Icon className="size-3.5 shrink-0" />
+                        <span className="truncate">{localizedTitle}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Document Sub-Type Selector: Wrap All Pills on Mobile (NO Horizontal Scroll) */}
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+                    {t3(portalLang, 'Document Type:', 'Dokumenttyp:', 'نوع المستند:')}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {AREA_CONFIG[inlineArea].options.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setInlineOption(opt)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                          inlineOption === opt
+                            ? 'bg-sky-100 text-[#0B7F99] font-bold ring-1 ring-[#0B7F99]'
+                            : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Drag & Drop Zone */}
+                <div
+                  onClick={() => {
+                    if (!inlineUploading) fileInputRef.current?.click();
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setInlineDragOver(true);
+                  }}
+                  onDragLeave={() => setInlineDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setInlineDragOver(false);
+                    handleInlineFiles(e.dataTransfer.files);
+                  }}
+                  className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed py-4 px-3 sm:py-5 sm:px-4 text-center cursor-pointer transition-all ${
+                    inlineDragOver
+                      ? 'border-[#0B7F99] bg-sky-100/60 scale-[0.99]'
+                      : 'border-sky-300 bg-white hover:border-[#0B7F99] hover:bg-sky-50/20'
+                  }`}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,.docx"
+                    onChange={(e) => handleInlineFiles(e.target.files)}
+                    className="hidden"
+                  />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => handleInlineFiles(e.target.files)}
+                    className="hidden"
+                  />
+
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-sky-100 text-[#0B7F99] mb-1.5">
+                    <UploadCloud className="size-4.5" />
                   </span>
-                  <div>
-                    <h4 className="text-xs font-black uppercase tracking-wider text-slate-900">
-                      {t3(portalLang, `Upload Files Directly to ${localizeMonthName(selectedMonth, portalLang)}`, `Dateien direkt für ${localizeMonthName(selectedMonth, portalLang)} hochladen`, `رفع الملفات مباشرة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
-                    </h4>
-                    <p className="text-[11px] text-slate-500">
-                      {t3(portalLang, `Uploaded files are immediately saved to ${localizeMonthName(selectedMonth, portalLang)} and displayed below`, `Hochgeladene Dateien werden sofort für ${localizeMonthName(selectedMonth, portalLang)} gespeichert und unten angezeigt`, `تُحفظ الملفات المرفوعة فورًا لشهر ${localizeMonthName(selectedMonth, portalLang)} وتظهر أدناه`)}
-                    </p>
+
+                  <p className="text-xs sm:text-sm font-bold text-slate-900">
+                    {inlineUploading
+                      ? t3(portalLang, 'Uploading & Processing Document...', 'Dokument wird hochgeladen & verarbeitet...', 'جارٍ رفع المستند ومعالجته...')
+                      : t3(portalLang, `Drop files here or tap to browse`, `Dateien hier ablegen oder tippen zum Durchsuchen`, `أفلت الملفات هنا أو اضغط للاستعراض`)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {t3(portalLang, 'Assigned as', 'Zugewiesen als', 'مخصص كـ')} <span className="font-semibold text-[#0B7F99]">{inlineOption}</span> · {localizeMonthName(selectedMonth, portalLang)}
+                  </p>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fileInputRef.current?.click();
+                      }}
+                      disabled={inlineUploading}
+                      className="bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl font-bold shadow-xs h-8 text-xs"
+                      icon={<Plus className="size-3.5" />}
+                    >
+                      {t3(portalLang, 'Browse Files', 'Dateien auswählen', 'استعراض الملفات')}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        cameraInputRef.current?.click();
+                      }}
+                      disabled={inlineUploading}
+                      className="rounded-xl border-slate-300 text-slate-700 hover:bg-slate-50 font-bold sm:hidden h-8 text-xs"
+                      icon={<Camera className="size-3.5 text-[#0B7F99]" />}
+                    >
+                      {t3(portalLang, 'Camera', 'Kamera', 'الكاميرا')}
+                    </Button>
                   </div>
                 </div>
               </div>
+            )}
 
-              {/* Area Selector Pills — 2x2 Grid on Mobile */}
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
-                {(['accounting', 'payroll', 'formation', 'correspondence'] as UploadAreaId[]).map((areaId) => {
-                  const cfg = AREA_CONFIG[areaId];
-                  const Icon = cfg.icon;
-                  const isSelected = inlineArea === areaId;
-                  const localizedTitle = areaId === 'accounting'
-                    ? t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة')
-                    : areaId === 'payroll'
-                    ? t3(portalLang, 'Payroll', 'Lohnbuchhaltung', 'كشوف الرواتب')
-                    : areaId === 'formation'
-                    ? t3(portalLang, 'Formation', 'Gründungsunterlagen', 'تأسيس الشركة')
-                    : t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات');
-                  return (
-                    <button
-                      key={areaId}
-                      type="button"
-                      onClick={() => {
-                        setInlineArea(areaId);
-                        setInlineOption(cfg.options[0]);
-                      }}
-                      className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                        isSelected
-                          ? 'bg-[#0B7F99] text-white shadow-sm ring-2 ring-[#0B7F99]/40'
-                          : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
-                      }`}
-                    >
-                      <Icon className="size-3.5" />
-                      <span>{localizedTitle}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Document Sub-Type Selector */}
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">{t3(portalLang, 'Document Type:', 'Dokumenttyp:', 'نوع المستند:')}</label>
-                <div className="flex flex-wrap gap-1">
-                  {AREA_CONFIG[inlineArea].options.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setInlineOption(opt)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                        inlineOption === opt
-                          ? 'bg-sky-100 text-[#0B7F99] font-bold ring-1 ring-[#0B7F99]'
-                          : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                      }`}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Drag & Drop Zone */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setInlineDragOver(true);
-                }}
-                onDragLeave={() => setInlineDragOver(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setInlineDragOver(false);
-                  handleInlineFiles(e.dataTransfer.files);
-                }}
-                className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all ${
-                  inlineDragOver
-                    ? 'border-[#0B7F99] bg-sky-100/60 scale-[0.99]'
-                    : 'border-sky-300 bg-white hover:border-[#0B7F99] hover:bg-sky-50/20'
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,.docx"
-                  onChange={(e) => handleInlineFiles(e.target.files)}
-                  className="hidden"
-                />
-                <input
-                  ref={cameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => handleInlineFiles(e.target.files)}
-                  className="hidden"
-                />
-
-                <span className="flex size-12 items-center justify-center rounded-2xl bg-sky-100 text-[#0B7F99] ring-4 ring-sky-50 mb-2">
-                  <UploadCloud className="size-6" />
-                </span>
-
-                <p className="text-sm font-bold text-slate-900">
-                  {inlineUploading ? t3(portalLang, 'Uploading & Processing Document...', 'Dokument wird hochgeladen & verarbeitet...', 'جارٍ رفع المستند ومعالجته...') : t3(portalLang, `Drop files here for ${localizeMonthName(selectedMonth, portalLang)}`, `Dateien hier für ${localizeMonthName(selectedMonth, portalLang)} ablegen`, `أفلت الملفات هنا لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
-                </p>
-                <p className="text-xs text-slate-500 max-w-sm mt-0.5">
-                  {t3(portalLang, 'Assigned as', 'Zugewiesen als', 'مخصص كـ')} <span className="font-semibold text-[#0B7F99]">{inlineOption}</span>
-                </p>
-
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={inlineUploading}
-                    className="bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl font-bold shadow-sm"
-                    icon={<Plus className="size-3.5" />}
-                  >
-                    {t3(portalLang, 'Browse Files', 'Dateien auswählen', 'استعراض الملفات')}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => cameraInputRef.current?.click()}
-                    disabled={inlineUploading}
-                    className="rounded-xl border-slate-300 text-slate-700 hover:bg-slate-50 font-bold sm:hidden"
-                    icon={<Camera className="size-3.5 text-[#0B7F99]" />}
-                  >
-                    {t3(portalLang, 'Scan with Camera', 'Mit Kamera scannen', 'مسح بالكاميرا')}
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            {/* PART 2: LIVE UPLOADED DOCUMENTS UNDER THIS MONTH */}
-            <div className="space-y-3">
+            {/* PART 2: LIVE UPLOADED DOCUMENTS UNDER THIS MONTH (ALWAYS VISIBLE) */}
+            <div className="space-y-3 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">
-                    {t3(portalLang, `Uploaded Documents under ${localizeMonthName(selectedMonth, portalLang)}`, `Hochgeladene Dokumente unter ${localizeMonthName(selectedMonth, portalLang)}`, `المستندات المرفوعة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
+                    {t3(portalLang, `Uploaded Documents (${currentMonthDocuments.length})`, `Hochgeladene Dokumente (${currentMonthDocuments.length})`, `المستندات المرفوعة (${currentMonthDocuments.length})`)}
                   </h4>
                   <p className="text-xs text-slate-500">
                     {t3(portalLang, `All receipts, invoices, and bank statements assigned to ${localizeMonthName(selectedMonth, portalLang)}`, `Alle Belege, Rechnungen und Kontoauszüge für ${localizeMonthName(selectedMonth, portalLang)}`, `جميع الإيصالات والفواتير وكشوف الحساب المخصصة لشهر ${localizeMonthName(selectedMonth, portalLang)}`)}
@@ -1235,6 +1347,17 @@ export default function ClientMonthlyDashboard({
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge tone="ok">{filteredCurrentMonthDocuments.length} {t3(portalLang, 'of', 'von', 'من')} {currentMonthDocuments.length} {t3(portalLang, 'Documents', 'Dokumente', 'مستندات')}</Badge>
+                  {!showUploadDropzone && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setShowUploadDropzone(true)}
+                      className="bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl font-bold text-xs h-8 shadow-xs"
+                      icon={<Plus className="size-3.5" />}
+                    >
+                      {t3(portalLang, 'Add Files', 'Dateien hinzufügen', 'إضافة ملفات')}
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -1301,12 +1424,23 @@ export default function ClientMonthlyDashboard({
               )}
 
               {currentMonthDocuments.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-8 text-center">
-                  <FileText className="mx-auto size-8 text-slate-300 mb-2" />
-                  <p className="text-xs font-bold text-slate-600">{t3(portalLang, `No documents uploaded for ${localizeMonthName(selectedMonth, portalLang)} yet`, `Noch keine Dokumente für ${localizeMonthName(selectedMonth, portalLang)} hochgeladen`, `لم يتم رفع أي مستندات لشهر ${localizeMonthName(selectedMonth, portalLang)} بعد`)}</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {t3(portalLang, 'Use the upload box above to add receipts or bank statements directly to this month.', 'Nutzen Sie das Upload-Feld oben, um Belege oder Kontoauszüge direkt hinzuzufügen.', 'استخدم مربع الرفع أعلاه لإضافة الإيصالات أو كشوف الحساب مباشرة لهذا الشهر.')}
-                  </p>
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 sm:p-8 text-center space-y-3">
+                  <FileText className="mx-auto size-8 text-slate-300" />
+                  <div>
+                    <p className="text-xs font-bold text-slate-700">{t3(portalLang, `No documents uploaded for ${localizeMonthName(selectedMonth, portalLang)} yet`, `Noch keine Dokumente für ${localizeMonthName(selectedMonth, portalLang)} hochgeladen`, `لم يتم رفع أي مستندات لشهر ${localizeMonthName(selectedMonth, portalLang)} بعد`)}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {t3(portalLang, 'Add purchase invoices, sales invoices, or bank statements for this month.', 'Fügen Sie Eingangsrechnungen, Ausgangsrechnungen oder Kontoauszüge für diesen Monat hinzu.', 'أضف فواتير المشتريات أو المبيعات أو كشوف الحساب لهذا الشهر.')}
+                    </p>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="mx-auto bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl text-xs font-bold"
+                    onClick={() => setShowUploadDropzone(true)}
+                    icon={<Plus className="size-3.5" />}
+                  >
+                    {t3(portalLang, 'Upload Documents', 'Dokumente hochladen', 'رفع المستندات')}
+                  </Button>
                 </div>
               ) : filteredCurrentMonthDocuments.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-2">
@@ -1430,6 +1564,7 @@ export default function ClientMonthlyDashboard({
               )}
             </div>
           </div>
+        )}
         </div>
       )}
 
@@ -1453,19 +1588,7 @@ export default function ClientMonthlyDashboard({
         />
       )}
 
-      {/* TAB 3: Standalone Full Approved CSV Section */}
-      {activeTab === 'csv' && (
-        <ClientApprovedCsvSection
-          selectedCompany={activeCompanyName}
-          selectedYear={selectedFinancialYear}
-          onBack={() => {
-            if (onTabChange) onTabChange('months');
-            else setActiveTab('months');
-          }}
-        />
-      )}
-
-      {/* TAB 4: Standalone Full Client Document Register */}
+      {/* TAB 3: Standalone Full Client Document Register */}
       {activeTab === 'documents' && (
         <ClientDocumentRegister
           documents={clientDocuments}
@@ -1478,101 +1601,6 @@ export default function ClientMonthlyDashboard({
           }}
         />
       )}
-
-      {/* CSV Rows Preview Modal for Approved Months */}
-      <AnimatePresence>
-        {previewCsvMonth && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="relative w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4 max-h-[85vh] overflow-hidden flex flex-col"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex size-9 items-center justify-center rounded-xl bg-violet-100 text-violet-800">
-                    <FileSpreadsheet className="size-4" />
-                  </span>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Approved documents — {previewCsvMonth}
-                    </h3>
-                    <p className="text-[11px] text-slate-500">
-                      Preview of values saved on approved documents
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewCsvMonth(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-auto">
-                <table className="w-full text-left font-mono text-[11px]">
-                  <thead className="border-b border-slate-200 bg-slate-100 text-[10px] uppercase text-slate-600">
-                    <tr>
-                      <th className="p-2">Document date</th>
-                      <th className="p-2">Reference</th>
-                      <th className="p-2">Counterparty</th>
-                      <th className="p-2">Gross amount</th>
-                      <th className="p-2">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {previewCsvDocuments.map((document) => (
-                      <tr key={document.id} className="hover:bg-slate-50">
-                        <td className="p-2 text-slate-700">{document.fields.documentDate || '—'}</td>
-                        <td className="p-2 font-bold text-slate-900">{document.fields.reference || '—'}</td>
-                        <td className="p-2 text-slate-600">{document.fields.counterparty || document.name}</td>
-                        <td className="p-2 text-right font-bold text-slate-900">{document.fields.grossAmount || '—'}</td>
-                        <td className="p-2 text-emerald-700">Approved</td>
-                      </tr>
-                    ))}
-                    {previewCsvDocuments.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="p-4 text-center text-slate-500">No approved documents are available for this month.</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="flex items-center justify-between border-t border-slate-100 pt-3">
-                <span className="text-[11px] text-slate-500">
-                  Export includes saved document values only; it is not an accounting-system import file.
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setPreviewCsvMonth(null)}
-                    className="rounded-xl text-xs"
-                  >
-                    Close
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
-                    onClick={() => {
-                      handleDownloadMonthCsv(previewCsvMonth);
-                      setPreviewCsvMonth(null);
-                    }}
-                    icon={<Download className="size-3.5" />}
-                  >
-                    Download document CSV
-                  </Button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
 
       {/* Inspect Document Modal */}
       <AnimatePresence>

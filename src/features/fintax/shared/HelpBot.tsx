@@ -2,67 +2,104 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, MessageSquareText, Send, X } from 'lucide-react';
+import {
+  ArrowRight,
+  MessageSquareText,
+  Send,
+  X,
+  FileText,
+  UploadCloud,
+  FolderOpen,
+  Mail,
+} from 'lucide-react';
 import { useLocation, useNavigate } from '@/lib/navigation';
 import safeStorage from '@/lib/safeStorage';
-import type { DemoRole } from './demoAccounts';
+import type { DemoRole, DemoClientAccount } from './demoAccounts';
+import type { DemoDocument } from './demoWorkflow';
+import { clientProfileFor } from './clientDemoData';
+import { answerClientQuestion, type AssistantAction } from '../client/clientAssistant';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 
 type Language = 'en' | 'de' | 'ar';
 type Destination = { path: string; screen?: string; target: string };
+
 interface HelpMessage {
   id: string;
   role: 'guide' | 'user';
   text: string;
   destination?: Destination;
+  references?: string[];
+  actions?: AssistantAction[];
 }
 
 const translations = {
   en: {
     title: 'FinTax demo guide',
-    subtitle: 'Help using this project only',
-    placeholder: 'Ask how to use the demo…',
+    subtitle: 'Help using this project & records',
+    placeholder: 'Ask how to use the demo or about records…',
     send: 'Send',
     close: 'Close help',
-    open: 'Open FinTax demo guide',
-    welcome: 'Hi! I can guide you around this fictional FinTax demo. I do not read or answer questions about financial records.',
+    open: 'Open FinTax Assistant',
+    welcome: "Hi! I can guide you around this fictional FinTax demo and answer questions about your financial records, invoices, bank statements, and payroll.",
     startTour: 'Start 4-step tour',
     next: 'Next tour step',
     dismiss: 'Dismiss tour',
-    refusal: 'I can only help with using this demo — try one of these:',
+    refusal: 'I can help with invoices, bank statements, payroll, or demo navigation — try one of these:',
     takeMe: 'Take me there',
-    quick: ['How do I upload?', 'How do folders work?', 'How do I finish a month?'],
+    quick: [
+      'How do I upload?',
+      'How do folders work?',
+      'What documents are missing?',
+      'Which invoices are unpaid?',
+      'Summarize bank statement',
+      'Show payroll summary',
+    ],
   },
   de: {
-    title: 'FinTax Demo-Hilfe',
-    subtitle: 'Nur Hilfe zur Bedienung dieses Projekts',
-    placeholder: 'Frage zur Demo stellen…',
+    title: 'FinTax Demo-Guide',
+    subtitle: 'Hilfe zu Belegen & Demo',
+    placeholder: 'Fragen zur Demo oder zu Belegen…',
     send: 'Senden',
     close: 'Hilfe schließen',
-    open: 'FinTax Demo-Hilfe öffnen',
-    welcome: 'Hallo! Ich kann Sie durch diese fiktive FinTax-Demo führen. Ich lese keine Finanzdaten und beantworte keine Fragen dazu.',
+    open: 'FinTax Assistent öffnen',
+    welcome: 'Hallo! Ich führe Sie durch diese FinTax-Demo und beantworte Fragen zu Ihren Finanzdaten, Rechnungen, Bankauszügen und Lohn.',
     startTour: '4-Schritte-Tour starten',
     next: 'Nächster Tour-Schritt',
     dismiss: 'Tour beenden',
-    refusal: 'Ich helfe nur bei der Bedienung dieser Demo — versuchen Sie eine dieser Fragen:',
+    refusal: 'Ich kann bei Rechnungen, Bankauszügen, Lohn oder der Demo-Bedienung helfen — versuchen Sie eine dieser Fragen:',
     takeMe: 'Dorthin wechseln',
-    quick: ['Wie lade ich etwas hoch?', 'Wie funktionieren Ordner?', 'Wie schließe ich einen Monat ab?'],
+    quick: [
+      'Wie lade ich etwas hoch?',
+      'Wie funktionieren Ordner?',
+      'Welche Dokumente fehlen?',
+      'Welche Rechnungen sind unbezahlt?',
+      'Kontoauszug zusammenfassen',
+      'Lohnübersicht anzeigen',
+    ],
   },
   ar: {
-    title: 'مساعد عرض FinTax',
-    subtitle: 'إرشادات استخدام المشروع فقط',
-    placeholder: 'اسأل عن استخدام العرض…',
+    title: 'دليل FinTax التجريبي',
+    subtitle: 'المساعدة في استخدام المنصة والسجلات',
+    placeholder: 'اسأل عن استخدام المنصة أو السجلات…',
     send: 'إرسال',
     close: 'إغلاق المساعدة',
     open: 'فتح مساعد FinTax',
-    welcome: 'مرحباً! يمكنني إرشادك في هذا العرض الوهمي لـ FinTax. لا أقرأ السجلات المالية ولا أجيب عن أسئلة بياناتها.',
+    welcome: 'مرحبًا! يمكنني إرشادك خلال هذا العرض التوضيحي لـ FinTax والإجابة عن استفساراتك حول السجلات المالية والفواتير وكشوف الحسابات والرواتب.',
     startTour: 'ابدأ الجولة ذات الخطوات الأربع',
     next: 'الخطوة التالية',
     dismiss: 'إنهاء الجولة',
-    refusal: 'يمكنني المساعدة في استخدام هذا العرض فقط — جرّب أحد الخيارات:',
+    refusal: 'يمكنني المساعدة في الفواتير وكشوف الحسابات والرواتب واستخدام النظام — جرّب أحد الأسئلة التالية:',
     takeMe: 'انتقل إلى الصفحة',
-    quick: ['كيف أرفع مستنداً؟', 'كيف تعمل المجلدات؟', 'كيف أنهي الشهر؟'],
+    quick: [
+      'كيف أرفع مستنداً؟',
+      'كيف تعمل المجلدات؟',
+      'ما هي المستندات الناقصة؟',
+      'ما هي الفواتير غير المدفوعة؟',
+      'لخص كشف الحساب البنكي',
+      'عرض ملخص الرواتب',
+    ],
   },
-} as const;
+};
 
 const TOUR_STEPS: Record<Language, string[]> = {
   en: [
@@ -130,10 +167,10 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
   };
   if (phrases.folders.test(value)) return {
     text: language === 'de'
-      ? 'Dokumente werden je Client, Jahr und Monat organisiert: FiBu, LoBu, Schriftverkehr oder Agenda. Öffnen Sie Dokumente, um Namen und erkannten Text zu durchsuchen.'
+      ? 'Dokumente werden je Client, Jahr und Monat organisiert: Buchhaltung, Lohn, Gründung oder Schriftverkehr. Öffnen Sie Dokumente, um Namen und erkannten Text zu durchsuchen.'
       : language === 'ar'
-        ? 'تُنظّم المستندات حسب العميل والسنة والشهر ضمن FiBu وLoBu والمراسلات وAgenda. افتح المستندات للبحث في الأسماء والنصوص المقروءة.'
-        : 'Documents are grouped by client, year, and month under FiBu, LoBu, correspondence, or Agenda. Open Documents to search names and extracted text.',
+        ? 'تُنظّم المستندات حسب العميل والسنة والشهر ضمن المحاسبة والرواتب والتأسيس والمراسلات. افتح المستندات للبحث في الأسماء والنصوص المقروءة.'
+        : 'Documents are grouped by client, year, and month under Accounting, Payroll, Formation, or Correspondence. Open Documents to search names and extracted text.',
     destination: { path: '/client/dashboard/documents', target: 'client-documents' },
   };
   if (phrases.finish.test(value)) return {
@@ -184,7 +221,23 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
   };
 }
 
-export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }: { role: DemoRole; launcherVisible?: boolean; openSignal?: number }) {
+export default function HelpBot({
+  role,
+  launcherVisible = true,
+  openSignal = 0,
+  activeClient,
+  documents,
+  onNavigateTab,
+  onOpenDocument,
+}: {
+  role: DemoRole;
+  launcherVisible?: boolean;
+  openSignal?: number;
+  activeClient?: DemoClientAccount;
+  documents?: DemoDocument[];
+  onNavigateTab?: (tab: 'months' | 'upload' | 'documents' | 'tasks') => void;
+  onOpenDocument?: (documentId: string) => void;
+}) {
   const reducedMotion = useReducedMotion();
   const navigate = useNavigate();
   const location = useLocation();
@@ -193,6 +246,7 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pendingDestination = useRef<string | null>(null);
   const touchStartY = useRef<number | null>(null);
+
   const [language, setLanguage] = useState<Language>(() => {
     const saved = safeStorage.getItem('fintax-language');
     return saved === 'de' || saved === 'ar' ? saved : 'en';
@@ -201,6 +255,12 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
   const [draft, setDraft] = useState('');
   const [tourStep, setTourStep] = useState<number | null>(null);
   const [messages, setMessages] = useState<HelpMessage[]>([]);
+
+  const addAssistantQuestion = useDemoDocumentsStore((state) => state.addAssistantQuestion);
+
+  const profile = clientProfileFor(activeClient?.email || 'muster@example.demo');
+  const clientDocs = documents ?? useDemoDocumentsStore.getState().documents;
+
   const text = translations[language];
   const rtl = language === 'ar';
 
@@ -289,15 +349,101 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
   const send = (question: string) => {
     const userText = question.trim();
     if (!userText) return;
-    const answer = guideAnswer(userText, role, language);
+
+    // First check guide Answer
+    const guideResult = guideAnswer(userText, role, language);
+
+    // If client role, check intelligent records answer
+    if (role === 'client') {
+      const isRecordQuery = /invoice|rechnung|فواتير|bank|konto|auszug|بنك|payroll|lohn|gehalt|رواتب|missing|fehlend|ناقص|unpaid|offen|غير مدفوع|tax|steuer|ضرائب|vat|mwst|ضريبة|task|aufgabe|مهام|statement|summary|übersicht|ملخص|ask|accountant|berater|مستشار/.test(userText.toLowerCase());
+
+      if (isRecordQuery || guideResult.text === translations[language].refusal) {
+        const clientRecords = clientDocs.filter((d) => d.clientId === profile.email || !d.clientId);
+        const recordAnswer = answerClientQuestion(
+          userText,
+          language,
+          profile,
+          clientRecords,
+          profile.tasks
+        );
+
+        if (recordAnswer && recordAnswer.answer) {
+          setMessages((current) => [
+            ...current,
+            { id: crypto.randomUUID(), role: 'user', text: userText },
+            {
+              id: crypto.randomUUID(),
+              role: 'guide',
+              text: recordAnswer.answer,
+              references: recordAnswer.references,
+              actions: recordAnswer.actions,
+              destination: guideResult.destination,
+            },
+          ]);
+          setDraft('');
+          return;
+        }
+      }
+    }
+
     setMessages((current) => [
       ...current,
       { id: crypto.randomUUID(), role: 'user', text: userText },
-      { id: crypto.randomUUID(), role: 'guide', ...answer },
+      { id: crypto.randomUUID(), role: 'guide', ...guideResult },
     ]);
     setDraft('');
-    if (role === 'client' && window.matchMedia('(max-width: 767px)').matches) {
-      window.setTimeout(() => setOpen(false), 3500);
+  };
+
+  const handleActionClick = (action: AssistantAction) => {
+    if (action.type === 'view_document') {
+      if (action.documentId && onOpenDocument) {
+        onOpenDocument(action.documentId);
+      }
+      if (onNavigateTab) {
+        onNavigateTab('documents');
+      } else {
+        navigate('/client/dashboard/documents');
+      }
+      setOpen(false);
+    } else if (action.type === 'upload') {
+      if (onNavigateTab) {
+        onNavigateTab('upload');
+      } else {
+        navigate('/client/dashboard/upload');
+      }
+      setOpen(false);
+    } else if (action.type === 'view_tasks') {
+      if (onNavigateTab) {
+        onNavigateTab('months');
+      } else {
+        navigate('/client/dashboard');
+      }
+      setOpen(false);
+    } else if (action.type === 'ask_accountant') {
+      addAssistantQuestion({
+        id: `q-${Date.now()}`,
+        clientId: profile.email,
+        question: messages[messages.length - 2]?.text || action.label,
+        answer: messages[messages.length - 1]?.text || '',
+        references: messages[messages.length - 1]?.references || [],
+        createdAt: new Date().toISOString(),
+        replies: [],
+      });
+
+      const confirmedText = language === 'de'
+        ? 'Ihre Frage wurde an Ihren Steuerberater weitergeleitet. Sie erhalten eine Benachrichtigung im Korrespondenzbereich.'
+        : language === 'ar'
+          ? 'تم تحويل سؤالك إلى مستشارك الضريبي. ستتلقى تحديثًا في مساحة المراسلات.'
+          : 'Your question has been forwarded to your tax advisor. You will receive an update in the correspondence workspace.';
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          role: 'guide',
+          text: confirmedText,
+        },
+      ]);
     }
   };
 
@@ -333,6 +479,11 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
   };
 
   const navigateTo = (destination: Destination) => {
+    if (onNavigateTab) {
+      if (destination.target === 'client-upload') onNavigateTab('upload');
+      else if (destination.target === 'client-documents') onNavigateTab('documents');
+      else onNavigateTab('months');
+    }
     if (location.pathname !== destination.path) {
       pendingDestination.current = destination.target;
       navigate(destination.path);
@@ -355,63 +506,242 @@ export default function HelpBot({ role, launcherVisible = true, openSignal = 0 }
     : role === 'staff'
       ? language === 'de' ? ['Monatsprüfung öffnen', 'Dokument prüfen', 'Rückfrage senden'] : language === 'ar' ? ['مراجعة الشهر', 'فحص المستند', 'إرسال طلب'] : ['Review a submitted month', 'Check a document', 'Request clarification']
       : language === 'de' ? ['Monatsübersicht öffnen', 'Admin-Ansicht', 'Demo-Rollen'] : language === 'ar' ? ['عرض الأشهر', 'عرض المسؤول', 'أدوار العرض'] : ['View month submissions', 'Admin read-only view', 'Demo roles'];
-  const showClientLauncher = launcherVisible && (role !== 'client' || location.pathname === '/client/dashboard');
 
-  return <div data-client-portal={role === 'client' ? '' : undefined} className={role === 'client' ? 'client-portal' : undefined}>
-    {showClientLauncher && <button ref={launcherRef} type="button" aria-label={text.open} aria-expanded={open} onClick={openGuide}
-      className={`helpbot-launcher ${role === 'client' ? 'client-helpbot-launcher' : ''} fixed bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-4 z-[70] grid size-12 place-items-center rounded-full bg-[#0B7F99] text-white shadow-lg shadow-[#0f1f3d]/20 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c9a24b] sm:bottom-6`}>
-      {role === 'client' ? <span aria-hidden="true" className="text-xl font-semibold">?</span> : <MessageSquareText className="size-6" />}
-      {!safeStorage.getItem('fintax-helpbot-seen-v1') && <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-white bg-amber-400" />}
-      <span className="sr-only">{text.open}</span>
-    </button>}
-    <AnimatePresence>
-      {open && <>
-        <div className="fixed inset-0 z-[69] bg-black/10 md:bg-transparent" aria-hidden onClick={() => setOpen(false)} />
-        <motion.section ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="helpbot-title" dir={rtl ? 'rtl' : 'ltr'}
-          onTouchStart={(event) => { touchStartY.current = event.touches[0]?.clientY ?? null; }}
-          onTouchEnd={(event) => {
-            const startY = touchStartY.current;
-            const endY = event.changedTouches[0]?.clientY;
-            touchStartY.current = null;
-            if (startY !== null && endY !== undefined && endY - startY > 80) setOpen(false);
-          }}
-          initial={reducedMotion ? false : { opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={reducedMotion ? undefined : { opacity: 0, y: 18, scale: 0.98 }}
-          transition={{ duration: reducedMotion ? 0 : 0.18 }}
-          className={`helpbot-panel fixed inset-x-0 bottom-0 z-[71] flex h-[min(92dvh,720px)] flex-col overflow-hidden rounded-t-3xl border border-[#e8e2d2] bg-white shadow-2xl md:inset-x-auto md:bottom-24 md:right-5 md:h-[560px] md:w-[380px] md:rounded-3xl ${role === 'client' ? 'client-helpbot-panel' : ''}`}>
-          <header className="flex items-center gap-3 border-b border-[#e8e2d2] bg-[#f7f4ec] px-4 py-3">
-            <span className="grid size-9 place-items-center rounded-xl bg-[#0f1f3d] text-white"><MessageSquareText className="size-4" /></span>
-            <div className="min-w-0 flex-1"><h2 id="helpbot-title" className="truncate text-sm font-semibold text-ink">{text.title}</h2><p className="text-[10px] text-muted">{text.subtitle}</p></div>
-            <label className="sr-only" htmlFor="helpbot-language">Help language</label>
-            <select id="helpbot-language" value={language} onChange={(event) => {
-              const next = event.target.value as Language;
-              setLanguage(next);
-              safeStorage.setItem('fintax-language', next);
-              document.documentElement.lang = next;
-              document.documentElement.dir = next === 'ar' ? 'rtl' : 'ltr';
-              window.dispatchEvent(new CustomEvent('fintax-language-change', { detail: next }));
-            }} className="min-h-10 rounded-lg border border-ink/10 bg-white px-2 text-xs text-ink">
-              <option value="en">EN</option><option value="de">DE</option><option value="ar">AR</option>
-            </select>
-            <button type="button" aria-label={text.close} onClick={() => setOpen(false)} className="grid size-10 place-items-center rounded-full text-muted hover:bg-ink/5"><X className="size-4" /></button>
-          </header>
-          <div className="flex-1 space-y-3 overflow-y-auto p-4" aria-live="polite" aria-label="Help conversation">
-            {!messages.length && <div className="max-w-[95%] rounded-2xl bg-[#f7f4ec] p-4 text-sm leading-6 text-[#0f1f3d]">{text.welcome}</div>}
-            {messages.map((message) => <div key={message.id} className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-6 ${message.role === 'user' ? 'ms-auto bg-[#0f1f3d] text-white' : 'me-auto bg-[#f7f4ec] text-[#0f1f3d]'}`}>
-              <p>{message.text}</p>
-              {message.destination && <button type="button" onClick={() => navigateTo(message.destination!)} className="mt-3 inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#0f1f3d] px-4 text-xs font-medium text-white hover:bg-[#1b3160]">{text.takeMe}<ArrowRight className="size-3.5" /></button>}
-            </div>)}
-            <div ref={messagesEndRef} />
-            {tourStep === null && <button type="button" onClick={startTour} className="min-h-11 rounded-full border border-[#c9a24b]/50 px-4 text-sm font-medium text-[#765b1e] hover:bg-[#fbf7ea]">{text.startTour}</button>}
-            {tourStep !== null && <div className="flex flex-wrap gap-2"><button type="button" onClick={nextTourStep} className="min-h-10 rounded-full bg-[#0f1f3d] px-4 text-xs font-medium text-white">{text.next} ({tourStep + 1}/4)</button><button type="button" onClick={() => setTourStep(null)} className="min-h-10 rounded-full border border-[#e8e2d2] px-4 text-xs text-muted">{text.dismiss}</button></div>}
-            <div className={role === 'client' ? 'client-helpbot-quick-replies flex gap-2' : 'flex flex-wrap gap-2'}>{quickReplies.map((reply) => <button key={reply} type="button" onClick={() => send(reply)} className="min-h-10 shrink-0 rounded-full border border-[#e8e2d2] bg-white px-4 text-xs text-[#263858] hover:border-[#c9a24b] hover:bg-[#fbf7ea]">{reply}</button>)}</div>
-          </div>
-          <form onSubmit={onSubmit} className="flex items-center gap-2 border-t border-[#e8e2d2] bg-white p-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-            <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={text.placeholder} aria-label={text.placeholder}
-              className="min-h-12 min-w-0 flex-1 rounded-full border border-[#e8e2d2] bg-white px-4 text-sm text-[#0f1f3d] outline-none focus:border-[#c9a24b]" />
-            <button type="submit" disabled={!draft.trim()} aria-label={text.send} className="grid size-12 shrink-0 place-items-center rounded-full bg-[#0f1f3d] text-white transition-colors hover:bg-[#1b3160] disabled:opacity-40"><Send className="size-4" /></button>
-          </form>
-        </motion.section>
-      </>}
-    </AnimatePresence>
-  </div>;
+  const showClientLauncher = launcherVisible;
+
+  return (
+    <div data-client-portal={role === 'client' ? '' : undefined} className={role === 'client' ? 'client-portal' : undefined}>
+      {/* ─── FLOATING ACTION LAUNCHER (Right Bottom matching user screenshot) ─── */}
+      {showClientLauncher && (
+        <button
+          ref={launcherRef}
+          type="button"
+          aria-label={text.open}
+          aria-expanded={open}
+          onClick={openGuide}
+          className={`helpbot-launcher ${role === 'client' ? 'client-helpbot-launcher' : ''} fixed bottom-[calc(env(safe-area-inset-bottom)+76px)] right-4 z-40 md:bottom-6 md:right-6 grid size-12 md:size-13 place-items-center rounded-full bg-[#0B7F99] text-white shadow-[0_8px_25px_rgba(11,127,153,0.38)] ring-4 ring-white/90 hover:scale-105 active:scale-95 transition-all cursor-pointer touch-manipulation select-none`}
+        >
+          {role === 'client' ? (
+            <span aria-hidden="true" className="text-xl font-bold leading-none select-none">?</span>
+          ) : (
+            <MessageSquareText className="size-5.5" />
+          )}
+          {!safeStorage.getItem('fintax-helpbot-seen-v1') && (
+            <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-white bg-amber-400" />
+          )}
+          <span className="sr-only">{text.open}</span>
+        </button>
+      )}
+
+      {/* ─── CHAT BOT DIALOG (Matching design reference in user screenshot) ─── */}
+      <AnimatePresence>
+        {open && (
+          <>
+            <div className="fixed inset-0 z-[69] bg-black/20 backdrop-blur-xs md:bg-transparent" aria-hidden onClick={() => setOpen(false)} />
+            <motion.section
+              ref={panelRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="helpbot-title"
+              dir={rtl ? 'rtl' : 'ltr'}
+              onTouchStart={(event) => { touchStartY.current = event.touches[0]?.clientY ?? null; }}
+              onTouchEnd={(event) => {
+                const startY = touchStartY.current;
+                const endY = event.changedTouches[0]?.clientY;
+                touchStartY.current = null;
+                if (startY !== null && endY !== undefined && endY - startY > 80) setOpen(false);
+              }}
+              initial={reducedMotion ? false : { opacity: 0, y: 18, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reducedMotion ? undefined : { opacity: 0, y: 18, scale: 0.98 }}
+              transition={{ duration: reducedMotion ? 0 : 0.18 }}
+              className={`helpbot-panel fixed inset-x-0 bottom-0 z-[71] flex h-[min(90dvh,700px)] flex-col overflow-hidden rounded-t-3xl border border-[#e8e2d2] bg-white shadow-2xl md:inset-x-auto md:bottom-22 md:right-5 md:h-[580px] md:w-[400px] md:rounded-3xl ${role === 'client' ? 'client-helpbot-panel' : ''}`}
+            >
+              {/* Header: Exact layout from user screenshot */}
+              <header className="flex items-center gap-3 border-b border-[#e8e2d2] bg-[#f7f4ec] px-4 py-3">
+                <span className="grid size-9 place-items-center rounded-xl bg-[#0B7F99] text-white shadow-xs">
+                  <MessageSquareText className="size-4.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 id="helpbot-title" className="truncate text-sm font-bold text-[#0F1B3D] leading-tight">
+                    {text.title}
+                  </h2>
+                  <p className="text-[10px] text-slate-500 font-medium truncate">
+                    {text.subtitle}
+                  </p>
+                </div>
+                <label className="sr-only" htmlFor="helpbot-language">Help language</label>
+                <select
+                  id="helpbot-language"
+                  value={language}
+                  onChange={(event) => {
+                    const next = event.target.value as Language;
+                    setLanguage(next);
+                    safeStorage.setItem('fintax-language', next);
+                    document.documentElement.lang = next;
+                    document.documentElement.dir = next === 'ar' ? 'rtl' : 'ltr';
+                    window.dispatchEvent(new CustomEvent('fintax-language-change', { detail: next }));
+                  }}
+                  className="h-8 rounded-xl border border-slate-200/90 bg-white px-2.5 text-xs font-bold text-slate-800 shadow-2xs cursor-pointer focus:outline-none"
+                >
+                  <option value="en">EN</option>
+                  <option value="de">DE</option>
+                  <option value="ar">AR</option>
+                </select>
+                <button
+                  type="button"
+                  aria-label={text.close}
+                  onClick={() => setOpen(false)}
+                  className="grid size-8 place-items-center rounded-full text-slate-400 hover:text-slate-800 hover:bg-black/5 transition"
+                >
+                  <X className="size-4" />
+                </button>
+              </header>
+
+              {/* Chat Message Stream */}
+              <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4 text-xs" aria-live="polite" aria-label="Help conversation">
+                {!messages.length && (
+                  <div className="max-w-[95%] rounded-2xl rounded-tl-xs bg-[#FAF6ED] border border-[#EBE3D0] p-4 text-xs sm:text-sm leading-relaxed text-[#0F1B3D] shadow-2xs">
+                    {text.welcome}
+                  </div>
+                )}
+                {messages.map((message) => (
+                  <div
+                    key={message.id}
+                    className={`max-w-[88%] rounded-2xl px-4 py-3 leading-relaxed shadow-2xs ${
+                      message.role === 'user'
+                        ? 'ms-auto bg-[#0B7F99] text-white rounded-tr-xs'
+                        : 'me-auto bg-[#FAF6ED] border border-[#EBE3D0] text-[#0F1B3D] rounded-tl-xs'
+                    }`}
+                  >
+                    <p className="whitespace-pre-line">{message.text}</p>
+
+                    {/* Sources / References */}
+                    {message.references && message.references.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#E8DFC9] flex flex-wrap gap-1">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block w-full mb-0.5">
+                          Sources:
+                        </span>
+                        {message.references.map((ref, idx) => (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 border border-[#E0D5BD] shadow-2xs"
+                          >
+                            <FileText className="size-2.5 text-[#0B7F99]" />
+                            <span className="truncate max-w-[140px]">{ref}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Interactive Action Buttons */}
+                    {message.actions && message.actions.length > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-[#E8DFC9] flex flex-wrap gap-1.5">
+                        {message.actions.map((act, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => handleActionClick(act)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-white hover:bg-slate-50 border border-[#E0D5BD] px-2.5 py-1 text-[11px] font-bold text-[#0B7F99] shadow-2xs transition active:scale-95"
+                          >
+                            {act.type === 'upload' ? (
+                              <UploadCloud className="size-3" />
+                            ) : act.type === 'view_document' ? (
+                              <FolderOpen className="size-3" />
+                            ) : (
+                              <Mail className="size-3" />
+                            )}
+                            <span>{act.label}</span>
+                            <ArrowRight className="size-2.5 text-slate-400" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Destination Button ("Take me there") */}
+                    {message.destination && !message.actions?.length && (
+                      <button
+                        type="button"
+                        onClick={() => navigateTo(message.destination!)}
+                        className="mt-3 inline-flex min-h-8 items-center gap-1.5 rounded-full bg-[#0F1B3D] px-3.5 text-xs font-bold text-white hover:bg-[#1B2C52] transition active:scale-95 shadow-2xs"
+                      >
+                        {text.takeMe}
+                        <ArrowRight className="size-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div ref={messagesEndRef} />
+
+                {/* Tour Step Button (Gold Pill) */}
+                {tourStep === null && (
+                  <button
+                    type="button"
+                    onClick={startTour}
+                    className="min-h-10 rounded-full border border-[#c9a24b] bg-white px-4 text-xs font-bold text-[#9a7424] hover:bg-[#FAF6ED] transition shadow-2xs cursor-pointer select-none"
+                  >
+                    {text.startTour}
+                  </button>
+                )}
+                {tourStep !== null && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={nextTourStep}
+                      className="min-h-9 rounded-full bg-[#0B7F99] px-4 text-xs font-bold text-white shadow-2xs hover:bg-[#086F85] transition"
+                    >
+                      {text.next} ({tourStep + 1}/4)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTourStep(null)}
+                      className="min-h-9 rounded-full border border-slate-200 bg-white px-3 text-xs font-bold text-slate-500 hover:bg-slate-50 transition"
+                    >
+                      {text.dismiss}
+                    </button>
+                  </div>
+                )}
+
+                {/* Quick Suggestion Pills (Matching image design) */}
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {quickReplies.map((reply) => (
+                    <button
+                      key={reply}
+                      type="button"
+                      onClick={() => send(reply)}
+                      className="min-h-8 shrink-0 rounded-full border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:border-[#0B7F99] hover:text-[#0B7F99] hover:bg-[#FBF8F1] transition shadow-2xs active:scale-95"
+                    >
+                      {reply}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Bottom Composer: Matching user screenshot */}
+              <form
+                onSubmit={onSubmit}
+                className="flex items-center gap-2 border-t border-[#e8e2d2] bg-white p-3 pb-[max(12px,env(safe-area-inset-bottom))]"
+              >
+                <input
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  placeholder={text.placeholder}
+                  aria-label={text.placeholder}
+                  className="min-h-11 min-w-0 flex-1 rounded-full border border-[#c9a24b] bg-white px-4 text-xs text-[#0F1B3D] placeholder-slate-400 outline-none focus:border-[#0B7F99] transition shadow-2xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!draft.trim()}
+                  aria-label={text.send}
+                  className="grid size-11 shrink-0 place-items-center rounded-full bg-[#82BFCA] hover:bg-[#0B7F99] text-white transition-colors disabled:opacity-40 active:scale-95 shadow-xs"
+                >
+                  <Send className="size-4" />
+                </button>
+              </form>
+            </motion.section>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
 }
