@@ -18,6 +18,15 @@
 # environment variables
 .env*.local
 .env
+/backend/.env
+/backend/.venv/
+/backend/__pycache__/
+/backend/.pytest_cache/
+/backend/.ruff_cache/
+/backend/*.egg-info/
+/backend/build/
+/backend/dist/
+/backend/**/__pycache__/
 
 # debug logs
 npm-debug.log*
