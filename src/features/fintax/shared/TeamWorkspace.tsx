@@ -11,11 +11,11 @@ import {
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Panel, Skeleton } from '@/components/ui/primitives';
 import {
   accountingCsv, canTransitionDocumentStatus, categoryForFilename, categoryFromDocumentText, DEMO_CATEGORIES,
-  detectDocumentLanguage, emptyDemoFields, extractDocumentDetails, extractDocumentFields, MAX_DEMO_FILE_BYTES, sampleFields,
+  detectDocumentLanguage, emptyDemoFields, extractDocumentDetails, extractDocumentFields, MAX_DEMO_FILE_BYTES,
   validateDemoFields, validateDemoFile,
   type DemoCategory, type DemoDocument, type DemoFields,
 } from './demoWorkflow';
-import { DEMO_CLIENTS, type DemoRole } from './demoAccounts';
+import type { DemoRole } from './demoAccounts';
 import ClientsPage from './ClientsPage';
 import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoAuditEvent, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment, type DemoWorkspaceSettings } from '@/stores/demoDocumentsStore';
 import StatFlow from './StatFlow';
@@ -29,57 +29,6 @@ import StaffDocumentManagementTable from '../staff/components/StaffDocumentManag
 import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
-
-const SAMPLE_DOCUMENTS: DemoDocument[] = [
-  {
-    id: 'FT-INV-1048', name: 'purchase_invoice_office.pdf', category: 'purchase_invoice', sizeBytes: 482_100,
-    createdAt: '2026-10-22T09:12:00.000Z', status: 'approved', confidence: 0.98, fields: {
-      ...sampleFields('purchase_invoice', 'FT-INV-1048'), documentDate: '2026-10-18',
-      counterparty: 'Muster Bürobedarf GmbH', reference: 'RE-2026-1048',
-      description: 'Office equipment', netAmount: '100.00', vatRate: '19', vatAmount: '19.00', grossAmount: '119.00',
-    }, sample: true,
-  },
-  {
-    id: 'FT-BANK-2201', name: 'kontoauszug_oktober.pdf', category: 'bank_statement', sizeBytes: 1_240_300,
-    createdAt: '2026-10-22T08:43:00.000Z', status: 'review', confidence: 0.74, fields: {
-      ...sampleFields('bank_statement', 'FT-BANK-2201'), documentDate: '2026-10-20',
-      counterparty: 'Rheinland Bank AG', reference: 'TX-883014', description: 'Incoming transfer · verify amount',
-      netAmount: '1240.00', vatRate: '0', vatAmount: '0.00', grossAmount: '1240.00',
-    }, sample: true, note: 'Transaction reference and balance need a staff check.',
-    extractedDetails: {
-      'Transaction 1': '2026-10-20 · Incoming transfer · Credit: 1240.00',
-      'Transaction rows': 'One synthetic transaction candidate. Confirm direction and amount against the original.',
-    },
-  },
-  {
-    id: 'FT-REC-0310', name: 'receipt_hardware-store.jpg', category: 'receipt', sizeBytes: 2_830_000,
-    createdAt: '2026-10-21T14:20:00.000Z', status: 'review', confidence: 0.68, fields: {
-      ...sampleFields('receipt', 'FT-REC-0310'), documentDate: '2026-10-19',
-      counterparty: 'Muster Baumarkt', reference: 'K-0310', description: 'Hardware supplies',
-      netAmount: '100.00', vatRate: '19', vatAmount: '19.00', grossAmount: '119.00',
-    }, sample: true, note: 'Low-confidence date recognition; confirm against the original.',
-  },
-  {
-    id: 'FT-SALES-672', name: 'sales_invoice_client-672.pdf', category: 'sales_invoice', sizeBytes: 608_000,
-    createdAt: '2026-10-21T11:05:00.000Z', status: 'approved', confidence: 0.96, fields: {
-      ...sampleFields('sales_invoice', 'FT-SALES-672'), documentDate: '2026-10-17',
-      counterparty: 'Alpen Technik AG', reference: 'INV-672', description: 'Consulting services',
-      netAmount: '1000.00', vatRate: '19', vatAmount: '190.00', grossAmount: '1190.00',
-    }, sample: true,
-  },
-  {
-    id: 'FT-PAY-091', name: 'payslip_october_sample.pdf', category: 'payroll', sizeBytes: 345_000,
-    createdAt: '2026-10-20T16:00:00.000Z', status: 'approved', confidence: 0.94,
-    fields: { ...sampleFields('payroll', 'FT-PAY-091'), counterparty: 'Employee · Sample 01', reference: 'PAY-2026-10' },
-    sample: true,
-  },
-  {
-    id: 'FT-COR-008', name: 'finanzamt_letter.pdf', category: 'correspondence', sizeBytes: 754_000,
-    createdAt: '2026-10-20T10:30:00.000Z', status: 'action_required', confidence: 0.91,
-    fields: { ...sampleFields('correspondence', 'FT-COR-008'), counterparty: 'Finanzamt München', reference: 'FA-2026-008', description: 'Reply deadline · 28 October' },
-    sample: true, note: 'Deadline: 28 October 2026 · assigned to Lena M.',
-  },
-];
 
 const NAV: NavEntry<Screen>[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'workspace' },
@@ -129,7 +78,6 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
   const exportHistory = useDemoDocumentsStore((state) => state.exports);
   const hydrateSharedStorage = useDemoDocumentsStore((state) => state.hydrateStorage);
   const startSharedStorageSync = useDemoDocumentsStore((state) => state.startStorageSync);
-  const addSharedDocument = useDemoDocumentsStore((state) => state.addDocument);
   const replyToAssistantQuestion = useDemoDocumentsStore((state) => state.replyToAssistantQuestion);
   const updateSharedDocument = useDemoDocumentsStore((state) => state.updateDocument);
   const updateSharedFields = useDemoDocumentsStore((state) => state.updateFields);
@@ -149,7 +97,8 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
   const storageHydrated = useDemoDocumentsStore((state) => state.storageHydrated);
   const storageError = useDemoDocumentsStore((state) => state.storageError);
   const documents = sharedDocuments;
-  const [selectedId, setSelectedId] = useState('FT-BANK-2201');
+  const addSharedDocument = useDemoDocumentsStore((state) => state.addDocument);
+  const [selectedId, setSelectedId] = useState('');
   const [search, setSearch] = useState('');
   const [uploadCategory, setUploadCategory] = useState<DemoCategory>('other');
   const [uploadError, setUploadError] = useState('');
@@ -176,31 +125,12 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           ? `Client workflow updated: ${client?.name ?? 'Unknown client'} · ${document.name}`
           : `Client workflow update: ${client?.name ?? 'your assigned client'} · ${document.name} · ${document.status.replace(/_/g, ' ')}.`);
       });
-      const existing = new Set(current.documents.map((document) => document.id));
-      SAMPLE_DOCUMENTS.filter((document) => !existing.has(document.id))
-        .forEach((document) => addSharedDocument(document, 'Fictional sample data'));
-      if (current.followUpTasks.length === 0) {
-        addFollowUpTask({
-          title: 'Reply to fictional Finanzamt letter',
-          clientId: 'client@fintax.demo',
-          documentId: 'FT-COR-008',
-          dueDate: '2026-10-28',
-          owner: 'Lena M.',
-        }, 'Fictional sample data');
-        addFollowUpTask({
-          title: 'Review synthetic bank transaction',
-          clientId: 'client@fintax.demo',
-          documentId: 'FT-BANK-2201',
-          dueDate: '2026-10-25',
-          owner: 'Jonas K.',
-        }, 'Fictional sample data');
-      }
     });
     return () => {
       disposed = true;
       stopSync?.();
     };
-  }, [addFollowUpTask, addSharedDocument, hydrateSharedStorage, role, staffProfile?.id, staffProfile?.loginName, staffProfile?.name, startSharedStorageSync, userName]);
+  }, [hydrateSharedStorage, role, staffProfile?.id, staffProfile?.loginName, staffProfile?.name, startSharedStorageSync, userName]);
 
   useEffect(() => {
     if (!notice) return;
@@ -945,10 +875,10 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
     })
     .slice(0, 3);
   const workflowDocuments = role === 'admin' ? documents : staffDocuments;
-  const clientCounts = DEMO_CLIENTS.map((client) => ({
+  const clientCounts = roleAssignments.filter((assignment) => assignment.role === 'client').map((client) => ({
     ...client,
-    count: documents.filter((document) => document.clientId === client.email).length,
-    open: documents.filter((document) => document.clientId === client.email && ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
+    count: documents.filter((document) => document.clientId === client.email || document.clientId === client.id).length,
+    open: documents.filter((document) => (document.clientId === client.email || document.clientId === client.id) && ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
   }));
   const processingCount = (role === 'admin' ? documents : staffDocuments).filter((document) => document.status === 'processing').length;
   const exportReadyCount = (role === 'admin' ? documents : staffDocuments).filter((document) => document.status === 'approved'
@@ -1377,7 +1307,7 @@ function ClientUploadsPanel({
       : { name: document.clientId, email: document.clientId });
   });
   if (adminStyle) {
-    [...DEMO_CLIENTS.map((client) => ({ name: client.name, email: client.email })), ...clientProfiles.map((profile) => ({ name: profile.name, email: profile.email }))]
+    clientProfiles.map((profile) => ({ name: profile.name, email: profile.email }))
       .forEach((client) => clients.set(client.email, client));
   }
   const clientRows = [...clients.entries()]
@@ -1826,7 +1756,7 @@ function ReviewPanel({ adminStyle, documents, selected, onSelect, onUpdate, onAp
       <details className="border-t hairline p-3 sm:p-4"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-medium [&::-webkit-details-marker]:hidden"><ShieldCheck className="size-4 text-cyan" />Review checklist</summary><p className="mt-2 pl-6 text-[11px] leading-4 text-muted">Verify the original, check extracted values and resolve every validation warning before approval.</p></details>
     </Panel>
     {current ? <Panel className={`min-w-0 overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : ''}`}>
-      <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'DEMO DATA'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)} · Confidence {Math.round(current.confidence * 100)}%</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
+          <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'UPLOADED'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)} · Confidence {Math.round(current.confidence * 100)}%</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
       {adminStyle && <div className="grid grid-cols-3 border-b hairline bg-slate-50/70 px-3 py-3 text-center sm:px-5">{[['01', 'Verify document'], ['02', 'Check extracted fields'], ['03', 'Choose an action']].map(([step, label], index) => <div key={step} className={`flex items-center justify-center gap-1.5 text-[9px] sm:gap-2 sm:text-[11px] ${index === 0 ? 'font-semibold text-blue-700' : 'text-slate-500'}`}><span className={`grid size-5 shrink-0 place-items-center rounded-full text-[9px] ${index === 0 ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{step}</span><span className="hidden sm:inline">{label}</span></div>)}</div>}
       <div className="grid gap-4 p-3 sm:gap-5 sm:p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div>
@@ -2032,10 +1962,9 @@ function ClientAssistantInbox({ adminStyle, questions, userName, onReply }: {
     <div className="space-y-3 border-b hairline px-3 py-3 sm:px-5 sm:py-4"><div className="flex flex-wrap items-start justify-between gap-2"><div><div className="flex items-center gap-2"><MessageSquareText className="size-4 text-cyan" /><h2 className="text-sm font-semibold sm:text-base">Client assistant questions</h2></div><p className="mt-1 text-[10px] text-muted sm:text-xs">Replies appear in their client chat · demo messages stay in this browser.</p></div><Badge className="text-[10px]" tone={questions.some((item) => item.replies.length === 0) ? 'warn' : 'ok'}>{questions.filter((item) => item.replies.length === 0).length} awaiting</Badge></div>
       <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center"><div className="flex rounded-full bg-bg/70 p-1">{(['all', 'awaiting', 'replied'] as const).map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)} className={`min-h-9 rounded-full px-3 text-[10px] font-medium capitalize ${filter === value ? 'bg-white text-blue-700 shadow-sm' : 'text-muted'}`}>{value}</button>)}</div><label className="relative min-w-0 flex-1 sm:max-w-56"><Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted" /><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search client questions" placeholder="Search questions" className="h-11 w-full rounded-xl border hairline bg-bg/50 pl-9 pr-3 text-sm sm:h-9 sm:text-xs" /></label></div></div>
     {questions.length ? visibleQuestions.length ? <ul className="divide-y divide-line/10">{visibleQuestions.map((item) => {
-      const client = DEMO_CLIENTS.find((entry) => entry.email === item.clientId);
       return <li key={item.id} className={`space-y-3 p-3 sm:p-5 ${adminStyle ? 'transition-colors hover:bg-slate-50/60' : ''}`}>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0"><p className="truncate text-xs font-semibold">{client?.company ?? 'Demo client'} <span className="font-normal text-muted">· {item.clientId}</span></p><p className="mt-2 text-sm">{item.question}</p><p className="mt-1 text-[10px] text-muted sm:text-[11px]">{new Date(item.createdAt).toLocaleString()}</p></div>
+          <div className="min-w-0"><p className="truncate text-xs font-semibold">Client <span className="font-normal text-muted">· {item.clientId}</span></p><p className="mt-2 text-sm">{item.question}</p><p className="mt-1 text-[10px] text-muted sm:text-[11px]">{new Date(item.createdAt).toLocaleString()}</p></div>
           <Badge className="shrink-0 text-[10px]" tone={item.replies.length ? 'ok' : 'warn'}>{item.replies.length ? 'Replied' : 'Awaiting reply'}</Badge>
         </div>
         {item.references.length > 0 && <p className="text-[11px] text-muted">Context references: {item.references.join('; ')}</p>}
@@ -2047,7 +1976,7 @@ function ClientAssistantInbox({ adminStyle, questions, userName, onReply }: {
           onReply(item.id, reply, userName);
           setDrafts((current) => ({ ...current, [item.id]: '' }));
         }}>
-          <input value={drafts[item.id] ?? ''} onChange={(event) => setDrafts((current) => ({ ...current, [item.id]: event.target.value }))} aria-label={`Reply to ${client?.company ?? item.clientId}`} placeholder="Write a reply visible in the client's chat" className="h-11 min-w-0 flex-1 basis-full rounded-lg border hairline bg-bg/60 px-3 text-base sm:h-10 sm:basis-48 sm:text-xs" />
+          <input value={drafts[item.id] ?? ''} onChange={(event) => setDrafts((current) => ({ ...current, [item.id]: event.target.value }))} aria-label={`Reply to ${item.clientId}`} placeholder="Write a reply visible in the client's chat" className="h-11 min-w-0 flex-1 basis-full rounded-lg border hairline bg-bg/60 px-3 text-base sm:h-10 sm:basis-48 sm:text-xs" />
           <Button type="submit" size="sm" className="min-h-11 w-full sm:min-h-9 sm:w-auto" disabled={!drafts[item.id]?.trim()}>Send demo reply</Button>
         </form>
       </li>;

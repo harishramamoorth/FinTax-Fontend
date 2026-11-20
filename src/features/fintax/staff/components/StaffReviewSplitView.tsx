@@ -21,12 +21,11 @@ import {
   Check,
   Send,
   ShieldCheck,
-  CheckCheck,
   Receipt,
   FileSpreadsheet,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import type { DemoDocument, DemoFields } from '../../shared/demoWorkflow';
+import { emptyDemoFields, type DemoDocument, type DemoFields } from '../../shared/demoWorkflow';
 import StaffCorrectionModal from './StaffCorrectionModal';
 
 interface StaffReviewSplitViewProps {
@@ -57,18 +56,7 @@ export default function StaffReviewSplitView({
   // Local editable fields state
   const [editableFields, setEditableFields] = useState<DemoFields>(() => {
     return (
-      doc?.fields ?? {
-        documentDate: '2026-10-18',
-        counterparty: 'Muster Bürobedarf GmbH',
-        reference: 'RE-2026-1048',
-        description: 'Office supplies',
-        netAmount: '100.00',
-        vatRate: '19',
-        vatAmount: '19.00',
-        grossAmount: '119.00',
-        debitAccount: '4930',
-        creditAccount: '1200',
-      }
+      doc?.fields ?? emptyDemoFields()
     );
   });
 
@@ -154,7 +142,7 @@ export default function StaffReviewSplitView({
                   <div className="flex items-center gap-2">
                     <Building2 className="size-4 text-cyan-700" />
                     <div>
-                      <span className="font-bold text-slate-900">{doc.clientId || 'Muster GmbH'}</span>
+                      <span className="font-bold text-slate-900">{doc.clientId || 'Unassigned client'}</span>
                       <span className="text-slate-400 text-[11px] block">Client Company Account</span>
                     </div>
                   </div>
@@ -225,20 +213,20 @@ export default function StaffReviewSplitView({
                     <div className="flex justify-between items-start">
                       <div>
                         <h4 className="text-sm font-black text-slate-900 uppercase">
-                          {editableFields.counterparty || 'Lieferant GmbH'}
+                          {editableFields.counterparty || 'Counterparty not extracted'}
                         </h4>
-                        <p className="text-[10px] text-slate-500 mt-0.5">Musterstraße 42, 50667 Köln</p>
-                        <p className="text-[10px] text-slate-500">USt-IdNr.: DE 123 456 789</p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">{doc.extractedDetails?.['Address'] ?? 'Address not extracted'}</p>
+                        <p className="text-[10px] text-slate-500">Tax ID: {doc.extractedDetails?.['Tax ID'] ?? 'Not extracted'}</p>
                       </div>
                       <div className="text-right">
                         <span className="text-xs font-bold bg-slate-900 text-white px-2 py-0.5 rounded">
                           RECHNUNG
                         </span>
                         <p className="text-[10px] font-bold mt-1 text-slate-700">
-                          Nr: {editableFields.reference || 'RE-2026-1048'}
+                          Nr: {editableFields.reference || 'Not extracted'}
                         </p>
                         <p className="text-[10px] text-slate-500">
-                          Datum: {editableFields.documentDate || '18.10.2026'}
+                          Datum: {editableFields.documentDate || 'Not extracted'}
                         </p>
                       </div>
                     </div>
@@ -247,8 +235,8 @@ export default function StaffReviewSplitView({
                   {/* Recipient */}
                   <div className="mb-4 text-[10px] text-slate-600">
                     <span className="text-slate-400 block uppercase text-[8px]">Rechnungsempfänger:</span>
-                    <span className="font-bold text-slate-800">{doc.clientId || 'Muster GmbH'}</span>
-                    <p>Hauptstraße 10, 50667 Köln</p>
+                    <span className="font-bold text-slate-800">{doc.clientId || 'Unassigned client'}</span>
+                    <p>{doc.extractedDetails?.['Client address'] ?? 'Address not available'}</p>
                   </div>
 
                   {/* Items Table */}
@@ -265,10 +253,10 @@ export default function StaffReviewSplitView({
                       <tr>
                         <td className="py-1.5 text-slate-400">01</td>
                         <td className="py-1.5 font-sans font-medium text-slate-800">
-                          {editableFields.description || 'Bürobedarf / Office equipment'}
+                          {editableFields.description || 'Not extracted'}
                         </td>
-                        <td className="py-1.5 text-right">{editableFields.vatRate || '19'}%</td>
-                        <td className="py-1.5 text-right font-bold">€{editableFields.netAmount || '100.00'}</td>
+                        <td className="py-1.5 text-right">{editableFields.vatRate || '—'}{editableFields.vatRate ? '%' : ''}</td>
+                        <td className="py-1.5 text-right font-bold">{editableFields.netAmount || '—'} {doc.currency ?? ''}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -277,21 +265,21 @@ export default function StaffReviewSplitView({
                   <div className="space-y-1 text-right border-t border-slate-300 pt-2 text-[10px]">
                     <div className="flex justify-between text-slate-600">
                       <span>Nettobetrag:</span>
-                      <span className="font-semibold">€{editableFields.netAmount || '100.00'}</span>
+                      <span className="font-semibold">{editableFields.netAmount || '—'} {doc.currency ?? ''}</span>
                     </div>
                     <div className="flex justify-between text-slate-600">
-                      <span>Umsatzsteuer ({editableFields.vatRate || '19'}%):</span>
-                      <span className="font-semibold">€{editableFields.vatAmount || '19.00'}</span>
+                      <span>Umsatzsteuer ({editableFields.vatRate || '—'}{editableFields.vatRate ? '%' : ''}):</span>
+                      <span className="font-semibold">{editableFields.vatAmount || '—'} {doc.currency ?? ''}</span>
                     </div>
                     <div className="flex justify-between text-sm font-bold text-slate-900 border-t border-slate-300 pt-1">
                       <span>Bruttobetrag:</span>
-                      <span>€{editableFields.grossAmount || '119.00'}</span>
+                      <span>{editableFields.grossAmount || '—'} {doc.currency ?? ''}</span>
                     </div>
                   </div>
 
                   {/* Footer note */}
                   <div className="mt-6 pt-3 border-t border-dashed border-slate-200 text-[9px] text-slate-400 text-center">
-                    Zahlbar innerhalb von 14 Tagen ohne Abzug. Bank: Deutsche Bank · IBAN: DE89 3704 0044 0532 0130 00
+                    {doc.extractedDetails?.['Payment terms'] ?? 'Payment terms were not extracted.'}
                   </div>
                 </div>
               </div>
@@ -355,12 +343,12 @@ export default function StaffReviewSplitView({
                     <CreditCard className="size-4 text-indigo-600" />
                     <span className="text-xs font-bold text-indigo-950">Bank Statement Reconciliation</span>
                   </div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                    <CheckCheck className="size-3" /> 100% Match
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                    <AlertTriangle className="size-3" /> No bank match recorded
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-indigo-900">
-                  Matched to Statement Line: <span className="font-mono font-bold">TX-883014</span> · Account: <span className="font-semibold">Rheinland Bank AG</span> · Amount: <span className="font-bold">€{editableFields.grossAmount}</span>
+                  Statement line: <span className="font-mono font-bold">{doc.extractedDetails?.['Statement reference'] ?? 'Not linked'}</span> · Account: <span className="font-semibold">{doc.extractedDetails?.Bank ?? 'Not linked'}</span> · Amount: <span className="font-bold">{editableFields.grossAmount || '—'} {doc.currency ?? ''}</span>
                 </p>
               </div>
 
@@ -566,4 +554,5 @@ export default function StaffReviewSplitView({
     </AnimatePresence>
   );
 }
+
 

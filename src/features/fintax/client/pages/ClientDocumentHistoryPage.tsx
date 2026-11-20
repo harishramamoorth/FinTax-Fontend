@@ -165,7 +165,7 @@ export default function ClientDocumentHistoryPage({
         <div className="px-5 py-14 text-center">
           <FileText className="mx-auto size-8 text-muted" />
           <p className="mt-3 text-sm font-medium">{documents.length ? 'No documents match this filter' : 'No documents added yet'}</p>
-          <p className="mt-1 text-xs text-muted">Upload sample documents from the four workspace areas.</p>
+          <p className="mt-1 text-xs text-muted">Files you upload will appear here.</p>
         </div>
       ) : (
         <ul key={filter} className="client-document-list divide-y divide-ink/5">

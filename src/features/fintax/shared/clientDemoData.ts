@@ -341,5 +341,18 @@ export const CLIENT_DEMO_DOCUMENTS: DemoDocument[] = [
 ];
 
 export function clientProfileFor(email: string): ClientDemoProfile {
-  return CLIENT_DEMO_PROFILES.find((profile) => profile.email === email) ?? CLIENT_DEMO_PROFILES[0];
+  return {
+    id: email,
+    name: 'Your company',
+    email,
+    company: 'Your company',
+    country: '',
+    currency: 'EUR',
+    registrationNumber: '',
+    industry: '',
+    period: '',
+    payroll: { month: '', employees: 0, gross: 0, deductions: 0, net: 0 },
+    missingDocuments: [],
+    tasks: [],
+  };
 }

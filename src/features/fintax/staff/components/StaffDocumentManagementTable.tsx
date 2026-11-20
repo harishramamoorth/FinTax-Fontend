@@ -22,7 +22,6 @@ import {
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoFields } from '../../shared/demoWorkflow';
-import { DEMO_CLIENTS } from '../../shared/demoAccounts';
 import StaffReviewSplitView from './StaffReviewSplitView';
 import StaffCorrectionModal from './StaffCorrectionModal';
 
@@ -46,6 +45,7 @@ export default function StaffDocumentManagementTable({
   const [selectedYearFilter, setSelectedYearFilter] = useState('all');
   const [selectedMonthFilter, setSelectedMonthFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const clientOptions = useMemo(() => [...new Set(documents.map((document) => document.clientId).filter((id): id is string => Boolean(id)))].sort(), [documents]);
 
   // Currently opened review document
   const [reviewingDoc, setReviewingDoc] = useState<DemoDocument | null>(null);
@@ -155,9 +155,9 @@ export default function StaffDocumentManagementTable({
             className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 focus:border-cyan-600 focus:outline-none"
           >
             <option value="all">All Clients & Companies</option>
-            {DEMO_CLIENTS.map((c) => (
-              <option key={c.email} value={c.email}>
-                {c.company}
+            {clientOptions.map((clientId) => (
+              <option key={clientId} value={clientId}>
+                {clientId}
               </option>
             ))}
           </select>
@@ -237,9 +237,8 @@ export default function StaffDocumentManagementTable({
                 </tr>
               ) : (
                 filteredDocuments.map((doc) => {
-                  const clientAccount = DEMO_CLIENTS.find((c) => c.email === doc.clientId);
-                  const clientName = clientAccount?.name || 'Muster GmbH Client';
-                  const companyName = clientAccount?.company || 'Muster GmbH';
+                  const clientName = doc.clientId || 'Unassigned client';
+                  const companyName = doc.clientId || 'Unassigned';
                   const docDate = new Date(doc.fields.documentDate || doc.createdAt);
                   const monthName = docDate.toLocaleString('en-US', { month: 'short', year: 'numeric' });
 

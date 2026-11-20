@@ -860,7 +860,7 @@ export default function ClientWorkspace({
       key: 'all',
       label: t3(lang, 'Documents', 'Dokumente', 'المستندات'),
       compactLabel: t3(lang, 'Files', 'Belege', 'ملفات'),
-      hint: t3(lang, 'Fictional records for this company', 'Fiktive Belege für dieses Unternehmen', 'سجلات خيالية لهذه الشركة'),
+      hint: t3(lang, 'Uploaded documents in this workspace', 'Fiktive Belege für dieses Unternehmen', 'سجلات خيالية لهذه الشركة'),
       value: documents.length,
       icon: FolderOpen,
       from: '#0B7F99',
@@ -890,7 +890,7 @@ export default function ClientWorkspace({
       key: 'approved',
       label: t3(lang, 'Approved', 'Freigegeben', 'معتمد'),
       compactLabel: t3(lang, 'Done', 'Fertig', 'معتمد'),
-      hint: t3(lang, 'Reviewed and approved demo records', 'Geprüfte und freigegebene Demobelege', 'سجلات تجريبية تمت مراجعتها واعتمادها'),
+      hint: t3(lang, 'Documents reviewed and approved by your accounting team', 'Geprüfte und freigegebene Demobelege', 'سجلات تجريبية تمت مراجعتها واعتمادها'),
       value: approved.length,
       icon: CheckCircle2,
       from: '#1F8A5B',
@@ -911,7 +911,7 @@ export default function ClientWorkspace({
       onDrop={handleDrop}
     >
       {demoBannerVisible && <div role="status" className="client-demo-banner relative z-40 flex h-7 items-center justify-center gap-1 border-b border-[#e8e2d2] bg-[#f2ecdc] px-8 text-center text-[10px] font-medium text-[#0f1f3d] sm:h-auto sm:px-4 sm:py-1.5 sm:text-xs">
-        <span className="font-semibold text-[#9a7424]">DEMO:</span><span className="truncate">Fictional data, stored on this device, no real login.</span>
+        <span className="font-semibold text-[#9a7424]">INFO:</span><span className="truncate">Accounting files sync with your connected Drive folder.</span>
         <button type="button" aria-label="Dismiss demo notice" onClick={() => setDemoBannerVisible(false)} className="absolute end-1 grid size-6 place-items-center rounded text-[#4A5468] hover:bg-black/5"><X className="size-3.5" /></button>
       </div>}
 
@@ -1540,7 +1540,7 @@ export default function ClientWorkspace({
           onUploadReplacement={selectReplacement}
           onRefresh={refreshDocuments}
         />}
-                <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-muted"><span><LockKeyhole className="me-1 inline size-3" />Demo files are not saved to a server</span><span>Use fictional sample documents only.</span></footer>
+                <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-muted"><span><LockKeyhole className="me-1 inline size-3" />Accounting uploads are saved to Drive</span><span>Other categories are stored in this browser.</span></footer>
       </main>
         </div>
       </div>
@@ -1633,3 +1633,4 @@ export default function ClientWorkspace({
     </div>
   );
 }
+

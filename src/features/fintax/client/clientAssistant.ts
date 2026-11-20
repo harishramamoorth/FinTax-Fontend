@@ -78,7 +78,7 @@ export function answerClientQuestion(
 
   if (asksLegalOrTaxConclusion) {
     answer = text(language,
-      `I cannot provide legal or tax advice or draw binding legal conclusions. As an AI assistant, I only answer factual questions based on ${profile.company}'s sample records. Please consult your licensed tax advisor directly.`,
+      `I cannot provide legal or tax advice or draw binding legal conclusions. As an AI assistant, I only answer factual questions based on ${profile.company}'s available workspace records. Please consult your licensed tax advisor directly.`,
       `Ich kann keine steuerliche oder rechtliche Beratung erbringen oder verbindliche Schlüsse ziehen. Als Assistent beantworte ich Fragen ausschließlich auf Basis der vorliegenden Belege von ${profile.company}. Bitte wenden Sie sich direkt an Ihre Kanzlei.`,
       `لا يمكنني تقديم استشارات قانونية أو ضريبية أو استخلاص نتائج ملزمة. كوني مساعداً، أجيب فقط استناداً إلى سجلات ${profile.company}. يرجى استشارة مستشارك المالي مباشرة.`,
       `من نمی‌توانم مشاوره حقوقی یا مالیاتی ارائه دهم یا نتایج قانونی قطعی اعلام نمایم. من صرفاً بر اساس مدارک نمونه ${profile.company} پاسخ می‌دهم. لطفاً مستقیماً با مشاور مالیاتی خود مشورت کنید.`);
@@ -88,8 +88,8 @@ export function answerClientQuestion(
     const selectedBank = bankDocs[0];
     if (selectedBank) sources.push(reference(selectedBank));
     answer = text(language,
-      `I can send this question to your accountant for clarification. This will create a demo correspondence item for ${profile.company}.`,
-      `Ich kann diese Frage zur Klärung an Ihre Buchhaltung senden. Dadurch wird ein Demo-Korrespondenzeintrag für ${profile.company} erstellt.`,
+      `I can send this question to your accountant for clarification. This will send a message to the accountant for ${profile.company}.`,
+        `Ich kann diese Frage zur Klärung an Ihre Buchhaltung senden. Dadurch wird eine Nachricht an die Buchhaltung für ${profile.company} gesendet.`,
       `يمكنني إرسال هذا السؤال إلى محاسبك للتوضيح. سيُنشئ ذلك مراسلة تجريبية لشركة ${profile.company}.`,
       `می‌توانم این پرسش را جهت شفاف‌سازی برای حسابدار شما ارسال نمایم تا یک مکاتبه ثبت شود.`);
     needsAccountant = true;
@@ -99,26 +99,38 @@ export function answerClientQuestion(
     const missing = [...profile.missingDocuments, ...attention.map((document) => `${document.name}: ${document.note ?? document.status}`)];
     answer = missing.length
       ? text(language,
-        `For ${profile.company}, the demo checklist shows: ${missing.join('; ')}. These are fictional checklist items, not an authoritative accounting assessment.`,
-        `Für ${profile.company} zeigt die Demo-Checkliste: ${missing.join('; ')}. Dies sind fiktive Checklistenpunkte, keine verbindliche Buchhaltungsprüfung.`,
-        `لشركة ${profile.company}، تعرض قائمة التحقق التجريبية: ${missing.join('؛ ')}. هذه بيانات خيالية وليست مراجعة محاسبية معتمدة.`,
+        `For ${profile.company}, the checklist shows: ${missing.join('; ')}. Please confirm these items with your accounting team.`,
+        `Für ${profile.company} zeigt die Checkliste: ${missing.join('; ')}. Bitte bestätigen Sie diese Punkte mit Ihrer Buchhaltung.`,
+        `لشركة ${profile.company}، تعرض قائمة التحقق: ${missing.join('؛ ')}. يرجى تأكيد هذه البنود مع فريق المحاسبة.`,
         `برای ${profile.company}، موارد ناقص شامل: ${missing.join('؛ ')} می‌باشد.`)
-      : text(language, `I don't see a missing-document item in the available demo records for ${profile.company}.`, `In den verfügbaren Demodaten für ${profile.company} ist kein fehlendes Dokument vermerkt.`, `لا يظهر مستند مفقود في سجلات العرض المتاحة لـ ${profile.company}.`, `مدرک ناقصی در داده‌های ${profile.company} ثبت نشده است.`);
+      : text(language, `I don't see a missing-document item in the available workspace records for ${profile.company}.`, `In den verfügbaren Unterlagen für ${profile.company} ist kein fehlendes Dokument vermerkt.`, `لا يظهر مستند مفقود في السجلات المتاحة لـ ${profile.company}.`, `مدرکی در سوابق موجود ${profile.company} ثبت نشده است.`);
     needsAccountant = true;
     actions.push(action('upload', text(language, 'Upload missing document', 'Fehlendes Dokument hochladen', 'رفع المستند الناقص', 'بارگذاری مدرک ناقص')));
   } else if (wantsPayroll) {
-    const payrollDoc = payrollDocs.find((document) => (document.extractedDetails?.['Pay period'] ?? profile.payroll.month).toLowerCase().includes('september'));
-    const period = payrollDoc?.extractedDetails?.['Pay period'] ?? profile.payroll.month;
-    const gross = parseAmount(payrollDoc?.extractedDetails?.['Gross payroll'] ?? '') ?? profile.payroll.gross;
-    const net = parseAmount(payrollDoc?.extractedDetails?.['Net payroll'] ?? '') ?? profile.payroll.net;
-    const deductions = parseAmount(payrollDoc?.extractedDetails?.['Deductions'] ?? '') ?? profile.payroll.deductions;
-    if (payrollDoc) sources.push(reference(payrollDoc));
-    answer = text(language,
-      `${period} demo payroll for ${profile.company}: ${profile.payroll.employees} employees; gross ${money(gross, profile.currency, language)}, deductions ${money(deductions, profile.currency, language)}, net ${money(net, profile.currency, language)}. These figures come from the fictional payroll summary.`,
-      `Demo-Gehaltsabrechnung ${period} für ${profile.company}: ${profile.payroll.employees} Mitarbeiter; brutto ${money(gross, profile.currency, language)}, Abzüge ${money(deductions, profile.currency, language)}, netto ${money(net, profile.currency, language)}. Diese Werte stammen aus der fiktiven Lohnübersicht.`,
-      `كشف رواتب ${period} التجريبي لشركة ${profile.company}: ${profile.payroll.employees} موظفين؛ الإجمالي ${money(gross, profile.currency, language)}، الخصومات ${money(deductions, profile.currency, language)}، الصافي ${money(net, profile.currency, language)}. هذه الأرقام مأخوذة من ملخص الرواتب الخيالي.`,
-      `حقوق و دستمزد ${period} برای ${profile.company}: ${profile.payroll.employees} کارمند؛ ناخالص ${money(gross, profile.currency, language)}، کسورات ${money(deductions, profile.currency, language)}، خالص ${money(net, profile.currency, language)}.`);
-    if (payrollDoc) actions.push(action('view_document', text(language, 'View payroll document', 'Lohnnachweis ansehen', 'عرض مستند الراتب', 'مشاهده سند حقوق'), payrollDoc.id));
+    const payrollDoc = payrollDocs.find((document) => (document.extractedDetails?.['Pay period'] ?? '').toLowerCase().includes('september')) ?? payrollDocs[0];
+    if (!payrollDoc) {
+      answer = text(language,
+        `No payroll document is available for ${profile.company}. Upload one to get a payroll summary.`,
+        `Für ${profile.company} ist kein Lohndokument verfügbar. Laden Sie eines hoch, um eine Übersicht zu erhalten.`,
+        `لا يتوفر مستند رواتب لشركة ${profile.company}. ارفع مستنداً لعرض الملخص.`,
+        `برای ${profile.company} سند حقوق و دستمزد موجود نیست. برای دریافت خلاصه، یک سند بارگذاری کنید.`);
+      actions.push(action('upload', text(language, 'Upload payroll document', 'Lohndokument hochladen', 'رفع مستند الرواتب', 'بارگذاری سند حقوق')));
+    } else {
+      sources.push(reference(payrollDoc));
+      const details = payrollDoc.extractedDetails ?? {};
+      const period = details['Pay period'] ?? payrollDoc.fields.documentDate ?? 'available period';
+      const employees = details['Employee count'] ?? 'not listed';
+      const gross = parseAmount(details['Gross payroll'] ?? payrollDoc.fields.grossAmount ?? '');
+      const net = parseAmount(details['Net payroll'] ?? payrollDoc.fields.netAmount ?? '');
+      const deductions = parseAmount(details.Deductions ?? '');
+      const displayAmount = (value: number | null) => value === null ? 'not available' : money(value, profile.currency, language);
+      answer = text(language,
+        `${period} payroll information recorded for ${profile.company}: ${employees} employees; gross ${displayAmount(gross)}, deductions ${displayAmount(deductions)}, net ${displayAmount(net)}.`,
+        `Erfasste Gehaltsdaten für ${profile.company} (${period}): ${employees} Mitarbeiter; brutto ${displayAmount(gross)}, Abzüge ${displayAmount(deductions)}, netto ${displayAmount(net)}.`,
+        `بيانات الرواتب المسجلة لشركة ${profile.company} (${period}): ${employees} موظفين؛ الإجمالي ${displayAmount(gross)}، الخصومات ${displayAmount(deductions)}، الصافي ${displayAmount(net)}.`,
+        `اطلاعات حقوق ثبت‌شده برای ${profile.company} (${period}): ${employees} کارمند؛ ناخالص ${displayAmount(gross)}، کسورات ${displayAmount(deductions)}، خالص ${displayAmount(net)}.`);
+      actions.push(action('view_document', text(language, 'View payroll document', 'Lohnnachweis ansehen', 'عرض مستند الراتب', 'مشاهده سند حقوق'), payrollDoc.id));
+    }
   } else if (wantsBank) {
     const bank = bankDocs[0];
     if (bank) {
@@ -126,16 +138,16 @@ export function answerClientQuestion(
       const details = bank.extractedDetails ?? {};
       const transactions = Object.entries(details).filter(([key]) => key.startsWith('Transaction ')).map(([, value]) => value);
       answer = text(language,
-        `Latest available bank statement for ${profile.company}: opening balance ${details['Opening balance'] ?? 'not provided'}, closing balance ${details['Closing balance'] ?? 'not provided'}. ${transactions.length ? `Listed transactions: ${transactions.join('; ')}.` : 'No transaction lines are available.'} The demo does not reconcile balances or match payments automatically.`,
-        `Neuester verfügbarer Kontoauszug für ${profile.company}: Anfangssaldo ${details['Opening balance'] ?? 'nicht angegeben'}, Endsaldo ${details['Closing balance'] ?? 'nicht angegeben'}. ${transactions.length ? `Aufgeführte Umsätze: ${transactions.join('; ')}.` : 'Keine Umsatzzeilen verfügbar.'} Die Demo gleicht Salden nicht ab und ordnet Zahlungen nicht automatisch zu.`,
+        `Latest available bank statement for ${profile.company}: opening balance ${details['Opening balance'] ?? 'not provided'}, closing balance ${details['Closing balance'] ?? 'not provided'}. ${transactions.length ? `Listed transactions: ${transactions.join('; ')}.` : 'No transaction lines are available.'} Balances have not been reconciled automatically.`,
+        `Neuester verfügbarer Kontoauszug für ${profile.company}: Anfangssaldo ${details['Opening balance'] ?? 'nicht angegeben'}, Endsaldo ${details['Closing balance'] ?? 'nicht angegeben'}. ${transactions.length ? `Aufgeführte Umsätze: ${transactions.join('; ')}.` : 'Keine Umsatzzeilen verfügbar.'} Salden wurden nicht automatisch abgeglichen.`,
         `أحدث كشف حساب متاح لشركة ${profile.company}: الرصيد الافتتاحي ${details['Opening balance'] ?? 'غير متوفر'}، والختامي ${details['Closing balance'] ?? 'غير متوفر'}. ${transactions.length ? `المعاملات المسجلة: ${transactions.join('؛ ')}.` : 'لا توجد تفاصيل معاملات.'} لا تقوم النسخة التجريبية بمطابقة الأرصدة تلقائياً.`,
         `آخرین صورتحساب موجود برای ${profile.company}: مانده افتتاحیه ${details['Opening balance'] ?? 'نامشخص'}، مانده پایانی ${details['Closing balance'] ?? 'نامشخص'}.`
       );
       actions.push(action('view_document', text(language, 'View statement', 'Kontoauszug ansehen', 'عرض كشف الحساب', 'مشاهده صورتحساب'), bank.id));
     } else {
       answer = text(language,
-        `No bank statement is available in ${profile.company}'s current demo records, so I can't summarize its transactions.`,
-        `In den aktuellen Demodaten von ${profile.company} ist kein Kontoauszug vorhanden; ich kann die Umsätze daher nicht zusammenfassen.`,
+        `No bank statement is available in ${profile.company}'s current workspace records, so I can't summarize its transactions.`,
+        `In den verfügbaren Unterlagen von ${profile.company} ist kein Kontoauszug vorhanden; ich kann die Umsätze daher nicht zusammenfassen.`,
         `لا يوجد كشف حساب في سجلات العرض الحالية لشركة ${profile.company}، لذلك لا يمكنني تلخيص المعاملات.`,
         `هیچ صورتحساب بانکی در مدارک موجود برای ${profile.company} در دسترس نیست.`
       );
@@ -147,16 +159,16 @@ export function answerClientQuestion(
     if (letter) {
       sources.push(reference(letter));
       answer = text(language,
-        `${letter.fields.counterparty ?? 'Tax authority'} letter ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}dated ${letter.fields.documentDate || 'date not detected'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'The letter details are not available.'} This is a plain-language summary of fictional demo metadata, not tax advice.`,
-        `Schreiben von ${letter.fields.counterparty ?? 'der Steuerbehörde'} ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}vom ${letter.fields.documentDate || 'Datum nicht erkannt'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'Schreibendetails sind nicht verfügbar.'} Dies ist eine vereinfachte Zusammenfassung fiktiver Demodaten, keine Steuerberatung.`,
+        `${letter.fields.counterparty ?? 'Tax authority'} letter ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}dated ${letter.fields.documentDate || 'date not detected'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'The letter details are not available.'} This is a plain-language summary of the available document, not tax advice.`,
+        `Schreiben von ${letter.fields.counterparty ?? 'der Steuerbehörde'} ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}vom ${letter.fields.documentDate || 'Datum nicht erkannt'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'Schreibendetails sind nicht verfügbar.'} Dies ist eine vereinfachte Zusammenfassung des verfügbaren Dokuments, keine Steuerberatung.`,
         `خطاب ${letter.fields.counterparty ?? 'السلطة الضريبية'} ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}بتاريخ ${letter.fields.documentDate || 'تاريخ غير محدد'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'تفاصيل الخطاب غير متاحة.'} هذا ملخص مبسط لبيانات تجريبية خيالية وليس استشارة ضريبية.`,
         `نامه ${letter.fields.counterparty ?? 'اداره مالیات'} ${letter.fields.reference ? `(${letter.fields.reference}) ` : ''}مورخ ${letter.fields.documentDate || 'تاریخ مشخص نیست'}: ${letter.extractedDetails?.['Letter summary'] ?? letter.fields.description ?? 'جزئیات نامه در دسترس نیست.'} این یک خلاصه ساده از اطلاعات فرضی آزمایشی است، نه مشاوره مالیاتی.`
       );
       actions.push(action('view_document', text(language, 'View letter', 'Schreiben ansehen', 'عرض الخطاب', 'مشاهده نامه'), letter.id));
     } else {
       answer = text(language,
-        `No tax-office letter is available in ${profile.company}'s demo records.`,
-        `In den Demodaten von ${profile.company} ist kein Schreiben der Steuerbehörde vorhanden.`,
+        `No tax-office letter is available in ${profile.company}'s workspace records.`,
+        `In den verfügbaren Unterlagen von ${profile.company} ist kein Schreiben der Steuerbehörde vorhanden.`,
         `لا يوجد خطاب من السلطة الضريبية في سجلات العرض الخاصة بـ ${profile.company}.`,
         `هیچ نامه‌ای از اداره مالیات در سوابق آزمایشی ${profile.company} موجود نیست.`
       );
@@ -170,7 +182,7 @@ export function answerClientQuestion(
         `Offene Aufgaben für ${profile.company}: ${openTasks.map((task) => `${task.title} (fällig am ${task.dueDate}, ${task.owner})`).join('; ')}.`,
         `المهام المفتوحة لشركة ${profile.company}: ${openTasks.map((task) => `${task.title} (تستحق في ${task.dueDate}، ${task.owner})`).join('؛ ')}.`,
         `وظایف جاری برای ${profile.company}: ${openTasks.map((task) => `${task.title} (سررسید ${task.dueDate})`).join('؛ ')}.`)
-      : text(language, `All demo tasks for ${profile.company} are marked complete.`, `Alle Demo-Aufgaben für ${profile.company} sind erledigt.`, `جميع المهام التجريبية لشركة ${profile.company} مكتملة.`, `تمامی وظایف انجام شده‌اند.`);
+      : text(language, `No open tasks are currently recorded for ${profile.company}.`, `Für ${profile.company} sind derzeit keine offenen Aufgaben erfasst.`, `لا توجد مهام مفتوحة مسجلة حالياً لشركة ${profile.company}.`, `در حال حاضر هیچ وظیفه‌ای برای ${profile.company} ثبت نشده است.`);
     actions.push(action('view_tasks', text(language, 'View tasks', 'Aufgaben ansehen', 'عرض المهام', 'مشاهده وظایف')));
   } else if (wantsUnpaid) {
     const unpaid = invoiceDocs.filter((document) => document.paymentStatus === 'unpaid' || (!document.paymentStatus && document.status !== 'approved'));
@@ -178,20 +190,20 @@ export function answerClientQuestion(
       const sum = unpaid.reduce((total, document) => total + (parseAmount(document.fields.grossAmount) ?? 0), 0);
       sources.push(...unpaid.map(reference));
       answer = text(language,
-        `Found ${unpaid.length} open/unpaid invoice record${unpaid.length === 1 ? '' : 's'} for ${profile.company} totalling ${money(sum, profile.currency, language)}: ${unpaid.map((document) => `${document.id} (${money(parseAmount(document.fields.grossAmount) ?? 0, profile.currency, language)})`).join(', ')}. This reflects demo document flags, not a verified bank reconciliation.`,
-        `${unpaid.length} offene/unbezahlte Rechnungsbelege für ${profile.company} mit insgesamt ${money(sum, profile.currency, language)} gefunden: ${unpaid.map((document) => `${document.id} (${money(parseAmount(document.fields.grossAmount) ?? 0, profile.currency, language)})`).join(', ')}. Dies spiegelt Demo-Dokumentdaten wider, keinen abgestimmten Bankstand.`,
+        `Found ${unpaid.length} open/unpaid invoice record${unpaid.length === 1 ? '' : 's'} for ${profile.company} totalling ${money(sum, profile.currency, language)}: ${unpaid.map((document) => `${document.id} (${money(parseAmount(document.fields.grossAmount) ?? 0, profile.currency, language)})`).join(', ')}. This reflects recorded payment flags, not a verified bank reconciliation.`,
+        `${unpaid.length} offene/unbezahlte Rechnungsbelege für ${profile.company} mit insgesamt ${money(sum, profile.currency, language)} gefunden: ${unpaid.map((document) => `${document.id} (${money(parseAmount(document.fields.grossAmount) ?? 0, profile.currency, language)})`).join(', ')}. Dies spiegelt erfasste Zahlungsangaben wider, keinen abgestimmten Bankstand.`,
         `تم العثور على ${unpaid.length} فاتورة غير مدفوعة لشركة ${profile.company} بإجمالي ${money(sum, profile.currency, language)}: ${unpaid.map((document) => `${document.id} (${money(parseAmount(document.fields.grossAmount) ?? 0, profile.currency, language)})`).join('، ')}.`,
         `تعداد ${unpaid.length} فاکتور پرداخت‌نشده برای ${profile.company} به مبلغ کل ${money(sum, profile.currency, language)} یافت شد.`);
       actions.push(action('view_document', text(language, 'View unpaid invoices', 'Offene Rechnungen ansehen', 'عرض الفواتير غير المدفوعة', 'مشاهده فاکتورهای باز'), unpaid[0].id));
     } else {
-      answer = text(language, `All recorded invoices for ${profile.company} appear paid or approved in this demo.`, `Alle erfassten Rechnungen für ${profile.company} sind in dieser Demo als bezahlt oder freigegeben markiert.`, `جميع الفواتير المسجلة لشركة ${profile.company} مدفوعة أو معتمدة.`, `تمام فاکتورهای ثبت‌شده پرداخت‌شده می‌باشند.`);
+      answer = text(language, `No unpaid invoices were found in the available records for ${profile.company}.`, `In den verfügbaren Unterlagen für ${profile.company} wurden keine unbezahlten Rechnungen gefunden.`, `لم يتم العثور على فواتير غير مدفوعة في السجلات المتاحة لشركة ${profile.company}.`, `در سوابق موجود برای ${profile.company} فاکتور پرداخت‌نشده‌ای یافت نشد.`);
     }
   } else if (wantsVat) {
     const invoiceRecords = invoiceDocs.filter((document) => parseAmount(document.fields.vatAmount) !== null);
     const vatTotal = invoiceRecords.reduce((sum, document) => sum + (parseAmount(document.fields.vatAmount) ?? 0), 0);
     sources.push(...invoiceRecords.map(reference));
     answer = invoiceRecords.length
-      ? text(language, `The VAT amounts on ${invoiceRecords.length} available October invoice record${invoiceRecords.length === 1 ? '' : 's'} total ${money(vatTotal, profile.currency, language)} for ${profile.company}. This adds recorded invoice VAT amounts regardless of approval status; it is not a filed tax return or a verified liability.`, `Die ausgewiesenen Umsatzsteuerbeträge aus ${invoiceRecords.length} verfügbaren Oktober-Rechnungsbelegen ergeben ${money(vatTotal, profile.currency, language)} für ${profile.company}. Berücksichtigt werden erfasste Rechnungsbeträge unabhängig vom Freigabestatus; dies ist weder eine Steuererklärung noch eine bestätigte Steuerschuld.`, `تبلغ مبالغ ضريبة القيمة المضافة المسجلة في ${invoiceRecords.length} فاتورة متاحة لشهر أكتوبر ${money(vatTotal, profile.currency, language)} لشركة ${profile.company}. هذا مجموع المبالغ المدونة بغض النظر عن حالة الموافقة، وليس إقراراً ضريبياً أو التزاماً مؤكداً.`, `مجموع مبالغ مالیات بر ارزش افزوده در فاکتورهای موجود ماه اکتبر معادل ${money(vatTotal, profile.currency, language)} می‌باشد.`)
+      ? text(language, `The VAT amounts on ${invoiceRecords.length} available invoice record${invoiceRecords.length === 1 ? '' : 's'} total ${money(vatTotal, profile.currency, language)} for ${profile.company}. This adds recorded invoice VAT amounts regardless of approval status; it is not a filed tax return or a verified liability.`, `Die ausgewiesenen Umsatzsteuerbeträge aus ${invoiceRecords.length} verfügbaren Rechnungsbelegen ergeben ${money(vatTotal, profile.currency, language)} für ${profile.company}. Berücksichtigt werden erfasste Rechnungsbeträge unabhängig vom Freigabestatus; dies ist weder eine Steuererklärung noch eine bestätigte Steuerschuld.`, `تبلغ مبالغ ضريبة القيمة المضافة المسجلة في ${invoiceRecords.length} فاتورة متاحة ${money(vatTotal, profile.currency, language)} لشركة ${profile.company}. هذا مجموع المبالغ المدونة بغض النظر عن حالة الموافقة، وليس إقراراً ضريبياً أو التزاماً مؤكداً.`, `مجموع مبالغ مالیات بر ارزش افزوده در فاکتورهای موجود معادل ${money(vatTotal, profile.currency, language)} می‌باشد.`)
       : text(language, `No invoice VAT amounts are available for ${profile.company}, so I can't calculate a total.`, `Für ${profile.company} sind keine Umsatzsteuerbeträge aus Rechnungen verfügbar; eine Summe kann ich nicht berechnen.`, `لا تتوفر مبالغ ضريبة فواتير لشركة ${profile.company}، لذلك لا يمكن حساب الإجمالي.`, `هیچ مبلغ مالیات بر ارزش افزوده‌ای برای ${profile.company} در دسترس نیست.`);
   } else if (wantsApproval) {
     const approved = documents.filter((document) => document.status === 'approved');
@@ -211,27 +223,27 @@ export function answerClientQuestion(
     sources.push(...known.map(reference));
     answer = known.length
       ? text(language,
-        `${profile.company} · ${profile.period}, based on ${known.length} available invoice records: sales ${money(totals(sales, 'grossAmount'), profile.currency, language)} gross and purchases ${money(totals(purchases, 'grossAmount'), profile.currency, language)} gross. Recorded sales VAT: ${money(totals(sales, 'vatAmount'), profile.currency, language)}; purchase VAT: ${money(totals(purchases, 'vatAmount'), profile.currency, language)}. This is a document-based demo summary, not a complete P&L or reconciled balance.`,
+        `${profile.company} · ${profile.period}, based on ${known.length} available invoice records: sales ${money(totals(sales, 'grossAmount'), profile.currency, language)} gross and purchases ${money(totals(purchases, 'grossAmount'), profile.currency, language)} gross. Recorded sales VAT: ${money(totals(sales, 'vatAmount'), profile.currency, language)}; purchase VAT: ${money(totals(purchases, 'vatAmount'), profile.currency, language)}. This is a document-based summary, not a complete P&L or reconciled balance.`,
         `${profile.company} · ${profile.period}, basierend auf ${known.length} verfügbaren Rechnungen: Umsätze ${money(totals(sales, 'grossAmount'), profile.currency, language)} brutto und Ausgaben ${money(totals(purchases, 'grossAmount'), profile.currency, language)} brutto. Erfasste Umsatzsteuer: ${money(totals(sales, 'vatAmount'), profile.currency, language)}; Vorsteuer: ${money(totals(purchases, 'vatAmount'), profile.currency, language)}. Dies ist eine Dokumentübersicht, keine vollständige GuV oder abgestimmte Bilanz.`,
         `${profile.company} · ${profile.period}، استناداً إلى ${known.length} سجلات فواتير متاحة: المبيعات الإجمالية ${money(totals(sales, 'grossAmount'), profile.currency, language)} والمشتريات الإجمالية ${money(totals(purchases, 'grossAmount'), profile.currency, language)}. ضريبة المبيعات المسجلة ${money(totals(sales, 'vatAmount'), profile.currency, language)}؛ وضريبة المشتريات ${money(totals(purchases, 'vatAmount'), profile.currency, language)}. هذا ملخص تجريبي للمستندات وليس قائمة دخل كاملة أو رصيداً مطابقاً.`,
         `${profile.company} · ${profile.period}: فروش ناخالص ${money(totals(sales, 'grossAmount'), profile.currency, language)} و خرید ناخالص ${money(totals(purchases, 'grossAmount'), profile.currency, language)}.`)
-      : text(language, `There are no invoice records for ${profile.company} in the current demo period, so I can't calculate a financial summary.`, `Für ${profile.company} liegen im aktuellen Demozeitraum keine Rechnungen vor; eine Finanzübersicht kann ich nicht berechnen.`, `لا توجد فواتير لشركة ${profile.company} في الفترة التجريبية الحالية، لذلك لا يمكن حساب ملخص مالي.`, `هیچ فاکتوری برای ${profile.company} در دوره جاری ثبت نشده است.`);
+      : text(language, `There are no invoice records for ${profile.company} in the available records, so I can't calculate a financial summary.`, `Für ${profile.company} liegen im aktuellen Zeitraum keine Rechnungen vor; eine Finanzübersicht kann ich nicht berechnen.`, `لا توجد فواتير لشركة ${profile.company} في السجلات المتاحة، لذلك لا يمكن حساب ملخص مالي.`, `در سوابق موجود فاکتوری برای ${profile.company} ثبت نشده است.`);
   } else {
     answer = text(language,
-      `I couldn't find enough context in ${profile.company}'s demo records to answer that reliably. I can use the available invoices, bank statement, payroll, tax letter, missing-document checklist, and tasks. You can ask me to send a question to your accountant.`,
-      `In den Demodaten von ${profile.company} finde ich nicht genügend Informationen für eine verlässliche Antwort. Verfügbar sind Rechnungen, Kontoauszug, Gehaltsübersicht, Steuerbrief, Checkliste fehlender Unterlagen und Aufgaben. Ich kann auch eine Frage an Ihre Buchhaltung senden.`,
+      `I couldn't find enough context in ${profile.company}'s workspace records to answer that reliably. I can use the available invoices, bank statement, payroll, tax letter, missing-document checklist, and tasks. You can ask me to send a question to your accountant.`,
+      `In den verfügbaren Unterlagen von ${profile.company} finde ich nicht genügend Informationen für eine verlässliche Antwort. Ich kann verfügbare Rechnungen, Kontoauszüge, Gehaltsunterlagen, Steuerbriefe, fehlende Unterlagen und Aufgaben verwenden. Ich kann auch eine Frage an Ihre Buchhaltung senden.`,
       `لم أجد معلومات كافية في سجلات ${profile.company} التجريبية للإجابة بدقة. يمكنني استخدام الفواتير وكشف الحساب والرواتب والخطاب الضريبي وقائمة المستندات والمهام. يمكنك طلب إرسال سؤال إلى محاسبك.`,
       `اطلاعات کافی در سوابق آزمایشی ${profile.company} یافت نشد. می‌توانید از من بخواهید سؤالتان را برای حسابدارتان ارسال کنم.`);
     needsAccountant = true;
   }
 
-  // Requirement: Clearly state that answers are from sample data and are not tax advice
+  // Keep the tax-advice disclaimer independent from the records available
   const disclaimer = text(
     language,
-    '\n\n⚠️ Note: Answers are based on sample records and do not constitute legal or tax advice.',
-    '\n\n⚠️ Hinweis: Antworten basieren auf Beispieldaten und stellen keine steuerliche oder rechtliche Beratung dar.',
-    '\n\n⚠️ ملاحظة: الإجابات مستندة إلى بيانات تجريبية ولا تشكل استشارة قانونية أو ضريبية.',
-    '\n\n⚠️ توجه: پاسخ‌ها بر مبنای داده‌های فرضی بوده و به منزله مشاوره حقوقی یا مالیاتی نمی‌باشند.'
+    '\n\n⚠️ Note: Answers use available workspace records and do not constitute legal or tax advice.',
+    '\n\n⚠️ Hinweis: Antworten verwenden verfügbare Unterlagen und stellen keine steuerliche oder rechtliche Beratung dar.',
+    '\n\n⚠️ ملاحظة: تستند الإجابات إلى السجلات المتاحة ولا تشكل استشارة قانونية أو ضريبية.',
+    '\n\n⚠️ توجه: پاسخ‌ها بر مبنای سوابق موجود هستند و به منزله مشاوره حقوقی یا مالیاتی نمی‌باشند.'
   );
 
   answer = `${answer}${disclaimer}`;

@@ -7,7 +7,6 @@ import { Button, Field, Input, Panel } from '@/components/ui/primitives';
 import { Badge } from '@/components/ui/primitives';
 import { useDemoDocumentsStore, type DemoRoleAssignment } from '@/stores/demoDocumentsStore';
 import type { DemoDocument } from './demoWorkflow';
-import { DEMO_CLIENTS } from './demoAccounts';
 import { portalCategory, portalText, usePortalLanguage } from './portalLanguage';
 
 function ManagedClientsPage() {
@@ -240,21 +239,12 @@ function DemoClientsPage({ onOpenDocument, onManageAccounts }: {
     country?: string;
     demo: boolean;
   }>();
-  DEMO_CLIENTS.forEach((client) => clientByEmail.set(client.email, {
-    id: client.id,
-    name: client.company,
-    email: client.email,
-    country: client.country,
-    demo: true,
-  }));
   roleAssignments.filter((profile) => profile.role === 'client').forEach((profile: DemoRoleAssignment) => {
-    const existing = clientByEmail.get(profile.email);
     clientByEmail.set(profile.email, {
       id: profile.id,
       name: profile.name,
       email: profile.email,
-      country: existing?.country,
-      demo: existing?.demo ?? false,
+      demo: false,
     });
   });
   const clients = [...clientByEmail.values()]
@@ -286,7 +276,7 @@ function DemoClientsPage({ onOpenDocument, onManageAccounts }: {
 
   return <div className="mx-auto max-w-6xl space-y-4 sm:space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-xs text-muted">Client records and document activity for this browser demo.</p>
+      <p className="text-xs text-muted">Client records and document activity for this workspace.</p>
       {onManageAccounts && <Button variant="outline" className="min-h-10" onClick={onManageAccounts}>Manage accounts <ArrowRight className="ms-2 size-4" /></Button>}
     </div>
     <div className="grid grid-cols-3 gap-2 sm:gap-3">
@@ -296,7 +286,7 @@ function DemoClientsPage({ onOpenDocument, onManageAccounts }: {
       <div className="border-b hairline px-3 py-3 sm:px-5 sm:py-4">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0"><h2 className="font-semibold">Client workspaces</h2><p className="mt-1 truncate text-xs text-muted">{clients.length} client accounts · {completedTotal} completed documents</p></div>
-          <Badge className="shrink-0" tone="neutral">Browser demo</Badge>
+          <Badge className="shrink-0" tone="neutral">Workspace</Badge>
         </div>
         <div className="mt-3 flex min-w-0 items-center gap-2">
           <label className="relative min-w-0 flex-1">
@@ -345,7 +335,7 @@ function DemoClientsPage({ onOpenDocument, onManageAccounts }: {
                 </span>
                 <span className="flex items-center gap-2"><Badge tone={document.status === 'approved' ? 'ok' : ['rejected', 'needs_information'].includes(document.status) ? 'warn' : 'cyan'}>{document.status.replace(/_/g, ' ')}</Badge>{onOpenDocument && <Button variant="outline" className="min-h-8 px-2 text-[11px]" onClick={() => onOpenDocument(document)}>Open</Button>}</span>
               </li>)}</ul>
-              : <p className="mt-2 text-xs text-muted">No demo documents yet. Client records stay isolated by demo account email.</p>}
+              : <p className="mt-2 text-xs text-muted">No documents have been uploaded for this client.</p>}
           </div>}
         </li>;
       })}{!filteredClients.length && <li className="px-4 py-10 text-center text-sm text-muted">No clients match these filters.</li>}</ul>

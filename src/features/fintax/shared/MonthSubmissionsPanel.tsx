@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Badge, Button, Panel } from '@/components/ui/primitives';
 import { useDemoDocumentsStore, type DemoRoleAssignment } from '@/stores/demoDocumentsStore';
-import { DEMO_CLIENTS } from './demoAccounts';
 import { analyzeMonth } from './storage/analyzeMonth';
 import { documentsVisibleTo, periodsVisibleTo } from './storage/selectors';
 import { accountingCsv, canTransitionDocumentStatus, type DemoDocument, type DemoFields } from './demoWorkflow';
@@ -20,6 +19,7 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
   const allPeriods = useDemoDocumentsStore((state) => state.periods);
   const allDocuments = useDemoDocumentsStore((state) => state.documents);
   const roleAssignments = useDemoDocumentsStore((state) => state.roleAssignments);
+  const clientProfiles = roleAssignments.filter((item) => item.role === 'client');
   const periods = useMemo(() => periodsVisibleTo(allPeriods, role, userName), [allPeriods, role, userName]);
   const documents = useMemo(() => documentsVisibleTo(allDocuments, role, userName), [allDocuments, role, userName]);
   const reviewMonth = useDemoDocumentsStore((state) => state.reviewMonth);
@@ -53,8 +53,7 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
     documentIds: [...new Set([...selected.documentIds, ...selectedDocuments.map((document) => document.id)])],
   } : undefined;
   const clientProfile = selected
-    ? DEMO_CLIENTS.find((item) => item.email === selected.clientId || item.id === selected.clientId)
-      ?? roleAssignments.find((item: DemoRoleAssignment) => item.role === 'client' && (item.email === selected.clientId || item.id === selected.clientId))
+    ? clientProfiles.find((item) => item.email === selected.clientId || item.id === selected.clientId)
     : undefined;
   const client = clientProfile ? {
     company: 'company' in clientProfile ? clientProfile.company : clientProfile.name,
@@ -72,14 +71,13 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
       groups.set(key, group);
     });
     return [...groups.values()].map((group) => {
-      const account = DEMO_CLIENTS.find((item) => item.email === group.clientId || item.id === group.clientId);
       const profile = roleAssignments.find((item: DemoRoleAssignment) => item.role === 'client' && (item.email === group.clientId || item.id === group.clientId));
       const completedMonths = group.periods.filter((period) => period.status === 'completed').length;
       const activeMonths = group.periods.filter((period) => ['submitted', 'in_review', 'changes_requested'].includes(period.status)).length;
       const openMonths = group.periods.filter((period) => period.status === 'open').length;
       return {
         ...group,
-        clientName: account?.company ?? profile?.name ?? group.clientId,
+        clientName: profile?.name ?? group.clientId,
         completedMonths,
         activeMonths,
         openMonths,
@@ -241,7 +239,7 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
       <details className="overflow-hidden rounded-2xl border hairline bg-white/80 xl:hidden">
         <summary className="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-4 text-xs font-semibold [&::-webkit-details-marker]:hidden">
           <span>Portfolio overview</span>
-          <span className="text-[10px] font-normal text-muted">{DEMO_CLIENTS.length} clients · {annualMonthCount} periods</span>
+          <span className="text-[10px] font-normal text-muted">{annualClientCount} clients · {annualMonthCount} periods</span>
         </summary>
         <div className="border-t hairline"><PortfolioOverview periods={periods} documents={documents} /></div>
       </details>
@@ -285,13 +283,12 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
       <div className="border-b hairline px-3 py-3 sm:px-4 sm:py-4">
         <h2 className="text-sm font-semibold sm:text-base">{periodView === 'monthly' ? 'Monthly submissions' : 'Yearly client activity'}</h2>
         <p className="mt-1 text-[10px] text-muted sm:text-xs">{periodView === 'monthly'
-          ? role === 'admin' ? 'Open a month to inspect its complete document set.' : 'Submitted months assigned to the demo review queue.'
+          ? role === 'admin' ? 'Open a month to inspect its complete document set.' : 'Submitted months assigned to the staff review queue.'
           : 'Annual totals by client. Expand a client to open any submitted month.'}</p>
       </div>
       {periodView === 'monthly' && filteredPeriods.length
         ? <ul className="divide-y divide-line/10">{filteredPeriods.map((period) => {
-          const itemClient = DEMO_CLIENTS.find((entry) => entry.email === period.clientId || entry.id === period.clientId)
-            ?? roleAssignments.find((entry) => entry.role === 'client' && (entry.email === period.clientId || entry.id === period.clientId));
+          const itemClient = clientProfiles.find((entry) => entry.email === period.clientId || entry.id === period.clientId);
           const itemClientName = itemClient
             ? 'company' in itemClient ? itemClient.company : itemClient.name
             : period.clientId;
@@ -417,6 +414,9 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
 }
 
 function PortfolioOverview({ periods, documents }: { periods: MonthlyPeriod[]; documents: DemoDocument[] }) {
+  const clientProfiles = useDemoDocumentsStore((state) => state.roleAssignments.filter((assignment) => assignment.role === 'client'));
+  const clients = [...new Set([...clientProfiles.map((client) => client.email), ...periods.map((period) => period.clientId)])].sort();
+  const clientName = (clientId: string) => clientProfiles.find((profile) => profile.email === clientId || profile.id === clientId)?.name ?? clientId;
   const monthById = new Map(periods.map((period) => [period.id, period]));
   const months = [...monthById.values()].sort((left, right) => left.year - right.year || left.month - right.month).slice(-4);
   const activeCount = periods.filter((period) => ['submitted', 'in_review', 'changes_requested'].includes(period.status)).length;
@@ -424,21 +424,21 @@ function PortfolioOverview({ periods, documents }: { periods: MonthlyPeriod[]; d
 
   return <Panel className="overflow-hidden">
     <div className="border-b hairline px-4 py-4 sm:px-5">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-cyan">Admin portfolio · fictional data</p>
+      <p className="text-[11px] font-medium uppercase tracking-wide text-cyan">Admin portfolio</p>
       <h2 className="mt-1 font-semibold">Monthly workload and assignment matrix</h2>
-      <p className="mt-1 text-xs text-muted">Status heatmap across demo client periods; every client is assigned to Lena M. in this prototype.</p>
+      <p className="mt-1 text-xs text-muted">Status heatmap across available client periods and accounts.</p>
     </div>
     <div className="grid grid-cols-3 gap-2 border-b p-3 sm:gap-3 sm:p-4">
-      <PortfolioMetric label="Demo clients" value={DEMO_CLIENTS.length} />
+      <PortfolioMetric label="Client accounts" value={clients.length} />
       <PortfolioMetric label="Active submissions" value={activeCount} />
       <PortfolioMetric label="Open analysis findings" value={findingCount} />
     </div>
     <ul className="divide-y divide-line/10 md:hidden">
-      {DEMO_CLIENTS.map((client) => <li key={client.email} className="px-3 py-3">
-        <p className="truncate text-xs font-semibold">{client.company}<span className="ml-2 text-[10px] font-normal text-muted">Lena M. · staff</span></p>
+      {clients.map((clientId) => <li key={clientId} className="px-3 py-3">
+        <p className="truncate text-xs font-semibold">{clientName(clientId)}<span className="ml-2 text-[10px] font-normal text-muted">Client</span></p>
         <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
           {months.map((month) => {
-            const period = periods.find((item) => item.clientId === client.email && item.year === month.year && item.month === month.month);
+            const period = periods.find((item) => item.clientId === clientId && item.year === month.year && item.month === month.month);
             const status = period?.status ?? 'not started';
             const tone = status === 'completed' ? 'bg-ok/10 text-ok' : status === 'submitted' || status === 'in_review' ? 'bg-cyan/10 text-cyan' : status === 'changes_requested' ? 'bg-warn/10 text-warn' : 'bg-bg2 text-muted';
             return <span key={month.id} className={`shrink-0 rounded-lg px-2 py-1 text-[9px] ${tone}`}><span className="font-semibold">{new Date(month.year, month.month - 1, 1).toLocaleDateString('en', { month: 'short', year: '2-digit' })}</span><span className="ml-1">{status.replace(/_/g, ' ')}</span></span>;
@@ -449,13 +449,13 @@ function PortfolioOverview({ periods, documents }: { periods: MonthlyPeriod[]; d
     <div className="hidden overflow-x-auto md:block">
       <table className="w-full min-w-[640px] text-left text-xs">
         <thead className="bg-bg2/60 text-[10px] uppercase tracking-wide text-muted"><tr>
-          <th className="px-4 py-3 font-medium">Client / assigned staff</th>
+          <th className="px-4 py-3 font-medium">Client / period activity</th>
           {months.map((period) => <th key={period.id} className="px-3 py-3 font-medium">{new Date(period.year, period.month - 1, 1).toLocaleDateString('en', { month: 'short', year: '2-digit' })}</th>)}
         </tr></thead>
-        <tbody className="divide-y divide-line/10">{DEMO_CLIENTS.map((client) => <tr key={client.email}>
-          <th scope="row" className="px-4 py-3 font-medium"><span className="block">{client.company}</span><span className="mt-1 block text-[10px] font-normal text-muted">Lena M. · staff</span></th>
+        <tbody className="divide-y divide-line/10">{clients.map((clientId) => <tr key={clientId}>
+          <th scope="row" className="px-4 py-3 font-medium"><span className="block">{clientName(clientId)}</span><span className="mt-1 block text-[10px] font-normal text-muted">Client</span></th>
           {months.map((month) => {
-            const period = periods.find((item) => item.clientId === client.email && item.year === month.year && item.month === month.month);
+            const period = periods.find((item) => item.clientId === clientId && item.year === month.year && item.month === month.month);
             const status = period?.status ?? 'not started';
             const tone = status === 'completed' ? 'bg-ok/10 text-ok' : status === 'submitted' || status === 'in_review' ? 'bg-cyan/10 text-cyan' : status === 'changes_requested' ? 'bg-warn/10 text-warn' : 'bg-bg2 text-muted';
             return <td key={month.id} className="px-3 py-3"><span className={`inline-flex rounded-full px-2 py-1 text-[10px] ${tone}`}>{status.replace(/_/g, ' ')}</span></td>;
@@ -503,3 +503,4 @@ function FixFieldForm({ finding, document, onSave }: {
     <Button size="sm" variant="outline" className="min-h-10 rounded-full" type="submit">Save field</Button>
   </form>;
 }
+

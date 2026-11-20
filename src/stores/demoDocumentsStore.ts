@@ -1,9 +1,7 @@
 import { create } from 'zustand';
 import { canTransitionDocumentStatus, type DemoDocument, type DemoFields } from '@/features/fintax/shared/demoWorkflow';
-import { CLIENT_DEMO_DOCUMENTS } from '@/features/fintax/shared/clientDemoData';
 import { DEMO_CLIENTS } from '@/features/fintax/shared/demoAccounts';
 import type { DemoAuditEntry, MonthlyPeriod } from '@/features/fintax/shared/storage/models';
-import { createSeedPeriods } from '@/features/fintax/shared/storage/seedPeriods';
 import { canAccessClientData, checklistBlockers, isChecklistComplete } from '@/features/fintax/shared/storage/periods';
 import {
   announceStorageChange, createStorageChangeNotifier, getStorageUsage, isQuotaExceeded, readDemoSnapshot, writeDemoSnapshot,
@@ -164,8 +162,8 @@ let suppressPersist = false;
 let persistTimer: number | undefined;
 
 export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
-  documents: CLIENT_DEMO_DOCUMENTS,
-  periods: createSeedPeriods(),
+  documents: [],
+  periods: [],
   periodAudit: [],
   storageHydrated: false,
   storageError: '',
@@ -176,11 +174,7 @@ export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
   payrollDrafts: [],
   auditEvents: [],
   settings: { exportsEnabled: true, payrollApprovalsEnabled: true },
-  roleAssignments: [
-    { id: 'admin-demo', name: 'Alex Morgan', email: 'admin@fintax.demo', role: 'admin', active: true, createdAt: '2026-10-01T00:00:00.000Z' },
-    { id: 'staff-demo', name: 'Lena M.', email: 'lena@fintax.demo', role: 'staff', loginName: 'Lena M.', active: true, createdAt: '2026-10-01T00:00:00.000Z' },
-    { id: 'client-demo', name: 'Muster GmbH', email: 'client@fintax.demo', role: 'client', active: true, createdAt: '2026-10-01T00:00:00.000Z' },
-  ],
+  roleAssignments: [],
   exports: [],
   addDocument: (document, actor) => set((state) => {
     const period = document.periodId ? state.periods.find((item) => item.id === document.periodId) : undefined;
@@ -323,17 +317,28 @@ export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
     try {
       const snapshot = await readDemoSnapshot();
       if (snapshot) {
+        const sampleDocumentIds = new Set(snapshot.documents.filter((document) => document.sample).map((document) => document.id));
+        const documents = snapshot.documents.filter((document) => !document.sample);
+        const periods = snapshot.periods
+          .filter((period) => !(period.timeline ?? []).some((entry) => entry.actor === 'FinTax demo'
+            || /fictional (seed|completed) month|browser-only demo/i.test(entry.details)))
+          .map((period) => ({
+            ...period,
+            documentIds: period.documentIds.filter((documentId) => !sampleDocumentIds.has(documentId)),
+            resolvedFindingIds: period.resolvedFindingIds ?? [],
+          }));
+        const removedSamples = documents.length !== snapshot.documents.length || periods.length !== snapshot.periods.length;
         suppressPersist = true;
         set((state) => ({
           ...state,
-          documents: snapshot.documents,
-          periods: snapshot.periods.length ? snapshot.periods.map((period) => ({
-            ...period,
-            resolvedFindingIds: period.resolvedFindingIds ?? [],
-          })) : state.periods,
+          documents,
+          periods,
           periodAudit: snapshot.audit,
         }));
         suppressPersist = false;
+        if (removedSamples) {
+          await writeDemoSnapshot({ documents, periods, audit: snapshot.audit, metadata: snapshot.metadata });
+        }
       } else {
         const state = get();
         await writeDemoSnapshot({

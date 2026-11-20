@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import { DEMO_CLIENTS, type DemoClientAccount } from '../../shared/demoAccounts';
+import type { DemoClientAccount } from '../../shared/demoAccounts';
 import type { DemoDocument } from '../../shared/demoWorkflow';
 import safeStorage from '@/lib/safeStorage';
 import DocumentWorkflowArchitecture from '../../shared/DocumentWorkflowArchitecture';
@@ -48,41 +48,7 @@ interface StaffPermission {
   canExportCsv: boolean;
 }
 
-const INITIAL_STAFF_PERMISSIONS: StaffPermission[] = [
-  {
-    id: 'staff-1',
-    name: 'Lena M.',
-    email: 'lena@fintax.demo',
-    roleTitle: 'Senior Tax Accountant',
-    assignedCompanies: ['Muster GmbH', 'Nordlicht Handel UG'],
-    canReviewDocs: true,
-    canApproveEntries: true,
-    canRequestCorrections: true,
-    canExportCsv: true,
-  },
-  {
-    id: 'staff-2',
-    name: 'Jonas K.',
-    email: 'jonas@fintax.demo',
-    roleTitle: 'Tax Associate',
-    assignedCompanies: ['Muster GmbH'],
-    canReviewDocs: true,
-    canApproveEntries: false,
-    canRequestCorrections: true,
-    canExportCsv: false,
-  },
-  {
-    id: 'staff-3',
-    name: 'Sarah W.',
-    email: 'sarah@fintax.demo',
-    roleTitle: 'Payroll & Compliance Specialist',
-    assignedCompanies: ['Palm Grove Trading LLC'],
-    canReviewDocs: true,
-    canApproveEntries: true,
-    canRequestCorrections: true,
-    canExportCsv: true,
-  },
-];
+const INITIAL_STAFF_PERMISSIONS: StaffPermission[] = [];
 
 const SKR03_ACCOUNTS = [
   { code: '8400', name: 'Erlöse 19% USt (Standard Revenue 19%)', type: 'Revenue' },
@@ -117,14 +83,11 @@ export default function AdminWorkflowDashboard({
     const saved = safeStorage.getItem('fintax-admin-clients');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const accounts = JSON.parse(saved) as DemoClientAccount[];
+        return accounts.filter((account) => !account.email.toLowerCase().endsWith('@fintax.demo'));
       } catch {}
     }
-    return DEMO_CLIENTS.map((c) => ({
-      ...c,
-      username: c.name,
-      password: 'FinTax#2026!',
-    }));
+    return [];
   });
   const [saveSuccessNotice, setSaveSuccessNotice] = useState('');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
