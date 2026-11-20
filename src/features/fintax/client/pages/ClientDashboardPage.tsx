@@ -43,11 +43,14 @@ import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
 import ClientUploadInterface, { type UploadAreaId } from '../components/ClientUploadInterface';
 import ClientDocumentRegister from '../components/ClientDocumentRegister';
 import ClientCorrectionModal from '../components/ClientCorrectionModal';
+import AccountingDriveFilesPanel from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
 export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondence';
 export type ClientDashboardTab = 'months' | 'upload' | 'documents' | 'tasks';
+
+const ACCOUNTING_DRIVE_CLIENT_FOLDER = process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
 
 interface ClientDashboardPageProps {
   activeClient: ClientDemoProfile;
@@ -135,13 +138,13 @@ export default function ClientDashboardPage({
 
   const companyDocs = clientDocs.filter((d) => d.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(d.category));
   const payrollDocs = clientDocs.filter((d) => d.area === 'payroll' || ['payroll', 'timesheet', 'sick_note', 'employee_record'].includes(d.category));
-  const accountingDocs = clientDocs.filter((d) => (!d.area || d.area === 'accounting') && ['bank_statement', 'purchase_invoice', 'sales_invoice', 'receipt', 'cash_book'].includes(d.category));
   const correspondenceDocs = clientDocs.filter((d) => d.area === 'correspondence' || ['correspondence', 'other_correspondence', 'other'].includes(d.category));
 
   // Vault explorer state
   const [vaultSelectedArea, setVaultSelectedArea] = useState<UploadAreaId | 'all'>('all');
   const [vaultSearch, setVaultSearch] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
+  const [driveAccountingCount, setDriveAccountingCount] = useState<number | null>(null);
 
   const vaultFilteredDocs = useMemo(() => {
     return clientDocs.filter((doc) => {
@@ -453,7 +456,7 @@ export default function ClientDashboardPage({
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-2.5 sm:mt-4 pt-1">
                     <span className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                      {accountingDocs.length} {accountingDocs.length === 1 ? 'file' : 'files'}
+                      {driveAccountingCount ?? '—'} {driveAccountingCount === 1 ? 'file' : 'files'}
                     </span>
                     <button
                       type="button"
@@ -526,7 +529,7 @@ export default function ClientDashboardPage({
                             ? t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات')
                             : t3(portalLang, 'All Vault Documents', 'Alle Archiv-Dokumente', 'جميع مستندات الخزينة')}
                         </h3>
-                        <Badge tone="ok">{vaultFilteredDocs.length} {t3(portalLang, 'files', 'Dateien', 'ملفات')}</Badge>
+                        <Badge tone="ok">{vaultSelectedArea === 'accounting' ? driveAccountingCount ?? '—' : vaultFilteredDocs.length} {t3(portalLang, 'files', 'Dateien', 'ملفات')}</Badge>
                       </div>
                       <p className="text-xs text-slate-500">
                         {t3(portalLang, 'Search, inspect and download stored business documents', 'Dokumente im Archiv suchen, prüfen und herunterladen', 'ابحث، افحص ونزّل المستندات المخزنة في الخزينة')}
@@ -574,7 +577,7 @@ export default function ClientDashboardPage({
                       { id: 'all', label: t3(portalLang, 'All', 'Alle', 'الكل'), count: clientDocs.length },
                       { id: 'formation', label: t3(portalLang, 'Company', 'Firma', 'الشركة'), count: companyDocs.length },
                       { id: 'payroll', label: t3(portalLang, 'Payroll', 'Lohn', 'الرواتب'), count: payrollDocs.length },
-                      { id: 'accounting', label: t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة'), count: accountingDocs.length },
+                      { id: 'accounting', label: t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة'), count: driveAccountingCount ?? '—' },
                       { id: 'correspondence', label: t3(portalLang, 'Letters', 'Briefe', 'المراسلات'), count: correspondenceDocs.length },
                     ].map((chip) => (
                       <button
@@ -594,7 +597,13 @@ export default function ClientDashboardPage({
                 </div>
 
                 {/* Vault Document Table / List */}
-                {vaultFilteredDocs.length === 0 ? (
+                {vaultSelectedArea === 'accounting' ? (
+                  <AccountingDriveFilesPanel
+                    clientFolder={ACCOUNTING_DRIVE_CLIENT_FOLDER}
+                    search={vaultSearch}
+                    onCountChange={setDriveAccountingCount}
+                  />
+                ) : vaultFilteredDocs.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 sm:p-8 text-center space-y-2.5">
                     <FolderOpen className="mx-auto size-8 text-slate-300" />
                     <p className="text-xs font-bold text-slate-700">
@@ -869,17 +878,25 @@ export default function ClientDashboardPage({
           PAGE 3: DEDICATED UPLOAD DOCUMENTS PAGE
          ───────────────────────────────────────────────────────────── */}
       {activeTab === 'upload' && (
-        <ClientUploadInterface
-          companyName={clientCompanyName}
-          selectedMonth={selectedMonth}
-          selectedYear={selectedFinancialYear}
-          initialArea={selectedUploadArea}
-          onUploadSuccess={(newDocs) => {
-            newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
-          }}
-          onGoToDashboard={() => handleTabChange('months')}
-          onGoToRegister={() => handleTabChange('documents')}
-        />
+        selectedUploadArea === 'accounting' ? (
+          <AccountingDriveFilesPanel
+            clientFolder={ACCOUNTING_DRIVE_CLIENT_FOLDER}
+            onCountChange={setDriveAccountingCount}
+            onBackToDashboard={() => handleTabChange('months')}
+          />
+        ) : (
+          <ClientUploadInterface
+            companyName={clientCompanyName}
+            selectedMonth={selectedMonth}
+            selectedYear={selectedFinancialYear}
+            initialArea={selectedUploadArea}
+            onUploadSuccess={(newDocs) => {
+              newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+            }}
+            onGoToDashboard={() => handleTabChange('months')}
+            onGoToRegister={() => handleTabChange('documents')}
+          />
+        )
       )}
 
       {/* ─────────────────────────────────────────────────────────────
