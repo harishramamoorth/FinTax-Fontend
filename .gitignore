@@ -17,7 +17,7 @@
 
 # environment variables
 .env*.local
-.env
+# .env
 /backend/.env
 /backend/.venv/
 /backend/venv/
