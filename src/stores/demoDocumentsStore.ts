@@ -88,6 +88,7 @@ interface DemoDocumentsState {
   roleAssignments: DemoRoleAssignment[];
   exports: { id: string; at: string; actor: string; documentIds: string[] }[];
   addDocument(document: DemoDocument, actor?: string): void;
+  deleteDocument(id: string, actor?: string): void;
   setChecklistItem(periodId: string, key: string, state: 'missing' | 'uploaded' | 'not_applicable', reason: string, actor: string): void;
   submitPeriod(periodId: string, clientId: string, actor: string): { ok: boolean; blockers: string[] };
   reviewMonth(periodId: string, actor: string, action: 'start_review' | 'request_changes' | 'approve', details: string, analysis?: MonthlyPeriod['analysis']): boolean;
@@ -670,6 +671,19 @@ export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
     });
     return deleted;
   },
+  deleteDocument: (id, actor) => set((state) => {
+    const doc = state.documents.find((d) => d.id === id);
+    return {
+      documents: state.documents.filter((d) => d.id !== id),
+      auditEvents: recordAudit(
+        state,
+        'Document deleted',
+        id,
+        doc ? `Document "${doc.name}" deleted.` : `Document ${id} deleted.`,
+        actor ?? doc?.clientId ?? 'Client user',
+      ),
+    };
+  }),
   recordExport: (documentIds, actor) => set((state) => ({
     exports: [{ id: `export-${crypto.randomUUID()}`, at: new Date().toISOString(), actor, documentIds }, ...state.exports],
     auditEvents: recordAudit(state, 'CSV export downloaded', 'accounting-export', `${documentIds.length} records included.`, actor),

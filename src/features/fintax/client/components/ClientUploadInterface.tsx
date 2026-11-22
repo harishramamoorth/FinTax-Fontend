@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
+import { uploadAccountingDriveFile } from '@/services/driveFiles';
 
 export type UploadAreaId = 'formation' | 'payroll' | 'accounting' | 'correspondence';
 
@@ -302,6 +303,16 @@ export default function ClientUploadInterface({
     const defaultDef = UPLOAD_AREAS.find((a) => a.id === initialArea) ?? UPLOAD_AREAS[2];
     return defaultDef.options[0] ?? 'Bank statements';
   });
+
+  React.useEffect(() => {
+    if (initialArea) {
+      setSelectedArea(initialArea);
+      const def = UPLOAD_AREAS.find((a) => a.id === initialArea);
+      if (def?.options?.length) {
+        setSelectedOption(def.options[0]);
+      }
+    }
+  }, [initialArea]);
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -355,51 +366,73 @@ export default function ClientUploadInterface({
     );
   };
 
-  const startUpload = () => {
+  const startUpload = async () => {
     if (queuedFiles.length === 0) return;
     setUploading(true);
-    setUploadProgress(10);
+    setUploadProgress(15);
 
-    const interval = setInterval(() => {
-      setUploadProgress((prev) => {
-        if (prev >= 100) {
-          clearInterval(interval);
-          setUploading(false);
-          setUploadComplete(true);
+    const generatedDocs: Partial<DemoDocument>[] = [];
 
-          // Convert to demo document objects for the central store
-          const generatedDocs: Partial<DemoDocument>[] = queuedFiles.map((qf, i) => ({
-              id: `DOC-NEW-${Date.now()}-${i}`,
-              name: qf.name,
-              category: optionToDemoCategory(qf.area, qf.selectedOption),
-              area: qf.area,
-              status: 'processing' as const,
-              sample: false,
-              confidence: 0,
-              createdAt: new Date().toISOString(),
-              sizeBytes: qf.sizeBytes,
-              file: qf.file,
-              note: `${targetMonth} · ${qf.selectedOption}`,
-              fields: {
-                documentDate: '',
-                counterparty: '',
-                reference: '',
-                description: '',
-                netAmount: '',
-                vatRate: '',
-                vatAmount: '',
-                grossAmount: '',
-                debitAccount: '',
-                creditAccount: '',
-              },
-            }));
+    for (let i = 0; i < queuedFiles.length; i++) {
+      const qf = queuedFiles[i];
+      let docId = `DOC-NEW-${Date.now()}-${i}`;
+      let warningNotice: string | undefined = undefined;
 
-          onUploadSuccess?.(generatedDocs);
-          return 100;
+      try {
+        const backendCategory = qf.area === 'formation' ? 'Formation'
+          : qf.area === 'payroll' ? 'Payroll'
+          : qf.area === 'accounting' ? 'Accounting'
+          : 'Correspondence';
+
+        const driveResult = await uploadAccountingDriveFile(
+          qf.file,
+          '07_002_haris',
+          backendCategory,
+          qf.selectedOption
+        );
+        if (driveResult?.id) {
+          docId = driveResult.id;
         }
-        return prev + 25;
+        if (driveResult?.warning) {
+          warningNotice = driveResult.warning;
+        }
+      } catch (err) {
+        console.warn('Google Drive direct upload notice:', err);
+      }
+
+      generatedDocs.push({
+        id: docId,
+        name: qf.name,
+        category: optionToDemoCategory(qf.area, qf.selectedOption),
+        area: qf.area,
+        documentType: qf.selectedOption,
+        status: warningNotice ? 'rejected' as const : 'processing' as const,
+        sample: false,
+        confidence: 0,
+        createdAt: new Date().toISOString(),
+        sizeBytes: qf.sizeBytes,
+        file: qf.file,
+        note: `${targetMonth} · ${qf.selectedOption}`,
+        fields: {
+          documentDate: '',
+          counterparty: '',
+          reference: '',
+          description: warningNotice || qf.selectedOption,
+          netAmount: '',
+          vatRate: '',
+          vatAmount: '',
+          grossAmount: '',
+          debitAccount: '',
+          creditAccount: '',
+        },
       });
-    }, 200);
+
+      setUploadProgress(Math.round(((i + 1) / queuedFiles.length) * 100));
+    }
+
+    setUploading(false);
+    setUploadComplete(true);
+    onUploadSuccess?.(generatedDocs);
   };
 
   const resetUpload = () => {

@@ -25,6 +25,7 @@
 /backend/.pytest_cache/
 /backend/.ruff_cache/
 /backend/*.egg-info/
+/backend/storage/
 /backend/build/
 /backend/dist/
 /backend/**/__pycache__/

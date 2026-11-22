@@ -37,6 +37,7 @@ import {
   Cpu,
   UserCheck,
   Info,
+  Trash2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
@@ -47,6 +48,8 @@ import ClientUploadInterface, { type UploadAreaId, optionToDemoCategory } from '
 import ClientCorrectionModal from './ClientCorrectionModal';
 import ClientDocumentRegister from './ClientDocumentRegister';
 import safeStorage from '@/lib/safeStorage';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import { deleteAccountingDriveFile } from '@/services/driveFiles';
 
 export type ClientMonthStatus =
   | 'Not Uploaded'
@@ -228,6 +231,23 @@ export default function ClientMonthlyDashboard({
   }, [activePeriod]);
   const [docRegisterMonthFilter, setDocRegisterMonthFilter] = useState('all');
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
+  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
+
+  const handleDeleteMonthlyDoc = async (doc: DemoDocument) => {
+    if (!window.confirm(t3(portalLang, `Delete "${doc.name}"?`, `"${doc.name}" löschen?`, `هل تريد حذف "${doc.name}"؟`))) {
+      return;
+    }
+    try {
+      try {
+        await deleteAccountingDriveFile(doc.id);
+      } catch (err) {
+        console.warn('Backend file delete notice:', err);
+      }
+      deleteDocument(doc.id);
+    } catch (e) {
+      console.error('Delete failed:', e);
+    }
+  };
 
   // Month completion & submission states
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -1488,10 +1508,15 @@ export default function ClientMonthlyDashboard({
                           </span>
 
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h5 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[200px] sm:max-w-md">
                                 {doc.name}
                               </h5>
+                              {(doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)) && (
+                                <span className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                  🏷️ {doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)}
+                                </span>
+                              )}
                               {doc.fields.reference && (
                                 <span className="hidden sm:inline-block font-mono text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                                   #{doc.fields.reference}
@@ -1543,6 +1568,16 @@ export default function ClientMonthlyDashboard({
                             icon={<Eye className="size-3.5" />}
                           >
                             Inspect
+                          </Button>
+
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="rounded-lg h-8 px-2 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                            onClick={() => void handleDeleteMonthlyDoc(doc)}
+                            icon={<Trash2 className="size-3.5 text-rose-600" />}
+                          >
+                            {t3(portalLang, 'Delete', 'Löschen', 'حذف')}
                           </Button>
 
                           {hasAction && (

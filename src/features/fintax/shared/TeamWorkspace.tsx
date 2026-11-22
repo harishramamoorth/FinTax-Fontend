@@ -966,7 +966,7 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
                   <Building2 className="size-4" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-semibold">{client.company}</span>
+                  <span className="block truncate text-xs font-semibold">{('company' in client ? (client as any).company : client.name) || client.name}</span>
                   <span className="block text-[11px] text-muted">{client.count} documents · {client.open} open items</span>
                 </span>
                 <Badge tone={client.open ? 'warn' : 'ok'}>{client.open ? 'In review' : 'Ready'}</Badge>

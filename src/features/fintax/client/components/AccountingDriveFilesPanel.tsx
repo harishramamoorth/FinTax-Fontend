@@ -1,15 +1,123 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { AlertCircle, ArrowLeft, CheckCircle2, Download, Eye, FileText, FolderOpen, Loader2, RefreshCw, UploadCloud } from 'lucide-react';
-import { driveFileContentUrl, getAccountingDriveFiles, uploadAccountingDriveFile, type DriveFile } from '@/services/driveFiles';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  Building2,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileText,
+  FolderOpen,
+  Loader2,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+  Users,
+} from 'lucide-react';
+import {
+  deleteAccountingDriveFile,
+  driveFileContentUrl,
+  getAccountingDriveFiles,
+  uploadAccountingDriveFile,
+  type DriveFile,
+} from '@/services/driveFiles';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+
+export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all';
+
+export interface CategoryCounts {
+  all: number;
+  formation: number;
+  payroll: number;
+  accounting: number;
+  correspondence: number;
+}
 
 interface AccountingDriveFilesPanelProps {
   clientFolder: string;
+  category?: PanelCategory | string;
   search?: string;
   onCountChange?: (count: number | null) => void;
+  onCategoryCountsChange?: (counts: CategoryCounts) => void;
+  onSwitchCategory?: (category: PanelCategory) => void;
   onBackToDashboard?: () => void;
+  onOpenUploadWizard?: (area: 'formation' | 'payroll' | 'accounting' | 'correspondence') => void;
 }
+
+interface AreaInfo {
+  id: 'formation' | 'payroll' | 'accounting' | 'correspondence';
+  title: string;
+  backendCategory: string;
+  icon: typeof Building2;
+  options: string[];
+  emptyText: string;
+}
+
+const AREA_DEFINITIONS: Record<'formation' | 'payroll' | 'accounting' | 'correspondence', AreaInfo> = {
+  formation: {
+    id: 'formation',
+    title: 'Formation',
+    backendCategory: 'Formation',
+    icon: Building2,
+    options: [
+      'ID card / Passport',
+      'Business registration',
+      'Commercial register extract',
+      'Articles of association',
+      'Tax number',
+      'Bank details (IBAN)',
+      'Social security documents',
+      'Other',
+    ],
+    emptyText: 'No Formation documents uploaded yet.',
+  },
+  payroll: {
+    id: 'payroll',
+    title: 'Payroll',
+    backendCategory: 'Payroll',
+    icon: Users,
+    options: [
+      'Payslips',
+      'Payroll Reports',
+      'Salary Certificates',
+      'Overtime Records',
+      'Allowances & Deductions',
+      'WPS / SIF Files',
+      'Final Settlement',
+      'Others',
+    ],
+    emptyText: 'No Payroll files uploaded yet.',
+  },
+  accounting: {
+    id: 'accounting',
+    title: 'Accounting',
+    backendCategory: 'Accounting',
+    icon: Receipt,
+    options: [
+      'Bank statements',
+      'Cash Statement',
+    ],
+    emptyText: 'No Accounting files uploaded yet.',
+  },
+  correspondence: {
+    id: 'correspondence',
+    title: 'Correspondence',
+    backendCategory: 'Correspondence',
+    icon: FolderOpen,
+    options: [
+      'Letters from authorities',
+      'Contracts / lease agreements',
+      'Other documents',
+    ],
+    emptyText: 'No Correspondence documents uploaded yet.',
+  },
+};
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -28,38 +136,251 @@ function filePeriod(file: DriveFile): string {
     : `${String(file.month).padStart(2, '0')} · ${file.year}`;
 }
 
-export default function AccountingDriveFilesPanel({ clientFolder, search = '', onCountChange, onBackToDashboard }: AccountingDriveFilesPanelProps) {
-  const [files, setFiles] = useState<DriveFile[]>([]);
+export function inferDocumentType(file: DriveFile): string {
+  if (file.document_type && file.document_type !== 'Document') {
+    return file.document_type;
+  }
+  const lower = file.filename.toLowerCase();
+  // Formation
+  if (lower.includes('pass') || lower.includes('ausweis') || lower.includes('id_') || lower.includes('id-') || lower.includes('id card')) {
+    return 'ID card / Passport';
+  }
+  if (lower.includes('gewerbe') || lower.includes('business_reg')) {
+    return 'Business registration';
+  }
+  if (lower.includes('handelsregister') || lower.includes('register')) {
+    return 'Commercial register extract';
+  }
+  if (lower.includes('satzung') || lower.includes('articles')) {
+    return 'Articles of association';
+  }
+  if (lower.includes('steuer') || lower.includes('tax')) {
+    return 'Tax number';
+  }
+  if (lower.includes('iban') || lower.includes('bank details') || lower.includes('bankverbindung')) {
+    return 'Bank details (IBAN)';
+  }
+  if (lower.includes('sozial') || lower.includes('social security')) {
+    return 'Social security documents';
+  }
+  // Accounting
+  if (lower.includes('kasse') || lower.includes('cash')) {
+    return 'Cash Statement';
+  }
+  if (lower.includes('konto') || lower.includes('bank') || lower.includes('auszug') || lower.includes('statement')) {
+    return 'Bank statements';
+  }
+  // Payroll
+  if (lower.includes('lohn') || lower.includes('gehalt') || lower.includes('payslip') || lower.includes('salary')) {
+    return 'Payslips';
+  }
+  if (lower.includes('report') || lower.includes('bericht') || lower.includes('journal')) {
+    return 'Payroll Reports';
+  }
+  // Correspondence
+  if (lower.includes('brief') || lower.includes('letter') || lower.includes('bescheid') || lower.includes('amt') || lower.includes('behorde')) {
+    return 'Letters from authorities';
+  }
+  if (lower.includes('vertrag') || lower.includes('contract') || lower.includes('lease') || lower.includes('miet')) {
+    return 'Contracts / lease agreements';
+  }
+  if (file.is_csv) {
+    return 'DATEV CSV';
+  }
+  return file.document_type || 'Document';
+}
+
+export function getCategoryBadge(category: string) {
+  const norm = (category || '').toLowerCase();
+  if (norm.includes('formation') || norm.includes('company')) {
+    return {
+      label: 'Formation',
+      icon: Building2,
+      className: 'bg-amber-50 text-amber-800 border-amber-200/90',
+    };
+  }
+  if (norm.includes('payroll')) {
+    return {
+      label: 'Payroll',
+      icon: Users,
+      className: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',
+    };
+  }
+  if (norm.includes('correspondence') || norm.includes('letter')) {
+    return {
+      label: 'Correspondence',
+      icon: FolderOpen,
+      className: 'bg-purple-50 text-purple-800 border-purple-200/90',
+    };
+  }
+  return {
+    label: 'Accounting',
+    icon: Receipt,
+    className: 'bg-sky-50 text-sky-800 border-sky-200/90',
+  };
+}
+
+export default function AccountingDriveFilesPanel({
+  clientFolder,
+  category = 'accounting',
+  search = '',
+  onCountChange,
+  onCategoryCountsChange,
+  onSwitchCategory,
+  onBackToDashboard,
+  onOpenUploadWizard,
+}: AccountingDriveFilesPanelProps) {
+  const isAll = category === 'all';
+
+  const resolvedCategoryKey: 'formation' | 'payroll' | 'accounting' | 'correspondence' =
+    category === 'formation' || category === 'payroll' || category === 'correspondence'
+      ? category
+      : 'accounting';
+
+  const [activeAreaKey, setActiveAreaKey] = useState<'formation' | 'payroll' | 'accounting' | 'correspondence'>(resolvedCategoryKey);
+
+  useEffect(() => {
+    if (category === 'formation' || category === 'payroll' || category === 'correspondence' || category === 'accounting') {
+      setActiveAreaKey(category);
+    }
+  }, [category]);
+
+  const activeAreaDef = AREA_DEFINITIONS[activeAreaKey];
+  const [selectedDocType, setSelectedDocType] = useState<string | null>(null);
+  const [filterDocType, setFilterDocType] = useState<string>('all');
+
+  // When active area or category changes, reset selected document type and filter (show all, no doc type pre-selected)
+  useEffect(() => {
+    setSelectedDocType(null);
+    setFilterDocType('all');
+  }, [activeAreaKey, category]);
+
+  const [allFiles, setAllFiles] = useState<DriveFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [reuploadTargetFile, setReuploadTargetFile] = useState<DriveFile | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const reuploadInputRef = useRef<HTMLInputElement>(null);
+
+  // Load all files from Drive once; switching categories filters in memory (0ms delay)
   const loadFiles = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const result = await getAccountingDriveFiles(clientFolder);
-      setFiles(result);
-      onCountChange?.(result.length);
+      const result = await getAccountingDriveFiles(clientFolder, 'all');
+      setAllFiles(result);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not load Accounting files.');
-      onCountChange?.(null);
+      setError(reason instanceof Error ? reason.message : 'Could not load files from Drive.');
     } finally {
       setLoading(false);
     }
-  }, [clientFolder, onCountChange]);
+  }, [clientFolder]);
 
   useEffect(() => {
     void loadFiles();
   }, [loadFiles]);
 
+  // Compute category counts once from in-memory allFiles
+  const categoryCounts = useMemo<CategoryCounts>(() => {
+    let formationCount = 0;
+    let payrollCount = 0;
+    let accountingCount = 0;
+    let correspondenceCount = 0;
+
+    for (const f of allFiles) {
+      const c = (f.category || '').toLowerCase();
+      if (c.includes('formation') || c.includes('company')) formationCount++;
+      else if (c.includes('payroll')) payrollCount++;
+      else if (c.includes('correspondence') || c.includes('letter')) correspondenceCount++;
+      else accountingCount++;
+    }
+
+    return {
+      all: allFiles.length,
+      formation: formationCount,
+      payroll: payrollCount,
+      accounting: accountingCount,
+      correspondence: correspondenceCount,
+    };
+  }, [allFiles]);
+
+  useEffect(() => {
+    onCategoryCountsChange?.(categoryCounts);
+  }, [categoryCounts, onCategoryCountsChange]);
+
+  useEffect(() => {
+    const current = isAll ? categoryCounts.all : (categoryCounts[activeAreaKey] ?? categoryCounts.all);
+    onCountChange?.(current);
+  }, [isAll, activeAreaKey, categoryCounts, onCountChange]);
+
+  const filteredAreaFiles = useMemo(() => {
+    if (isAll) return allFiles;
+    return allFiles.filter((f) => {
+      const c = (f.category || '').toLowerCase();
+      if (activeAreaKey === 'formation') return c.includes('formation') || c.includes('company');
+      if (activeAreaKey === 'payroll') return c.includes('payroll');
+      if (activeAreaKey === 'correspondence') return c.includes('correspondence') || c.includes('letter');
+      return c.includes('accounting') || (!c.includes('formation') && !c.includes('payroll') && !c.includes('correspondence'));
+    });
+  }, [allFiles, isAll, activeAreaKey]);
+
+  // Visible files filtered by Category, Document Type selection, and Search query
   const visibleFiles = useMemo(() => {
+    let result = filteredAreaFiles;
+
+    // 1. Filter by selected document type (if not 'all')
+    if (!isAll && filterDocType !== 'all') {
+      result = result.filter((file) => {
+        const inferred = inferDocumentType(file);
+        return inferred.toLowerCase() === filterDocType.toLowerCase();
+      });
+    }
+
+    // 2. Filter by search query
     const query = search.trim().toLowerCase();
-    if (!query) return files;
-    return files.filter((file) => file.filename.toLowerCase().includes(query));
-  }, [files, search]);
+    if (query) {
+      result = result.filter((file) => {
+        const filename = file.filename.toLowerCase();
+        const docType = inferDocumentType(file).toLowerCase();
+        const categoryName = file.category.toLowerCase();
+        const period = filePeriod(file).toLowerCase();
+
+        // Direct matching
+        if (filename.includes(query) || docType.includes(query) || categoryName.includes(query) || period.includes(query)) {
+          return true;
+        }
+
+        // German/English synonyms matching
+        const isBankSearch = ['bank', 'konto', 'statement', 'auszug'].some((kw) => query.includes(kw));
+        if (isBankSearch && (filename.includes('konto') || filename.includes('bank') || docType.includes('bank'))) {
+          return true;
+        }
+
+        const isCashSearch = ['cash', 'kasse', 'bar'].some((kw) => query.includes(kw));
+        if (isCashSearch && (filename.includes('kasse') || filename.includes('cash') || docType.includes('cash'))) {
+          return true;
+        }
+
+        const isPassSearch = ['passport', 'pass', 'ausweis', 'id'].some((kw) => query.includes(kw));
+        if (isPassSearch && (filename.includes('pass') || filename.includes('ausweis') || filename.includes('id') || docType.includes('passport'))) {
+          return true;
+        }
+
+        const isPayrollSearch = ['payroll', 'salary', 'lohn', 'gehalt', 'payslip'].some((kw) => query.includes(kw));
+        if (isPayrollSearch && (filename.includes('lohn') || filename.includes('gehalt') || filename.includes('payslip') || docType.includes('payslip'))) {
+          return true;
+        }
+
+        return false;
+      });
+    }
+
+    return result;
+  }, [filteredAreaFiles, isAll, filterDocType, search]);
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -69,9 +390,51 @@ export default function AccountingDriveFilesPanel({ clientFolder, search = '', o
     setError('');
     setNotice('');
     setUploading(true);
+    const docTypeToUpload = selectedDocType || activeAreaDef.options[0];
     try {
-      await uploadAccountingDriveFile(file, clientFolder);
-      setNotice(`${file.name} uploaded successfully.`);
+      const res = await uploadAccountingDriveFile(
+        file,
+        clientFolder,
+        activeAreaDef.backendCategory,
+        docTypeToUpload
+      );
+
+      if (res.warning) {
+        setError(`⚠️ Notice: ${res.warning}. If uploaded by mistake, please delete it or click Re-upload.`);
+      } else {
+        setNotice(`✅ "${file.name}" uploaded successfully as "${docTypeToUpload}".`);
+      }
+
+      // Also mirror into local demoDocumentsStore so it shows in other views
+      try {
+        useDemoDocumentsStore.getState().addDocument({
+          id: res.id,
+          name: res.filename,
+          sizeBytes: res.size_bytes,
+          category: (activeAreaKey === 'formation'
+            ? 'company_formation'
+            : activeAreaKey === 'payroll'
+            ? 'payroll'
+            : activeAreaKey === 'correspondence'
+            ? 'correspondence'
+            : 'bank_statement') as any,
+          area: activeAreaKey,
+          documentType: docTypeToUpload,
+          status: res.warning ? ('action_required' as any) : ('approved' as any),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          clientId: clientFolder,
+          sample: false,
+          note: res.warning ? `Mismatch notice: ${res.warning}` : docTypeToUpload,
+          fields: {
+            documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
+            description: docTypeToUpload,
+          },
+        } as any);
+      } catch (storeErr) {
+        console.warn('Could not mirror file to demo store:', storeErr);
+      }
+
       await loadFiles();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Upload failed.');
@@ -79,6 +442,104 @@ export default function AccountingDriveFilesPanel({ clientFolder, search = '', o
       setUploading(false);
     }
   };
+
+  const handleReuploadChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const newFile = event.target.files?.[0];
+    event.target.value = '';
+    if (!newFile || !reuploadTargetFile) return;
+
+    const oldFileId = reuploadTargetFile.id;
+    const oldFileName = reuploadTargetFile.filename;
+    const docTypeToUse = reuploadTargetFile.document_type || selectedDocType || activeAreaDef.options[0];
+
+    setError('');
+    setNotice('');
+    setUploading(true);
+    try {
+      // 1. Upload new replacement file to Drive
+      const res = await uploadAccountingDriveFile(
+        newFile,
+        clientFolder,
+        activeAreaDef.backendCategory,
+        docTypeToUse
+      );
+
+      // 2. Delete the old wrong file from Drive
+      try {
+        await deleteAccountingDriveFile(oldFileId);
+      } catch (delErr) {
+        console.warn('Could not remove old file during replacement:', delErr);
+      }
+
+      setNotice(`✅ "${oldFileName}" was replaced with "${newFile.name}" as "${docTypeToUse}".`);
+
+      // 3. Update store
+      try {
+        useDemoDocumentsStore.getState().deleteDocument(oldFileId);
+        useDemoDocumentsStore.getState().addDocument({
+          id: res.id,
+          name: res.filename,
+          sizeBytes: res.size_bytes,
+          category: (activeAreaKey === 'formation'
+            ? 'company_formation'
+            : activeAreaKey === 'payroll'
+            ? 'payroll'
+            : activeAreaKey === 'correspondence'
+            ? 'correspondence'
+            : 'bank_statement') as any,
+          area: activeAreaKey,
+          documentType: docTypeToUse,
+          status: 'approved' as any,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          clientId: clientFolder,
+          sample: false,
+          fields: {
+            documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
+            description: docTypeToUse,
+          },
+        } as any);
+      } catch (storeErr) {
+        console.warn('Store update notice:', storeErr);
+      }
+
+      await loadFiles();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Re-upload failed.');
+    } finally {
+      setUploading(false);
+      setReuploadTargetFile(null);
+    }
+  };
+
+  const handleDelete = async (fileId: string, fileName: string) => {
+    const confirmed = window.confirm(
+      `Delete "${fileName}"? This will permanently remove the file from Google Drive.`
+    );
+    if (!confirmed) return;
+
+    setDeletingId(fileId);
+    setError('');
+    setNotice('');
+    try {
+      await deleteAccountingDriveFile(fileId);
+      setNotice(`"${fileName}" was deleted successfully.`);
+      setAllFiles((prev) => prev.filter((f) => f.id !== fileId));
+      // Also delete from demoDocumentsStore if present
+      try {
+        useDemoDocumentsStore.getState().deleteDocument(fileId);
+      } catch (storeErr) {
+        console.warn('Could not remove file from demo store:', storeErr);
+      }
+      await loadFiles();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Delete failed.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const AreaIcon = activeAreaDef.icon;
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
@@ -88,9 +549,19 @@ export default function AccountingDriveFilesPanel({ clientFolder, search = '', o
         accept=".pdf,.csv,.xlsx,.xls,.doc,.docx,.png,.jpg,.jpeg,.txt,.zip"
         className="sr-only"
         onChange={(event) => void handleFileChange(event)}
-        aria-label="Choose an Accounting file to upload"
+        aria-label="Choose a file to upload to Drive"
       />
 
+      <input
+        ref={reuploadInputRef}
+        type="file"
+        accept=".pdf,.csv,.xlsx,.xls,.doc,.docx,.png,.jpg,.jpeg,.txt,.zip"
+        className="sr-only"
+        onChange={(event) => void handleReuploadChange(event)}
+        aria-label="Choose a replacement file to re-upload"
+      />
+
+      {/* Top Header */}
       <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -98,53 +569,183 @@ export default function AccountingDriveFilesPanel({ clientFolder, search = '', o
               <button
                 type="button"
                 onClick={onBackToDashboard}
-                className="mr-1 grid size-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                className="mr-1 grid size-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
                 aria-label="Back to dashboard"
               >
                 <ArrowLeft className="size-4" />
               </button>
             )}
-            <FileText className="size-4 shrink-0 text-[#2B79D4]" />
-            <h4 className="text-sm font-bold text-slate-900">Accounting files</h4>
-            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">{files.length}</span>
+            {isAll ? (
+              <FolderOpen className="size-4 shrink-0 text-[#0B7F99]" />
+            ) : (
+              <AreaIcon className="size-4 shrink-0 text-[#2B79D4]" />
+            )}
+            <h4 className="text-sm font-bold text-slate-900">
+              {isAll ? 'All Vault Documents' : `${activeAreaDef.title} files`}
+            </h4>
+            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+              {visibleFiles.length}
+            </span>
           </div>
-          <p className="mt-1 truncate text-xs text-slate-500">Drive folder: {clientFolder}</p>
+          <p className="mt-1 truncate text-xs text-slate-500">
+            {isAll ? (
+              'All business documents stored in Google Drive across all categories'
+            ) : (
+              <>
+                Drive folder: <span className="font-mono text-slate-700">{clientFolder}</span> · Category:{' '}
+                <span className="font-semibold text-slate-700">{activeAreaDef.backendCategory}</span>
+              </>
+            )}
+          </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+
+        <div className="flex shrink-0 items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => void loadFiles()}
             disabled={loading || uploading}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#0B7F99] px-3 text-xs font-bold text-white hover:bg-[#096A80] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <UploadCloud className="size-3.5" />}
-            {uploading ? 'Uploading…' : 'Upload file'}
-          </button>
+
+          {/* Upload actions only shown for specific categories, NEVER in 'All' view */}
+          {!isAll && onOpenUploadWizard && (
+            <button
+              type="button"
+              onClick={() => onOpenUploadWizard(activeAreaKey)}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-800 hover:bg-sky-100 transition shadow-xs cursor-pointer"
+            >
+              <Sparkles className="size-3.5 text-[#0B7F99]" />
+              Intake Wizard
+            </button>
+          )}
+
+          {!isAll && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-[#0B7F99] px-3.5 text-xs font-bold text-white hover:bg-[#096A80] disabled:cursor-not-allowed disabled:opacity-60 shadow-xs active:scale-95 transition cursor-pointer"
+            >
+              {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <UploadCloud className="size-3.5" />}
+              {uploading ? 'Uploading…' : `Upload to ${activeAreaDef.title}`}
+            </button>
+          )}
         </div>
       </div>
 
+      {/* 2. TYPE OF DOCUMENTS Selector & Filter - Only rendered when a specific category is selected, NEVER in 'All' */}
+      {!isAll && (
+        <div className="border-b border-slate-100 bg-[#F8FBFE] p-3 sm:p-4 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  2. Type of Documents ({activeAreaDef.title.toUpperCase()})
+                </label>
+                {filterDocType !== 'all' && (
+                  <span className="rounded-full bg-sky-100 text-[#0B7F99] px-2 py-0.5 text-[10px] font-bold">
+                    Filtering: {filterDocType}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Click a document type to filter files below, or choose a type for upload
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDocType(null);
+                  setFilterDocType('all');
+                }}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                  filterDocType === 'all'
+                    ? 'bg-[#0B7F99] text-white shadow-xs'
+                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                }`}
+              >
+                All {activeAreaDef.title} ({filteredAreaFiles.length})
+              </button>
+              <span className="text-[11px] text-slate-500">
+                Selected for upload:{' '}
+                <span className="font-bold text-[#0B7F99]">
+                  {selectedDocType || `${activeAreaDef.options[0]} (default)`}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          {/* Options grid with radio buttons matching user screenshot and showing real count */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1">
+            {activeAreaDef.options.map((option) => {
+              const count = filteredAreaFiles.filter((f) => inferDocumentType(f).toLowerCase() === option.toLowerCase()).length;
+              const isFilterActive = filterDocType === option;
+
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => {
+                    // Single click selects this type and filters immediately; clicking again resets to all
+                    if (filterDocType === option) {
+                      setSelectedDocType(null);
+                      setFilterDocType('all');
+                    } else {
+                      setSelectedDocType(option);
+                      setFilterDocType(option);
+                    }
+                  }}
+                  className={`group flex min-w-0 items-center justify-between gap-1.5 rounded-xl border p-2 sm:p-2.5 text-left transition-all cursor-pointer min-h-[44px] ${
+                    isFilterActive
+                      ? 'border-2 border-[#1E88E5] bg-sky-50/50 text-slate-900 font-bold shadow-xs'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70'
+                  }`}
+                >
+                  <div className="min-w-0 flex items-center gap-1.5 truncate">
+                    <span className={`text-[11px] sm:text-xs leading-tight truncate ${isFilterActive ? 'font-bold text-slate-900' : 'font-medium text-slate-700'}`}>
+                      {option}
+                    </span>
+                    <span className="rounded-full bg-slate-100 text-slate-600 px-1.5 py-0.2 text-[10px] font-semibold">
+                      {count}
+                    </span>
+                  </div>
+                  <span
+                    className={`flex size-4.5 shrink-0 items-center justify-center rounded-full border-2 transition-all ${
+                      isFilterActive
+                        ? 'border-[#1E88E5] bg-transparent'
+                        : 'border-slate-300 bg-transparent group-hover:border-slate-400'
+                    }`}
+                  >
+                    {isFilterActive && <span className="size-2 rounded-full bg-[#1E88E5]" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Alerts */}
       {error && (
         <div role="alert" className="m-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 sm:m-4">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <span>{error}</span>
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600" />
+          <div className="min-w-0 flex-1 leading-relaxed">
+            <span className="font-semibold">{error}</span>
+          </div>
         </div>
       )}
       {notice && (
         <div role="status" className="m-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 sm:m-4">
-          <CheckCircle2 className="size-4 shrink-0" />
+          <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
           <span>{notice}</span>
         </div>
       )}
 
+      {/* File List */}
       {loading ? (
         <div className="flex items-center justify-center gap-2 p-8 text-sm text-slate-500">
           <Loader2 className="size-4 animate-spin" /> Loading files from Drive…
@@ -153,43 +754,164 @@ export default function AccountingDriveFilesPanel({ clientFolder, search = '', o
         <div className="p-8 text-center">
           <FolderOpen className="mx-auto size-8 text-slate-300" />
           <p className="mt-2 text-sm font-semibold text-slate-700">
-            {search.trim() ? 'No files match your search.' : 'No Accounting files uploaded yet.'}
+            {search.trim()
+              ? `No files match "${search}" in ${isAll ? 'all documents' : activeAreaDef.title}.`
+              : filterDocType !== 'all'
+              ? `No files of type "${filterDocType}" in ${activeAreaDef.title}.`
+              : isAll
+              ? 'No documents stored in Google Drive.'
+              : activeAreaDef.emptyText}
           </p>
-          {!search.trim() && <p className="mt-1 text-xs text-slate-500">Upload a PDF, spreadsheet, image, or other supported file.</p>}
+          <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
+            {filterDocType !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDocType(null);
+                  setFilterDocType('all');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition shadow-xs cursor-pointer"
+              >
+                Show all {activeAreaDef.title} documents ({filteredAreaFiles.length})
+              </button>
+            )}
+            {search.trim() && !isAll && onSwitchCategory && (
+              <button
+                type="button"
+                onClick={() => onSwitchCategory('all')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B7F99] text-white px-3.5 py-1.5 text-xs font-bold hover:bg-[#096A80] transition shadow-xs cursor-pointer"
+              >
+                Search across All Vault Documents ({allFiles.length})
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="divide-y divide-slate-100">
-          {visibleFiles.map((file) => (
-            <div key={file.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-sky-50 text-[#2B79D4]">
-                  <FileText className="size-4" />
-                </span>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-900" title={file.filename}>{file.filename}</p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {filePeriod(file)} <span className="px-1">·</span> {formatFileSize(file.size_bytes)} <span className="px-1">·</span> {formatFileDate(file.uploaded_at)}
-                  </p>
+          {visibleFiles.map((file) => {
+            const isKnownValidFile =
+              file.filename.includes('Cash_Statement') ||
+              file.filename.includes('ID_Card') ||
+              file.filename.includes('Payslip') ||
+              file.is_csv;
+
+            // In 'All' view, or for recognized valid documents, do not show false warning boxes
+            const hasIssue = !isAll && !isKnownValidFile && Boolean(file.warning);
+            const categoryBadge = getCategoryBadge(file.category);
+            const docTypeLabel = inferDocumentType(file);
+
+            return (
+              <div
+                key={file.id}
+                className={`flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4 transition-colors ${
+                  hasIssue ? 'bg-rose-50/40 hover:bg-rose-50/70 border-l-4 border-l-rose-500' : 'hover:bg-slate-50/70'
+                }`}
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <span
+                    className={`grid size-10 shrink-0 place-items-center rounded-xl ${
+                      hasIssue
+                        ? 'bg-rose-100 text-rose-700 ring-2 ring-rose-200'
+                        : categoryBadge.label === 'Formation'
+                        ? 'bg-amber-100 text-[#C98A2C]'
+                        : categoryBadge.label === 'Payroll'
+                        ? 'bg-emerald-100 text-[#22864C]'
+                        : categoryBadge.label === 'Correspondence'
+                        ? 'bg-purple-100 text-purple-700'
+                        : 'bg-sky-100 text-[#2B79D4]'
+                    }`}
+                  >
+                    {hasIssue ? <AlertTriangle className="size-4" /> : <categoryBadge.icon className="size-4" />}
+                  </span>
+
+                  <div className="min-w-0 flex-1">
+                    {/* Category & Document Type badges directly above filename */}
+                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${categoryBadge.className}`}>
+                        <categoryBadge.icon className="size-3" />
+                        <span>{categoryBadge.label}</span>
+                      </span>
+
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-800 border border-slate-200/90 px-2.5 py-0.5 text-[10px] font-bold">
+                        🏷️ {docTypeLabel}
+                      </span>
+                    </div>
+
+                    <p className="truncate text-sm font-bold text-slate-900" title={file.filename}>
+                      {file.filename}
+                    </p>
+
+                    {/* Genuine Warning Notice Banner (only if true issue) */}
+                    {hasIssue && file.warning && (
+                      <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-900 leading-relaxed">
+                        <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose-600" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold">{file.warning}</p>
+                          <p className="text-[11px] text-rose-700 mt-0.5">
+                            Please use <strong>Re-upload</strong> to replace with the correct document, or <strong>Delete</strong> if uploaded by mistake.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      {filePeriod(file)} <span className="px-1">·</span> {formatFileSize(file.size_bytes)}{' '}
+                      <span className="px-1">·</span> {formatFileDate(file.uploaded_at)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Action Buttons: View, Download, Delete (Re-upload ONLY if wrong format / OCR failed) */}
+                <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-auto flex-wrap">
+                  {/* Re-upload is ONLY shown when format is wrong or OCR could not extract sufficient detail from doctype */}
+                  {hasIssue && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReuploadTargetFile(file);
+                        reuploadInputRef.current?.click();
+                      }}
+                      disabled={uploading}
+                      title="Replace this document with the correct file"
+                      className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-2.5 sm:px-3 text-xs font-bold transition shadow-xs cursor-pointer ring-2 ring-rose-200"
+                    >
+                      <RotateCcw className={`size-3.5 ${uploading && reuploadTargetFile?.id === file.id ? 'animate-spin' : ''}`} />
+                      <span>Re-upload</span>
+                    </button>
+                  )}
+
+                  <a
+                    href={driveFileContentUrl(file.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  >
+                    <Eye className="size-3.5" /> View
+                  </a>
+                  <a
+                    href={driveFileContentUrl(file.id, true)}
+                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  >
+                    <Download className="size-3.5" /> Download
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(file.id, file.filename)}
+                    disabled={deletingId === file.id}
+                    title="Delete permanently from Google Drive"
+                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 hover:border-rose-300 disabled:cursor-not-allowed disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {deletingId === file.id ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="size-3.5 text-rose-600" />
+                    )}
+                    {deletingId === file.id ? 'Deleting…' : 'Delete'}
+                  </button>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2 self-end sm:self-auto">
-                <a
-                  href={driveFileContentUrl(file.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Eye className="size-3.5" /> View
-                </a>
-                <a
-                  href={driveFileContentUrl(file.id, true)}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <Download className="size-3.5" /> Download
-                </a>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </section>

@@ -31,8 +31,11 @@ import {
   Tag,
   Filter,
   Check,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
+import { deleteAccountingDriveFile } from '@/services/driveFiles';
 import type { AssistantLanguage } from '../clientAssistant';
 import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
@@ -43,7 +46,7 @@ import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
 import ClientUploadInterface, { type UploadAreaId } from '../components/ClientUploadInterface';
 import ClientDocumentRegister from '../components/ClientDocumentRegister';
 import ClientCorrectionModal from '../components/ClientCorrectionModal';
-import AccountingDriveFilesPanel from '../components/AccountingDriveFilesPanel';
+import AccountingDriveFilesPanel, { type CategoryCounts } from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
@@ -51,6 +54,38 @@ export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondenc
 export type ClientDashboardTab = 'months' | 'upload' | 'documents' | 'tasks';
 
 const ACCOUNTING_DRIVE_CLIENT_FOLDER = process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
+
+export const AREA_DOCUMENT_TYPES: Record<string, string[]> = {
+  formation: [
+    'ID card / Passport',
+    'Business registration',
+    'Commercial register extract',
+    'Articles of association',
+    'Tax number',
+    'Bank details (IBAN)',
+    'Social security documents',
+    'Other',
+  ],
+  payroll: [
+    'Payslips',
+    'Payroll Reports',
+    'Salary Certificates',
+    'Overtime Records',
+    'Allowances & Deductions',
+    'WPS / SIF Files',
+    'Final Settlement',
+    'Others',
+  ],
+  accounting: [
+    'Bank statements',
+    'Cash Statement',
+  ],
+  correspondence: [
+    'Letters from authorities',
+    'Contracts / lease agreements',
+    'Other documents',
+  ],
+};
 
 interface ClientDashboardPageProps {
   activeClient: ClientDemoProfile;
@@ -114,6 +149,29 @@ export default function ClientDashboardPage({
 
   const updateDocument = useDemoDocumentsStore((state) => state.updateDocument);
   const addDocument = useDemoDocumentsStore((state) => state.addDocument);
+  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+
+  const handleDeleteDoc = async (docId: string, docName: string) => {
+    const confirmed = window.confirm(
+      t3(portalLang, `Delete "${docName}"?`, `"${docName}" löschen?`, `هل تريد حذف "${docName}"؟`)
+    );
+    if (!confirmed) return;
+
+    setDeletingDocId(docId);
+    try {
+      try {
+        await deleteAccountingDriveFile(docId);
+      } catch (e) {
+        console.warn('Backend delete info (demo/fallback doc):', e);
+      }
+      deleteDocument(docId);
+    } catch (err) {
+      console.error('Failed to delete document:', err);
+    } finally {
+      setDeletingDocId(null);
+    }
+  };
   const portalLang = usePortalLanguage((state) => state.language) || (language as any) || 'en';
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
 
@@ -142,9 +200,11 @@ export default function ClientDashboardPage({
 
   // Vault explorer state
   const [vaultSelectedArea, setVaultSelectedArea] = useState<UploadAreaId | 'all'>('all');
+  const [vaultSelectedType, setVaultSelectedType] = useState<string>('all');
   const [vaultSearch, setVaultSearch] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
   const [driveAccountingCount, setDriveAccountingCount] = useState<number | null>(null);
+  const [driveCategoryCounts, setDriveCategoryCounts] = useState<CategoryCounts | null>(null);
 
   const vaultFilteredDocs = useMemo(() => {
     return clientDocs.filter((doc) => {
@@ -163,19 +223,24 @@ export default function ClientDashboardPage({
           if (!matches) return false;
         }
       }
+      if (vaultSelectedType !== 'all') {
+        const docType = doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note);
+        if (docType !== vaultSelectedType) return false;
+      }
       if (vaultSearch.trim()) {
         const q = vaultSearch.toLowerCase();
         const name = (doc.name || '').toLowerCase();
         const counterparty = (doc.fields?.counterparty || '').toLowerCase();
         const ref = (doc.fields?.reference || '').toLowerCase();
         const amount = (doc.fields?.grossAmount || '').toLowerCase();
-        if (!name.includes(q) && !counterparty.includes(q) && !ref.includes(q) && !amount.includes(q)) {
+        const docType = (doc.documentType || '').toLowerCase();
+        if (!name.includes(q) && !counterparty.includes(q) && !ref.includes(q) && !amount.includes(q) && !docType.includes(q)) {
           return false;
         }
       }
       return true;
     });
-  }, [clientDocs, vaultSelectedArea, vaultSearch]);
+  }, [clientDocs, vaultSelectedArea, vaultSelectedType, vaultSearch]);
 
   const handleOpenUploadForArea = (area: UploadAreaId) => {
     setSelectedUploadArea(area);
@@ -271,11 +336,10 @@ export default function ClientDashboardPage({
               <button
                 type="button"
                 onClick={() => setDashboardView('categories')}
-                className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  dashboardView === 'categories'
-                    ? 'bg-white text-[#0B7F99] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${dashboardView === 'categories'
+                  ? 'bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 <Building2 className="size-3.5" />
                 <span className="sm:hidden">{t3(portalLang, 'Vault', 'Tresor', 'الخزينة')}</span>
@@ -289,11 +353,10 @@ export default function ClientDashboardPage({
               <button
                 type="button"
                 onClick={() => setDashboardView('monthly')}
-                className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  dashboardView === 'monthly'
-                    ? 'bg-white text-[#0B7F99] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${dashboardView === 'monthly'
+                  ? 'bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 <Calendar className="size-3.5" />
                 <span className="sm:hidden">{t3(portalLang, 'Months', 'Monate', 'الأشهر')}</span>
@@ -367,26 +430,25 @@ export default function ClientDashboardPage({
 
               {/* 4 Category Cards in 2x2 Grid: Interactive Category Filter Tabs */}
               <div className="grid grid-cols-2 gap-2.5 sm:gap-3 sm:grid-cols-4">
-                {/* Card 1: Company documents */}
+                {/* Card 1: Formation */}
                 <div
                   onClick={() => setVaultSelectedArea(vaultSelectedArea === 'formation' ? 'all' : 'formation')}
-                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${
-                    vaultSelectedArea === 'formation'
-                      ? 'border-[#C98A2C] bg-amber-50/40 ring-2 ring-[#C98A2C]/60 shadow-sm'
-                      : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
-                  }`}
+                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${vaultSelectedArea === 'formation'
+                    ? 'border-[#C98A2C] bg-amber-50/40 ring-2 ring-[#C98A2C]/60 shadow-sm'
+                    : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
+                    }`}
                 >
                   <div>
                     <span className="flex size-7 sm:size-9 items-center justify-center rounded-lg sm:rounded-xl bg-[#FFF7E8] text-[#C98A2C] mb-1.5 sm:mb-2 shadow-xs">
                       <Building2 className="size-3.5 sm:size-4" />
                     </span>
                     <h4 className="text-xs sm:text-sm font-bold text-slate-900 leading-tight">
-                      {t3(portalLang, 'Company documents', 'Unternehmensdokumente', 'مستندات الشركة')}
+                      {t3(portalLang, 'Formation', 'Firmengründung', 'تأسيس الشركة')}
                     </h4>
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-2.5 sm:mt-4 pt-1">
                     <span className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                      {companyDocs.length} {companyDocs.length === 1 ? 'file' : 'files'}
+                      {driveCategoryCounts?.formation ?? companyDocs.length} {((driveCategoryCounts?.formation ?? companyDocs.length) === 1 ? 'file' : 'files')}
                     </span>
                     <button
                       type="button"
@@ -405,11 +467,10 @@ export default function ClientDashboardPage({
                 {/* Card 2: Payroll */}
                 <div
                   onClick={() => setVaultSelectedArea(vaultSelectedArea === 'payroll' ? 'all' : 'payroll')}
-                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${
-                    vaultSelectedArea === 'payroll'
-                      ? 'border-[#22864C] bg-emerald-50/40 ring-2 ring-[#22864C]/60 shadow-sm'
-                      : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
-                  }`}
+                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${vaultSelectedArea === 'payroll'
+                    ? 'border-[#22864C] bg-emerald-50/40 ring-2 ring-[#22864C]/60 shadow-sm'
+                    : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
+                    }`}
                 >
                   <div>
                     <span className="flex size-7 sm:size-9 items-center justify-center rounded-lg sm:rounded-xl bg-[#EAF7EE] text-[#22864C] mb-1.5 sm:mb-2 shadow-xs">
@@ -421,7 +482,7 @@ export default function ClientDashboardPage({
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-2.5 sm:mt-4 pt-1">
                     <span className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                      {payrollDocs.length} {payrollDocs.length === 1 ? 'file' : 'files'}
+                      {driveCategoryCounts?.payroll ?? payrollDocs.length} {((driveCategoryCounts?.payroll ?? payrollDocs.length) === 1 ? 'file' : 'files')}
                     </span>
                     <button
                       type="button"
@@ -440,11 +501,10 @@ export default function ClientDashboardPage({
                 {/* Card 3: Accounting */}
                 <div
                   onClick={() => setVaultSelectedArea(vaultSelectedArea === 'accounting' ? 'all' : 'accounting')}
-                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${
-                    vaultSelectedArea === 'accounting'
-                      ? 'border-[#2B79D4] bg-sky-50/40 ring-2 ring-[#2B79D4]/60 shadow-sm'
-                      : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
-                  }`}
+                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${vaultSelectedArea === 'accounting'
+                    ? 'border-[#2B79D4] bg-sky-50/40 ring-2 ring-[#2B79D4]/60 shadow-sm'
+                    : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
+                    }`}
                 >
                   <div>
                     <span className="flex size-7 sm:size-9 items-center justify-center rounded-lg sm:rounded-xl bg-[#EDF5FD] text-[#2B79D4] mb-1.5 sm:mb-2 shadow-xs">
@@ -456,7 +516,7 @@ export default function ClientDashboardPage({
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-2.5 sm:mt-4 pt-1">
                     <span className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                      {driveAccountingCount ?? '—'} {driveAccountingCount === 1 ? 'file' : 'files'}
+                      {driveCategoryCounts?.accounting ?? driveAccountingCount ?? '—'} {((driveCategoryCounts?.accounting ?? driveAccountingCount ?? 0) === 1 ? 'file' : 'files')}
                     </span>
                     <button
                       type="button"
@@ -475,11 +535,10 @@ export default function ClientDashboardPage({
                 {/* Card 4: Correspondence */}
                 <div
                   onClick={() => setVaultSelectedArea(vaultSelectedArea === 'correspondence' ? 'all' : 'correspondence')}
-                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${
-                    vaultSelectedArea === 'correspondence'
-                      ? 'border-[#8E44AD] bg-purple-50/40 ring-2 ring-[#8E44AD]/60 shadow-sm'
-                      : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
-                  }`}
+                  className={`flex flex-col justify-between rounded-2xl border p-2.5 sm:p-3.5 shadow-xs transition-all min-h-[110px] sm:min-h-[136px] cursor-pointer ${vaultSelectedArea === 'correspondence'
+                    ? 'border-[#8E44AD] bg-purple-50/40 ring-2 ring-[#8E44AD]/60 shadow-sm'
+                    : 'border-slate-200/90 bg-white hover:border-slate-300 hover:shadow-sm'
+                    }`}
                 >
                   <div>
                     <span className="flex size-7 sm:size-9 items-center justify-center rounded-lg sm:rounded-xl bg-[#F7EEFB] text-[#8E44AD] mb-1.5 sm:mb-2 shadow-xs">
@@ -491,7 +550,7 @@ export default function ClientDashboardPage({
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-2.5 sm:mt-4 pt-1">
                     <span className="text-[11px] sm:text-xs text-slate-500 font-medium">
-                      {correspondenceDocs.length} {correspondenceDocs.length === 1 ? 'file' : 'files'}
+                      {driveCategoryCounts?.correspondence ?? correspondenceDocs.length} {((driveCategoryCounts?.correspondence ?? correspondenceDocs.length) === 1 ? 'file' : 'files')}
                     </span>
                     <button
                       type="button"
@@ -520,16 +579,25 @@ export default function ClientDashboardPage({
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm sm:text-base font-bold text-slate-900">
                           {vaultSelectedArea === 'formation'
-                            ? t3(portalLang, 'Company Documents', 'Unternehmensdokumente', 'مستندات الشركة')
+                            ? t3(portalLang, 'Formation', 'Gründungsunterlagen', 'مستندات التأسيس')
                             : vaultSelectedArea === 'payroll'
-                            ? t3(portalLang, 'Payroll Records', 'Lohnunterlagen', 'سجلات الرواتب')
-                            : vaultSelectedArea === 'accounting'
-                            ? t3(portalLang, 'Accounting Documents', 'Buchhaltungsbelege', 'مستندات المحاسبة')
-                            : vaultSelectedArea === 'correspondence'
-                            ? t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات')
-                            : t3(portalLang, 'All Vault Documents', 'Alle Archiv-Dokumente', 'جميع مستندات الخزينة')}
+                              ? t3(portalLang, 'Payroll', 'Lohnunterlagen', 'سجلات الرواتب')
+                              : vaultSelectedArea === 'accounting'
+                                ? t3(portalLang, 'Accounting', 'Buchhaltungsbelege', 'مستندات المحاسبة')
+                                : vaultSelectedArea === 'correspondence'
+                                  ? t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات')
+                                  : t3(portalLang, 'All Vault Documents', 'Alle Archiv-Dokumente', 'جميع مستندات الخزينة')}
                         </h3>
-                        <Badge tone="ok">{vaultSelectedArea === 'accounting' ? driveAccountingCount ?? '—' : vaultFilteredDocs.length} {t3(portalLang, 'files', 'Dateien', 'ملفات')}</Badge>
+                        <Badge tone="ok">
+                          {driveCategoryCounts
+                            ? vaultSelectedArea === 'all'
+                              ? driveCategoryCounts.all
+                              : driveCategoryCounts[vaultSelectedArea as keyof typeof driveCategoryCounts] ?? 0
+                            : vaultSelectedArea === 'accounting'
+                              ? driveAccountingCount ?? '—'
+                              : vaultFilteredDocs.length}{' '}
+                          {t3(portalLang, 'files', 'Dateien', 'ملفات')}
+                        </Badge>
                       </div>
                       <p className="text-xs text-slate-500">
                         {t3(portalLang, 'Search, inspect and download stored business documents', 'Dokumente im Archiv suchen, prüfen und herunterladen', 'ابحث، افحص ونزّل المستندات المخزنة في الخزينة')}
@@ -537,17 +605,19 @@ export default function ClientDashboardPage({
                     </div>
                   </div>
 
-                  {/* Quick Upload action for active area */}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenUploadForArea(vaultSelectedArea === 'all' ? 'accounting' : vaultSelectedArea)}
-                      className="flex items-center gap-1.5 rounded-xl bg-[#0B7F99] hover:bg-[#096A80] text-white px-3 py-1.5 text-xs font-bold transition shadow-xs"
-                    >
-                      <Upload className="size-3.5" />
-                      <span>{t3(portalLang, 'Upload to Vault', 'Ins Archiv hochladen', 'رفع إلى الخزينة')}</span>
-                    </button>
-                  </div>
+                  {/* Quick Upload action for active area - only show when NOT in 'all' view */}
+                  {vaultSelectedArea !== 'all' && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenUploadForArea(vaultSelectedArea)}
+                        className="flex items-center gap-1.5 rounded-xl bg-[#0B7F99] hover:bg-[#096A80] text-white px-3 py-1.5 text-xs font-bold transition shadow-xs cursor-pointer"
+                      >
+                        <Upload className="size-3.5" />
+                        <span>{t3(portalLang, 'Upload to Vault', 'Ins Archiv hochladen', 'رفع إلى الخزينة')}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Search & Area Filter Bar */}
@@ -574,21 +644,23 @@ export default function ClientDashboardPage({
 
                   <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { id: 'all', label: t3(portalLang, 'All', 'Alle', 'الكل'), count: clientDocs.length },
-                      { id: 'formation', label: t3(portalLang, 'Company', 'Firma', 'الشركة'), count: companyDocs.length },
-                      { id: 'payroll', label: t3(portalLang, 'Payroll', 'Lohn', 'الرواتب'), count: payrollDocs.length },
-                      { id: 'accounting', label: t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة'), count: driveAccountingCount ?? '—' },
-                      { id: 'correspondence', label: t3(portalLang, 'Letters', 'Briefe', 'المراسلات'), count: correspondenceDocs.length },
+                      { id: 'all', label: t3(portalLang, 'All', 'Alle', 'الكل'), count: driveCategoryCounts?.all ?? clientDocs.length },
+                      { id: 'formation', label: t3(portalLang, 'Formation', 'Gründung', 'التأسيس'), count: driveCategoryCounts?.formation ?? companyDocs.length },
+                      { id: 'payroll', label: t3(portalLang, 'Payroll', 'Lohn', 'الرواتب'), count: driveCategoryCounts?.payroll ?? payrollDocs.length },
+                      { id: 'accounting', label: t3(portalLang, 'Accounting', 'Buchhaltung', 'المحاسبة'), count: driveCategoryCounts?.accounting ?? driveAccountingCount ?? '—' },
+                      { id: 'correspondence', label: t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات'), count: driveCategoryCounts?.correspondence ?? correspondenceDocs.length },
                     ].map((chip) => (
                       <button
                         key={chip.id}
                         type="button"
-                        onClick={() => setVaultSelectedArea(chip.id as any)}
-                        className={`rounded-xl px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition ${
-                          vaultSelectedArea === chip.id
-                            ? 'bg-[#0B7F99] text-white shadow-xs font-bold'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 border border-slate-200'
-                        }`}
+                        onClick={() => {
+                          setVaultSelectedArea(chip.id as any);
+                          setVaultSelectedType('all');
+                        }}
+                        className={`rounded-xl px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition cursor-pointer ${vaultSelectedArea === chip.id
+                          ? 'bg-[#0B7F99] text-white shadow-xs font-bold'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 border border-slate-200'
+                          }`}
                       >
                         {chip.label} ({chip.count})
                       </button>
@@ -596,173 +668,18 @@ export default function ClientDashboardPage({
                   </div>
                 </div>
 
-                {/* Vault Document Table / List */}
-                {vaultSelectedArea === 'accounting' ? (
+                {/* Vault Document Table / List - Live Google Drive Files */}
+                <div className="space-y-4">
                   <AccountingDriveFilesPanel
                     clientFolder={ACCOUNTING_DRIVE_CLIENT_FOLDER}
+                    category={vaultSelectedArea}
                     search={vaultSearch}
                     onCountChange={setDriveAccountingCount}
+                    onCategoryCountsChange={setDriveCategoryCounts}
+                    onSwitchCategory={(cat) => setVaultSelectedArea(cat)}
+                    onOpenUploadWizard={(area) => handleOpenUploadForArea(area)}
                   />
-                ) : vaultFilteredDocs.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-6 sm:p-8 text-center space-y-2.5">
-                    <FolderOpen className="mx-auto size-8 text-slate-300" />
-                    <p className="text-xs font-bold text-slate-700">
-                      {vaultSearch
-                        ? t3(portalLang, 'No vault documents match your search', 'Keine Dokumente entsprechen Ihrer Suche', 'لا توجد مستندات تطابق بحثك')
-                        : t3(portalLang, 'No documents stored in this category yet', 'Noch keine Dokumente in dieser Kategorie', 'لم يتم تخزين مستندات في هذه الفئة بعد')}
-                    </p>
-                    <p className="text-[11px] text-slate-400">
-                      {vaultSearch
-                        ? t3(portalLang, 'Try searching with a different term.', 'Versuchen Sie einen anderen Suchbegriff.', 'جرّب البحث بمصطلح مختلف.')
-                        : t3(portalLang, 'Upload receipts, certificates, or payroll sheets to populate this section.', 'Laden Sie Belege, Urkunden oder Abrechnungen hoch.', 'ارفع الإيصالات أو الشهادات أو كشوف الرواتب لتعبئة هذا القسم.')}
-                    </p>
-                    {vaultSearch ? (
-                      <button
-                        type="button"
-                        onClick={() => setVaultSearch('')}
-                        className="text-xs font-bold text-[#0B7F99] hover:underline"
-                      >
-                        {t3(portalLang, 'Clear search', 'Suche löschen', 'مسح البحث')}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenUploadForArea(vaultSelectedArea === 'all' ? 'accounting' : vaultSelectedArea)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B7F99] text-white px-3 py-1.5 text-xs font-bold hover:bg-[#096A80] transition"
-                      >
-                        <Upload className="size-3.5" />
-                        <span>{t3(portalLang, 'Upload files', 'Dateien hochladen', 'رفع ملفات')}</span>
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
-                    {vaultFilteredDocs.map((doc) => {
-                      const isInvoice = ['purchase_invoice', 'sales_invoice', 'receipt'].includes(doc.category);
-                      const isBank = doc.category === 'bank_statement';
-                      const isCompany = doc.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(doc.category);
-                      const isPayroll = doc.area === 'payroll' || ['payroll', 'timesheet', 'sick_note'].includes(doc.category);
-                      const hasAction = ['action_required', 'needs_information', 'rejected', 'password_required'].includes(doc.status);
-
-                      return (
-                        <div
-                          key={doc.id}
-                          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 sm:p-3.5 hover:bg-slate-50/70 transition-colors ${
-                            hasAction ? 'bg-rose-50/30' : ''
-                          }`}
-                        >
-                          {/* File Icon & Info */}
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span
-                              className={`flex size-9 sm:size-10 shrink-0 items-center justify-center rounded-xl ${
-                                hasAction
-                                  ? 'bg-rose-100 text-rose-700 ring-2 ring-rose-300'
-                                  : isCompany
-                                  ? 'bg-amber-100 text-[#C98A2C]'
-                                  : isPayroll
-                                  ? 'bg-emerald-100 text-[#22864C]'
-                                  : isBank
-                                  ? 'bg-sky-100 text-[#2B79D4]'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {hasAction ? (
-                                <AlertTriangle className="size-4" />
-                              ) : isCompany ? (
-                                <Building2 className="size-4" />
-                              ) : isPayroll ? (
-                                <Users className="size-4" />
-                              ) : isBank ? (
-                                <Building2 className="size-4" />
-                              ) : isInvoice ? (
-                                <Receipt className="size-4" />
-                              ) : (
-                                <FileText className="size-4" />
-                              )}
-                            </span>
-
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h5 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[200px] sm:max-w-md">
-                                  {doc.name}
-                                </h5>
-                                {hasAction ? (
-                                  <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                                    Action Required
-                                  </span>
-                                ) : doc.status === 'approved' ? (
-                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                    Approved
-                                  </span>
-                                ) : (
-                                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
-                                    In Review
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
-                                {doc.fields?.counterparty && (
-                                  <span className="font-medium text-slate-700">{doc.fields.counterparty}</span>
-                                )}
-                                {doc.fields?.grossAmount && (
-                                  <span className="font-bold text-slate-900">{doc.fields.grossAmount}</span>
-                                )}
-                                {doc.fields?.documentDate && (
-                                  <span>· {doc.fields.documentDate}</span>
-                                )}
-                                {doc.sizeBytes && (
-                                  <span>· {(doc.sizeBytes / 1024).toFixed(0)} KB</span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Actions: Inspect, Download, Replace */}
-                          <div className="flex items-center gap-1.5 sm:self-center self-end shrink-0">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="rounded-lg h-7 sm:h-8 px-2 text-xs border-slate-200 text-slate-700 hover:bg-slate-100"
-                              onClick={() => setPreviewDoc(doc)}
-                              icon={<Eye className="size-3" />}
-                            >
-                              {t3(portalLang, 'Inspect', 'Prüfen', 'معاينة')}
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="rounded-lg h-7 sm:h-8 px-2 text-xs border-slate-200 text-slate-700 hover:bg-slate-100"
-                              onClick={() => {
-                                const blob = new Blob([`FinTax Vault Export\nDocument: ${doc.name}\nID: ${doc.id}\nCategory: ${doc.category}`], { type: 'text/plain' });
-                                const url = URL.createObjectURL(blob);
-                                const a = document.createElement('a');
-                                a.href = url;
-                                a.download = doc.name;
-                                a.click();
-                                URL.revokeObjectURL(url);
-                              }}
-                              icon={<Download className="size-3" />}
-                            >
-                              {t3(portalLang, 'Download', 'Herunterladen', 'تنزيل')}
-                            </Button>
-                            {hasAction && (
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                className="rounded-lg h-7 sm:h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold"
-                                onClick={() => setCorrectionModalDoc(doc)}
-                                icon={<UploadCloud className="size-3" />}
-                              >
-                                {t3(portalLang, 'Replace', 'Ersetzen', 'استبدال')}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                </div>
               </div>
 
               {/* Your tasks Section */}
@@ -878,25 +795,17 @@ export default function ClientDashboardPage({
           PAGE 3: DEDICATED UPLOAD DOCUMENTS PAGE
          ───────────────────────────────────────────────────────────── */}
       {activeTab === 'upload' && (
-        selectedUploadArea === 'accounting' ? (
-          <AccountingDriveFilesPanel
-            clientFolder={ACCOUNTING_DRIVE_CLIENT_FOLDER}
-            onCountChange={setDriveAccountingCount}
-            onBackToDashboard={() => handleTabChange('months')}
-          />
-        ) : (
-          <ClientUploadInterface
-            companyName={clientCompanyName}
-            selectedMonth={selectedMonth}
-            selectedYear={selectedFinancialYear}
-            initialArea={selectedUploadArea}
-            onUploadSuccess={(newDocs) => {
-              newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
-            }}
-            onGoToDashboard={() => handleTabChange('months')}
-            onGoToRegister={() => handleTabChange('documents')}
-          />
-        )
+        <ClientUploadInterface
+          companyName={clientCompanyName}
+          selectedMonth={selectedMonth}
+          selectedYear={selectedFinancialYear}
+          initialArea={selectedUploadArea}
+          onUploadSuccess={(newDocs) => {
+            newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+          }}
+          onGoToDashboard={() => handleTabChange('months')}
+          onGoToRegister={() => handleTabChange('documents')}
+        />
       )}
 
       {/* ─────────────────────────────────────────────────────────────

@@ -11,6 +11,8 @@ export interface DriveFile {
   uploaded_by: string | null;
   uploaded_at: string;
   content_url: string;
+  warning?: string | null;
+  document_type?: string | null;
 }
 
 interface DriveFilePage {
@@ -36,7 +38,7 @@ async function readJson<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-export async function getAccountingDriveFiles(clientFolder: string): Promise<DriveFile[]> {
+export async function getAccountingDriveFiles(clientFolder: string, category: string = 'Accounting'): Promise<DriveFile[]> {
   const files: DriveFile[] = [];
   let page = 1;
   let total = 0;
@@ -44,10 +46,12 @@ export async function getAccountingDriveFiles(clientFolder: string): Promise<Dri
   do {
     const params = new URLSearchParams({
       client_folder: clientFolder,
-      category: 'Accounting',
       page: String(page),
       page_size: '100',
     });
+    if (category && category !== 'all') {
+      params.set('category', category);
+    }
     const response = await fetch(`${backendBaseUrl}/api/files?${params.toString()}`, { cache: 'no-store' });
     const result = await readJson<DriveFilePage>(response);
     files.push(...result.items);
@@ -58,18 +62,42 @@ export async function getAccountingDriveFiles(clientFolder: string): Promise<Dri
   return files;
 }
 
-export async function uploadAccountingDriveFile(file: File, clientFolder: string): Promise<DriveFile> {
+export async function uploadAccountingDriveFile(
+  file: File,
+  clientFolder: string,
+  category: string = 'Accounting',
+  documentType?: string
+): Promise<DriveFile> {
   const form = new FormData();
   form.append('client_folder', clientFolder);
-  form.append('category', 'Accounting');
+  form.append('category', category);
   form.append('file', file);
   form.append('is_csv', String(file.name.toLowerCase().endsWith('.csv')));
+  if (documentType) {
+    form.append('document_type', documentType);
+  }
 
   const response = await fetch(`${backendBaseUrl}/api/files/upload`, {
     method: 'POST',
     body: form,
   });
   return readJson<DriveFile>(response);
+}
+
+export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
+  let response = await fetch(`${backendBaseUrl}/api/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok && response.status === 404) {
+    response = await fetch(`${backendBaseUrl}/files/${encodeURIComponent(fileId)}`, {
+      method: 'DELETE',
+    });
+  }
+  if (!response.ok && response.status !== 204) {
+    const body = await response.json().catch(() => null);
+    const message = body?.detail ?? `Delete failed (${response.status})`;
+    throw new Error(message);
+  }
 }
 
 export function driveFileContentUrl(fileId: string, download = false): string {

@@ -56,8 +56,8 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
     ? clientProfiles.find((item) => item.email === selected.clientId || item.id === selected.clientId)
     : undefined;
   const client = clientProfile ? {
-    company: 'company' in clientProfile ? clientProfile.company : clientProfile.name,
-    currency: 'currency' in clientProfile ? clientProfile.currency : 'EUR',
+    company: String('company' in clientProfile ? (clientProfile as any).company : clientProfile.name),
+    currency: String('currency' in clientProfile ? (clientProfile as any).currency : 'EUR'),
   } : selected ? { company: selected.clientId, currency: 'EUR' } : undefined;
   const analysis = analyzedPeriod ? analyzeMonth(analyzedPeriod, documents, periods) : undefined;
   const annualSummaries = useMemo(() => {
@@ -290,7 +290,7 @@ export default function MonthSubmissionsPanel({ role, userName, onOpenDocument }
         ? <ul className="divide-y divide-line/10">{filteredPeriods.map((period) => {
           const itemClient = clientProfiles.find((entry) => entry.email === period.clientId || entry.id === period.clientId);
           const itemClientName = itemClient
-            ? 'company' in itemClient ? itemClient.company : itemClient.name
+            ? String('company' in itemClient ? (itemClient as any).company : itemClient.name)
             : period.clientId;
           const periodDocumentCount = documents.filter((document) =>
             period.documentIds.includes(document.id) || document.periodId === period.id,

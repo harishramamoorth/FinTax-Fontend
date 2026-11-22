@@ -39,11 +39,14 @@ import {
   SlidersHorizontal,
   RefreshCw,
   FileCheck2,
+  Trash2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import { usePortalLanguage, localizeMonthName, portalCategory } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import { deleteAccountingDriveFile } from '@/services/driveFiles';
 
 export type WorkflowStageKey =
   | 'intake_drive'
@@ -525,6 +528,24 @@ export default function ClientDocumentRegister({
   onBack,
 }: ClientDocumentRegisterProps) {
   const portalLang = usePortalLanguage((state) => state.language) || 'en';
+  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
+
+  const handleDeleteDoc = async (doc: DemoDocument) => {
+    if (!window.confirm(t3(portalLang, `Delete "${doc.name}"?`, `"${doc.name}" löschen?`, `هل تريد حذف "${doc.name}"؟`))) {
+      return;
+    }
+    try {
+      try {
+        await deleteAccountingDriveFile(doc.id);
+      } catch (err) {
+        console.warn('Backend file delete info (demo doc):', err);
+      }
+      deleteDocument(doc.id);
+    } catch (e) {
+      console.error('Delete failed:', e);
+    }
+  };
+
   const documents = useMemo(
     () => providedDocuments,
     [providedDocuments],
@@ -1381,6 +1402,7 @@ The original file is not available in this browser session.
                     onPreview={() => setPreviewDoc(doc)}
                     onDownload={() => handleDownload(doc)}
                     onReplace={() => onReplaceDocument?.(doc)}
+                    onDelete={() => handleDeleteDoc(doc)}
                   />
                 ))}
               </div>
@@ -1400,6 +1422,7 @@ The original file is not available in this browser session.
                 onPreview={() => setPreviewDoc(doc)}
                 onDownload={() => handleDownload(doc)}
                 onReplace={() => onReplaceDocument?.(doc)}
+                onDelete={() => handleDeleteDoc(doc)}
               />
             ))}
           </div>
@@ -1773,6 +1796,7 @@ function DocumentRow({
   onPreview,
   onDownload,
   onReplace,
+  onDelete,
 }: {
   doc: DemoDocument;
   companyName: string;
@@ -1780,6 +1804,7 @@ function DocumentRow({
   onPreview: () => void;
   onDownload: () => void;
   onReplace: () => void;
+  onDelete?: () => void;
 }) {
   const wf = getDocumentWorkflowInfo(doc, companyName);
   const isInvoice = ['purchase_invoice', 'sales_invoice', 'receipt'].includes(doc.category);
@@ -1800,10 +1825,15 @@ function DocumentRow({
         </span>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h4 className="text-xs font-bold text-slate-900 truncate max-w-full sm:max-w-md">
               {doc.name}
             </h4>
+            {(doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)) && (
+              <span className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                🏷️ {doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)}
+              </span>
+            )}
             {doc.fields?.reference && (
               <span className="hidden sm:inline-block font-mono text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.2 rounded">
                 #{doc.fields.reference}
@@ -1901,6 +1931,17 @@ function DocumentRow({
           >
             <Download className="size-3.5" />
           </button>
+
+          {onDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              className="grid size-8 place-items-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition"
+              title={t3(portalLang, 'Delete Document', 'Dokument löschen', 'حذف المستند')}
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </div>

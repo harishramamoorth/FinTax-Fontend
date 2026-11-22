@@ -37,6 +37,7 @@ export interface DemoDocument {
   name: string;
   category: DemoCategory;
   area?: 'formation' | 'payroll' | 'accounting' | 'correspondence';
+  documentType?: string;
   previousVersions?: { id: string; name: string; uploadedAt: string; sizeBytes: number }[];
   periodId?: string;
   folder?: string;
