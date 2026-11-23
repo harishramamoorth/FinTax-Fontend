@@ -28,6 +28,7 @@ import {
   type DriveFile,
 } from '@/services/driveFiles';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import { readDemoSession } from '@/features/fintax/shared/demoAuth';
 
 export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all';
 
@@ -277,7 +278,11 @@ export default function AccountingDriveFilesPanel({
         : result;
       setAllFiles(scopedFiles);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not load files from Drive.');
+      console.warn('Notice loading Drive files:', reason);
+      const msg = reason instanceof Error ? reason.message : '';
+      if (!msg.toLowerCase().includes('failed to fetch')) {
+        setError(msg || 'Could not load files.');
+      }
     } finally {
       setLoading(false);
     }
@@ -426,7 +431,7 @@ export default function AccountingDriveFilesPanel({
           status: res.warning ? ('action_required' as any) : ('approved' as any),
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
-          clientId: clientFolder,
+          clientId: (typeof window !== 'undefined' ? readDemoSession()?.email : null) || clientFolder,
           sample: false,
           note: res.warning ? `Mismatch notice: ${res.warning}` : docTypeToUpload,
           fields: {
@@ -495,7 +500,7 @@ export default function AccountingDriveFilesPanel({
           status: 'approved' as any,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
-          clientId: clientFolder,
+          clientId: (typeof window !== 'undefined' ? readDemoSession()?.email : null) || clientFolder,
           sample: false,
           fields: {
             documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,

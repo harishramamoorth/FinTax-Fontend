@@ -213,12 +213,17 @@ export default function ClientDashboardPage({
   const clientDocs = useMemo(() => {
     const normEmail = (activeClientEmail || session?.email || '').toLowerCase().trim();
     const normUser = (activeClient.company || activeClient.name || session?.userName || '').toLowerCase().trim();
+    const normFolder = (resolvedClientFolder || session?.clientFolder || '').toLowerCase().trim();
     return allDocuments.filter((d) => {
       if (!d.clientId) return false;
       const docOwner = d.clientId.toLowerCase().trim();
-      return docOwner === normEmail || (normUser && docOwner === normUser);
+      return (
+        docOwner === normEmail ||
+        (normUser && docOwner === normUser) ||
+        (normFolder && docOwner === normFolder)
+      );
     });
-  }, [allDocuments, activeClientEmail, session, activeClient]);
+  }, [allDocuments, activeClientEmail, session, activeClient, resolvedClientFolder]);
 
   const processing = clientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
   const attention = clientDocs.filter((d) => ['needs_information', 'rejected', 'action_required', 'password_required'].includes(d.status));

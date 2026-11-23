@@ -37,8 +37,13 @@ export function documentsVisibleTo(
       const normActorName = (actorName || '').toLowerCase().trim();
       const normDocClient = document.clientId.toLowerCase().trim();
 
-      // Direct client match by email, id, or username
-      if (normDocClient === normActorId || (normActorName && normDocClient === normActorName)) {
+      // Direct client match by email, id, username, or folder slug
+      if (
+        normDocClient === normActorId ||
+        (normActorName && normDocClient === normActorName) ||
+        (normActorId && normDocClient.includes(normActorId)) ||
+        (normActorName && normDocClient.includes(normActorName))
+      ) {
         return true;
       }
 
