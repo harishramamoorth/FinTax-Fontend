@@ -92,7 +92,7 @@ export default function AdminWorkflowDashboard({
     if (saved) {
       try {
         const accounts = JSON.parse(saved) as DemoClientAccount[];
-        return accounts.filter((account) => !account.email.toLowerCase().endsWith('@fintax.demo'));
+        return accounts.filter((account) => !account.email || !account.email.toLowerCase().endsWith('@fintax.demo'));
       } catch {}
     }
     return [];
@@ -122,9 +122,31 @@ export default function AdminWorkflowDashboard({
         } as any));
 
         setClientAccounts((prev) => {
-          const merged = [...mapped];
+          // Preserve passwords from previous store
+          const passMap = new Map<string, string>();
           for (const p of prev) {
-            if (!merged.some((m) => m.email.toLowerCase() === p.email.toLowerCase())) {
+            const pass = (p as any).password;
+            if (pass) {
+              if (p.id) passMap.set(p.id, pass);
+              if (p.email) passMap.set(p.email.toLowerCase(), pass);
+              if ((p as any).username) passMap.set((p as any).username.toLowerCase(), pass);
+            }
+          }
+
+          const merged: DemoClientAccount[] = mapped.map((m) => ({
+            ...m,
+            password: (m as any).password || passMap.get(m.id) || (m.email ? passMap.get(m.email.toLowerCase()) : undefined) || ((m as any).username ? passMap.get((m as any).username.toLowerCase()) : undefined) || 'FinTax#2026!',
+          } as any));
+
+          for (const p of prev) {
+            const pEmail = (p.email || '').toLowerCase().trim();
+            const pUser = ((p as any).username || '').toLowerCase().trim();
+            const exists = merged.some((m) => {
+              const mEmail = (m.email || '').toLowerCase().trim();
+              const mUser = ((m as any).username || '').toLowerCase().trim();
+              return (pEmail && mEmail === pEmail) || (pUser && mUser === pUser) || m.id === p.id;
+            });
+            if (!exists) {
               merged.push(p);
             }
           }

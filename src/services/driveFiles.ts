@@ -166,24 +166,38 @@ export interface CreateClientAccountPayload {
 }
 
 export async function createBackendClientAccount(payload: CreateClientAccountPayload): Promise<BackendClientAccount> {
-  const response = await fetch(`${backendBaseUrl}/api/clients`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return readJson<BackendClientAccount>(response);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(`${backendBaseUrl}/api/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return await readJson<BackendClientAccount>(response);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function updateBackendClientAccount(
   clientId: string,
   payload: Partial<CreateClientAccountPayload>,
 ): Promise<BackendClientAccount> {
-  const response = await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return readJson<BackendClientAccount>(response);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    return await readJson<BackendClientAccount>(response);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function deleteBackendClientAccount(clientId: string): Promise<void> {
@@ -193,8 +207,17 @@ export async function deleteBackendClientAccount(clientId: string): Promise<void
 }
 
 export async function getBackendClientAccounts(): Promise<BackendClientAccount[]> {
-  const response = await fetch(`${backendBaseUrl}/api/clients`, { cache: 'no-store' });
-  return readJson<BackendClientAccount[]>(response);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const response = await fetch(`${backendBaseUrl}/api/clients`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return await readJson<BackendClientAccount[]>(response);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function backendClientLogin(credentials: {
@@ -216,15 +239,22 @@ export async function backendClientLogin(credentials: {
     currency: string;
   };
 }> {
-  const response = await fetch(`${backendBaseUrl}/api/auth/client-login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(credentials),
-  });
-  const data = await readJson<any>(response);
-  const jwt = data?.access_token || data?.token;
-  if (jwt) {
-    setClientAuthToken(jwt);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(`${backendBaseUrl}/api/auth/client-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(credentials),
+      signal: controller.signal,
+    });
+    const data = await readJson<any>(response);
+    const jwt = data?.access_token || data?.token;
+    if (jwt) {
+      setClientAuthToken(jwt);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }
