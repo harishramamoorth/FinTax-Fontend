@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { readDemoSession } from '@/features/fintax/shared/demoAuth';
+import { readDemoSession, saveDemoSession } from '@/features/fintax/shared/demoAuth';
 import RoleLoginPage from '@/features/fintax/shared/RoleLoginPage';
 
 export default function RootPage() {
@@ -31,6 +31,7 @@ export default function RootPage() {
         else router.push('/admin/super-admin');
       }}
       onLogin={(newSession) => {
+        saveDemoSession(newSession);
         if (newSession.role === 'client') router.replace('/client/dashboard');
         else if (newSession.role === 'staff') router.replace('/staff/dashboard');
         else router.replace('/admin/dashboard');

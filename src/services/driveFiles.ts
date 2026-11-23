@@ -124,7 +124,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
       const raw = safeStorage.getItem(localKey);
       if (raw) {
         const parsed = JSON.parse(raw) as DriveFile[];
-        return parsed.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+        return parsed.filter((f) => !f.is_csv);
       }
     } catch {}
     return [];
@@ -161,8 +161,8 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
 
     clearTimeout(timer);
 
-    // Clean any legacy mock seed files or CSV export artifacts
-    const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+    // Clean any CSV export artifacts from document vault
+    const cleanFiles = files.filter((f) => !f.is_csv);
 
     // Only keep recent optimistic uploads (within last 20s) that haven't propagated to backend yet
     const now = Date.now();
@@ -170,7 +170,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
     const existingNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
     const existingIds = new Set(cleanFiles.map((f) => f.id));
     for (const lf of local) {
-      if (lf.uploaded_by === 'FinTax Seed' || lf.is_csv) continue;
+      if (lf.is_csv) continue;
       const uploadTime = new Date(lf.uploaded_at).getTime();
       const isRecent = !Number.isNaN(uploadTime) && now - uploadTime < 20000;
       if (isRecent && !existingIds.has(lf.id) && !existingNames.has((lf.filename || '').trim().toLowerCase())) {

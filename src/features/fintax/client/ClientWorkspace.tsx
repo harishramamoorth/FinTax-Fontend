@@ -117,12 +117,16 @@ export default function ClientWorkspace({
 
   const [liveVaultCount, setLiveVaultCount] = useState<number | null>(() => {
     try {
-      const folderToUse = clientFolder || (activeClientEmail === 'client@fintax.demo' ? '07_002_haris' : '');
+      const folderToUse = clientFolder || (
+        activeClientEmail === 'client@fintax.demo' ? '07_002_haris'
+        : activeClientEmail === 'fin@fintax.client' ? '05_004_fin'
+        : '07_002_haris'
+      );
       if (folderToUse) {
         const raw = safeStorage.getItem(`fintax-drive-files-${folderToUse}`);
         if (raw) {
           const files = JSON.parse(raw) as { filename?: string; uploaded_by?: string; is_csv?: boolean }[];
-          const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+          const cleanFiles = files.filter((f) => !f.is_csv);
           const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
           return uniqueNames.size;
         }
@@ -133,12 +137,16 @@ export default function ClientWorkspace({
 
   useEffect(() => {
     let active = true;
-    const folderToUse = clientFolder || (activeClientEmail === 'client@fintax.demo' ? '07_002_haris' : '');
+    const folderToUse = clientFolder || (
+      activeClientEmail === 'client@fintax.demo' ? '07_002_haris'
+      : activeClientEmail === 'fin@fintax.client' ? '05_004_fin'
+      : '07_002_haris'
+    );
     if (folderToUse) {
       getAccountingDriveFiles(folderToUse, 'all')
         .then((files) => {
           if (active && files) {
-            const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+            const cleanFiles = files.filter((f) => !f.is_csv);
             const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
             setLiveVaultCount(uniqueNames.size);
           }

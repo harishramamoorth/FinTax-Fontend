@@ -218,20 +218,20 @@ export default function ClientDashboardPage({
       const raw = safeStorage.getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw) as DriveFile[];
-        return parsed.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+        return parsed.filter((f) => !f.is_csv);
       }
     } catch {}
     return [];
   });
 
-  // Purge any stale mock seed files from client safeStorage
+  // Ensure client safeStorage cache is synchronized without CSV artifacts
   useEffect(() => {
     try {
       const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
       const raw = safeStorage.getItem(key);
       if (raw) {
         const files: DriveFile[] = JSON.parse(raw);
-        const cleaned = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+        const cleaned = files.filter((f) => !f.is_csv);
         if (cleaned.length !== files.length) {
           safeStorage.setItem(key, JSON.stringify(cleaned));
           setLiveVaultFiles(cleaned);
@@ -351,7 +351,10 @@ export default function ClientDashboardPage({
     }
 
     const cleanClientDocs = clientDocs.filter((d) => !d.sample);
-    return deduplicate(cleanClientDocs);
+    if (cleanClientDocs.length > 0) {
+      return deduplicate(cleanClientDocs);
+    }
+    return deduplicate(clientDocs);
   }, [liveVaultFiles, clientDocs, activeClientEmail, clientCompanyName, session, resolvedClientFolder]);
 
   const processing = syncedClientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
