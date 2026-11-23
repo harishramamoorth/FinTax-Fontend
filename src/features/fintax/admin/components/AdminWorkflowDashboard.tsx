@@ -30,6 +30,9 @@ import {
   UserCheck,
   X,
   Loader2,
+  FileText,
+  Download,
+  ExternalLink,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoClientAccount } from '../../shared/demoAccounts';
@@ -41,7 +44,10 @@ import {
   updateBackendClientAccount,
   deleteBackendClientAccount,
   getBackendClientAccounts,
+  getAccountingDriveFiles,
+  driveFileContentUrl,
   type BackendClientAccount,
+  type DriveFile,
 } from '@/services/driveFiles';
 
 interface StaffPermission {
@@ -92,7 +98,7 @@ export default function AdminWorkflowDashboard({
     if (saved) {
       try {
         const accounts = JSON.parse(saved) as DemoClientAccount[];
-        return accounts.filter((account) => !account.email || !account.email.toLowerCase().endsWith('@fintax.demo'));
+        return accounts;
       } catch {}
     }
     return [];
@@ -101,6 +107,16 @@ export default function AdminWorkflowDashboard({
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [creatingClientLoading, setCreatingClientLoading] = useState(false);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+
+  // Document counts per client folder / email / id
+  const [clientFileCounts, setClientFileCounts] = useState<Record<string, number>>({});
+  const [viewingDocsClient, setViewingDocsClient] = useState<{
+    company: string;
+    folder: string;
+    email?: string;
+    files: DriveFile[];
+  } | null>(null);
+  const [loadingClientDocs, setLoadingClientDocs] = useState(false);
 
   // Load real clients from backend database
   React.useEffect(() => {
@@ -173,6 +189,116 @@ export default function AdminWorkflowDashboard({
       active = false;
     };
   }, []);
+
+  // Load real Google Drive & Database file counts for each client account
+  React.useEffect(() => {
+    let active = true;
+    if (!clientAccounts || clientAccounts.length === 0) return;
+
+    clientAccounts.forEach(async (c) => {
+      const anyC = c as any;
+      const advId = String(anyC.advisorId || anyC.advisor_id || '7').replace(/^0+/, '').padStart(2, '0');
+      const cleanName = (anyC.username || anyC.company || c.name || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
+      const rawFolder = anyC.client_folder || anyC.clientFolder || (c.email === 'client@fintax.demo' ? '07_002_haris' : `${advId}_005_${cleanName}`);
+      const folder = rawFolder.replace(/^clientauth\/?/, '');
+
+      if (!folder) return;
+
+      try {
+        const files = await getAccountingDriveFiles(folder, 'all');
+        if (active && files) {
+          setClientFileCounts((prev) => ({
+            ...prev,
+            [c.id]: files.length,
+            [folder]: files.length,
+            [rawFolder]: files.length,
+            [(c.email || '').toLowerCase()]: files.length,
+            [(anyC.username || '').toLowerCase()]: files.length,
+          }));
+        }
+      } catch {
+        try {
+          const raw = safeStorage.getItem(`fintax-drive-files-${folder}`);
+          if (raw) {
+            const arr = JSON.parse(raw);
+            if (Array.isArray(arr) && active) {
+              setClientFileCounts((prev) => ({
+                ...prev,
+                [folder]: arr.length,
+                [c.id]: arr.length,
+              }));
+            }
+          }
+        } catch {}
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [clientAccounts]);
+
+  const handleViewClientDocuments = async (client: DemoClientAccount, folder: string) => {
+    setLoadingClientDocs(true);
+    const anyC = client as any;
+    try {
+      const files = await getAccountingDriveFiles(folder, 'all');
+      const matchedDemoDocs = documents.filter((d) => {
+        const anyD = d as any;
+        return (
+          (d.clientId && (d.clientId === client.email || d.clientId === client.id || d.clientId === folder)) ||
+          (anyD.company && anyD.company.toLowerCase() === (client.company || '').toLowerCase())
+        );
+      });
+
+      const fileNames = new Set(files.map((f) => (f.filename || '').toLowerCase()));
+      const extraDocs: DriveFile[] = matchedDemoDocs
+        .filter((d) => !fileNames.has((d.name || '').toLowerCase()))
+        .map((d) => {
+          const anyD = d as any;
+          return {
+            id: d.id,
+            client_folder: folder,
+            filename: d.name,
+            category:
+              anyD.area === 'formation'
+                ? 'Formation'
+                : anyD.area === 'payroll'
+                ? 'Payroll'
+                : anyD.area === 'correspondence'
+                ? 'Correspondence'
+                : 'Accounting',
+            year: 2026,
+            month: 2,
+            is_csv: false,
+            mime_type: anyD.mimeType || 'application/pdf',
+            size_bytes: anyD.sizeBytes || 524288,
+            uploaded_by: 'Demo Session',
+            uploaded_at: anyD.uploadedAt || d.createdAt || new Date().toISOString(),
+            content_url: driveFileContentUrl(d.id, false),
+            warning: null,
+            document_type: d.category || 'Document',
+          };
+        });
+
+      const allCombined = [...files, ...extraDocs];
+      setViewingDocsClient({
+        company: client.company || client.name,
+        email: client.email,
+        folder,
+        files: allCombined,
+      });
+    } catch {
+      setViewingDocsClient({
+        company: client.company || client.name,
+        email: client.email,
+        folder,
+        files: [],
+      });
+    } finally {
+      setLoadingClientDocs(false);
+    }
+  };
 
   // New Client Form state
   const [newCompany, setNewCompany] = useState('');
@@ -683,14 +809,48 @@ export default function AdminWorkflowDashboard({
 
           <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {clientAccounts.map((client) => {
-              const docCount = documents.filter((d) => d.clientId === client.email).length;
               const anyClient = client as any;
               const pw = anyClient.password || anyClient.password_hash || 'FinTax@2026';
               const username = anyClient.username || client.name;
               const isPwRevealed = Boolean(revealedPasswords[client.id]);
               const advId = String(anyClient.advisorId || anyClient.advisor_id || '7').replace(/^0+/, '').padStart(2, '0');
               const cleanName = (anyClient.username || anyClient.company || client.name || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
-              const displayFolder = anyClient.client_folder || anyClient.clientFolder || `${advId}_005_${cleanName}`;
+              const rawFolder = anyClient.client_folder || anyClient.clientFolder || (client.email === 'client@fintax.demo' ? '07_002_haris' : `${advId}_005_${cleanName}`);
+              const displayFolder = rawFolder.replace(/^clientauth\/?/, '');
+
+              // Live doc count from Google Drive & Database, local cache, or session documents
+              const localCachedCount = (() => {
+                try {
+                  const raw = safeStorage.getItem(`fintax-drive-files-${displayFolder}`);
+                  if (raw) {
+                    const arr = JSON.parse(raw);
+                    if (Array.isArray(arr)) return arr.length;
+                  }
+                } catch {}
+                return 0;
+              })();
+
+              const clientEmailLower = (client.email || '').toLowerCase().trim();
+              const clientDocMatches = documents.filter((d) => {
+                const anyD = d as any;
+                if (!d.clientId && !anyD.company) return false;
+                const owner = (d.clientId || '').toLowerCase().trim();
+                const comp = (anyD.company || '').toLowerCase().trim();
+                return (
+                  owner === clientEmailLower ||
+                  owner === client.id.toLowerCase() ||
+                  owner === displayFolder.toLowerCase() ||
+                  (comp && comp === (client.company || '').toLowerCase().trim())
+                );
+              });
+
+              const liveCount =
+                clientFileCounts[displayFolder] ??
+                clientFileCounts[rawFolder] ??
+                clientFileCounts[client.id] ??
+                clientFileCounts[clientEmailLower] ??
+                0;
+              const docCount = Math.max(liveCount, localCachedCount, clientDocMatches.length);
 
               return (
                 <div key={client.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex flex-col justify-between hover:border-slate-300 transition-all">
@@ -765,9 +925,20 @@ export default function AdminWorkflowDashboard({
                       </div>
 
                       {/* Documents */}
-                      <div className="flex justify-between">
+                      <div className="flex items-center justify-between">
                         <span className="text-slate-400">Stored Documents:</span>
-                        <span className="font-bold text-indigo-700">{docCount} files</span>
+                        <button
+                          type="button"
+                          onClick={() => handleViewClientDocuments(client, displayFolder)}
+                          className="font-bold text-indigo-700 hover:text-indigo-900 flex items-center gap-1.5 cursor-pointer text-xs group transition-colors"
+                          title="Click to view and inspect all stored documents in Google Drive / Database"
+                        >
+                          <span className="group-hover:underline">{docCount} {docCount === 1 ? 'file' : 'files'}</span>
+                          <span className="text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-semibold group-hover:bg-indigo-100 flex items-center gap-1">
+                            <FolderOpen className="size-3" />
+                            View
+                          </span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1222,6 +1393,142 @@ export default function AdminWorkflowDashboard({
                   </Button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+
+        {/* VIEW CLIENT STORED DOCUMENTS MODAL */}
+        {viewingDocsClient && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl border border-slate-100 max-h-[85vh] flex flex-col space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200">
+                    <FolderOpen className="size-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-slate-900 truncate">{viewingDocsClient.company}</h3>
+                      <span className="text-[10px] bg-sky-50 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full font-mono font-semibold">
+                        clientauth/{viewingDocsClient.folder}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {viewingDocsClient.files.length} stored {viewingDocsClient.files.length === 1 ? 'document' : 'documents'} in Google Drive &amp; Database vault
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingDocsClient(null)}
+                  className="grid size-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+
+              {/* Document list */}
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[160px] max-h-[50vh]">
+                {loadingClientDocs ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
+                    <Loader2 className="size-6 animate-spin text-indigo-600" />
+                    <p className="text-xs font-semibold">Loading documents from Google Drive &amp; Database…</p>
+                  </div>
+                ) : viewingDocsClient.files.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-slate-400 text-center px-4">
+                    <FileText className="size-10 text-slate-300 mb-2 stroke-[1.5]" />
+                    <p className="text-sm font-bold text-slate-700">No stored documents found</p>
+                    <p className="text-xs text-slate-400 max-w-sm mt-1">
+                      Documents uploaded by this client or synced to Google Drive folder <code className="font-mono text-indigo-600">clientauth/{viewingDocsClient.folder}</code> will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  viewingDocsClient.files.map((file) => {
+                    const sizeFormatted = file.size_bytes
+                      ? file.size_bytes > 1024 * 1024
+                        ? `${(file.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.round(file.size_bytes / 1024)} KB`
+                      : 'PDF';
+                    const dateFormatted = file.uploaded_at
+                      ? new Date(file.uploaded_at).toLocaleDateString()
+                      : 'Active';
+
+                    return (
+                      <div
+                        key={file.id}
+                        className="flex items-center justify-between p-3 rounded-xl border border-slate-100 bg-slate-50/70 hover:bg-white hover:border-indigo-200 transition-all gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-white border border-slate-200 text-indigo-600 shadow-xs">
+                            <FileText className="size-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-800 truncate" title={file.filename}>
+                              {file.filename}
+                            </p>
+                            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500">
+                              <span className="font-semibold text-indigo-600 bg-indigo-50 px-1.5 py-0.2 rounded text-[10px]">
+                                {file.category || 'Accounting'}
+                              </span>
+                              {file.document_type && (
+                                <span className="text-[10px] text-slate-600 bg-slate-200/60 px-1.5 py-0.2 rounded">
+                                  {file.document_type}
+                                </span>
+                              )}
+                              <span>•</span>
+                              <span>{sizeFormatted}</span>
+                              <span>•</span>
+                              <span>{dateFormatted}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <a
+                            href={driveFileContentUrl(file.id, false)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 bg-white hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 rounded-lg flex items-center gap-1 transition-colors"
+                            title="Preview document"
+                          >
+                            <Eye className="size-3" />
+                            View
+                          </a>
+                          <a
+                            href={driveFileContentUrl(file.id, true)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg flex items-center gap-1 transition-colors"
+                            title="Download file"
+                          >
+                            <Download className="size-3" />
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs text-slate-500">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
+                  <ShieldCheck className="size-3.5 text-emerald-600" />
+                  Synced with Google Drive &amp; Database
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setViewingDocsClient(null)}
+                  className="rounded-xl font-bold text-xs"
+                >
+                  Close
+                </Button>
+              </div>
             </motion.div>
           </div>
         )}
