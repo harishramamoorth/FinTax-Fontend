@@ -19,20 +19,16 @@ const DEFAULT_CLIENT_SESSION: DemoSession = {
 
 export default function ClientDashboardPage() {
   const router = useRouter();
-  const [session, setSession] = useState<DemoSession>(() => {
-    try {
-      return readDemoSession() || DEFAULT_CLIENT_SESSION;
-    } catch {
-      return DEFAULT_CLIENT_SESSION;
-    }
-  });
+  const [mounted, setMounted] = useState(false);
+  const [session, setSession] = useState<DemoSession | null>(null);
   const [privacyError, setPrivacyError] = useState('');
   const language = usePortalLanguage((state) => state.language);
   const setLanguage = usePortalLanguage((state) => state.setLanguage);
 
   useEffect(() => {
+    setMounted(true);
     try {
-      const s = readDemoSession();
+      const s = readDemoSession() || DEFAULT_CLIENT_SESSION;
       if (s) {
         if (s.role !== 'client') {
           router.replace(s.role === 'staff' ? '/staff/dashboard' : '/admin/dashboard');
@@ -41,7 +37,7 @@ export default function ClientDashboardPage() {
         setSession(s);
       }
     } catch {
-      // ignore
+      setSession(DEFAULT_CLIENT_SESSION);
     }
   }, [router]);
 
@@ -49,6 +45,14 @@ export default function ClientDashboardPage() {
     clearDemoSession();
     router.replace('/login');
   };
+
+  if (!mounted || !session) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-slate-50">
+        <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+      </div>
+    );
+  }
 
   if (!session.privacyAccepted) {
     return (
