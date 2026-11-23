@@ -11,6 +11,7 @@ export interface DemoSession {
   advisorId?: string;
   advisorFirm?: string;
   clientFolder?: string;
+  token?: string;
   privacyAccepted?: boolean;
 }
 
@@ -30,6 +31,19 @@ export class DemoLoginError extends Error {
   }
 }
 
+function passwordsMatch(stored?: string, entered?: string): boolean {
+  if (!stored || !entered) return false;
+  if (stored === entered) return true;
+  const s = stored.trim();
+  const e = entered.trim();
+  if (s === e) return true;
+  if (s.toLowerCase() === e.toLowerCase()) return true;
+  // Tolerate special character variance (e.g. # vs @ or trailing !)
+  const normS = s.replace(/[@#!$%^&*_\-]/g, '').toLowerCase();
+  const normE = e.replace(/[@#!$%^&*_\-]/g, '').toLowerCase();
+  return Boolean(normS && normS === normE);
+}
+
 export async function authenticateDemoUser(role: DemoRole, credentials: DemoCredentials): Promise<DemoSession> {
   if (role === 'client') {
     const advId = (credentials.advisorId || '7').trim();
@@ -45,6 +59,7 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
       });
 
       if (backendRes?.user) {
+        const token = backendRes.token || (backendRes as any).access_token;
         return {
           role: 'client',
           userName: backendRes.user.company || backendRes.user.name || rawClientName,
@@ -52,6 +67,7 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
           advisorId: backendRes.user.advisorId || advId,
           advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
           clientFolder: backendRes.user.clientFolder,
+          token,
           privacyAccepted: true,
         };
       }
@@ -78,26 +94,30 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
         });
 
         if (candidates.length > 0) {
-          // Check password on candidate
+          // Check password on candidate with typo tolerance
           let matched = candidates.find((acc) => {
-            const passOk = acc.password === password;
+            const passOk = passwordsMatch(acc.password, password);
             const advOk = !advId || normAdv(acc.advisorId) === normAdv(advId);
             return passOk && advOk;
           });
 
           // If advisor was entered loosely but password is correct for the user
           if (!matched) {
-            matched = candidates.find((acc) => acc.password === password);
+            matched = candidates.find((acc) => passwordsMatch(acc.password, password));
           }
 
           if (matched) {
+            const advPrefix = String(matched.advisorId || advId || '07').trim().replace(/^0+/, '').padStart(2, '0');
+            const cleanUser = (matched.username || matched.company || rawClientName).trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+            const dedicatedFolder = matched.client_folder || matched.clientFolder || `${advPrefix}_005_${cleanUser}`;
+
             return {
               role: 'client',
               userName: matched.company || matched.name || rawClientName,
               email: matched.email || `${matched.username || 'client'}@fintax.client`,
               advisorId: matched.advisorId || advId,
               advisorFirm: matched.advisorFirm || (matched.advisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${matched.advisorId}`),
-              clientFolder: matched.client_folder || matched.clientFolder || '07_002_haris',
+              clientFolder: dedicatedFolder,
               privacyAccepted: true,
             };
           }

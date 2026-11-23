@@ -135,11 +135,24 @@ export default function ClientDashboardPage({
   onTabChange: onTabChangeProp,
 }: ClientDashboardPageProps) {
   const session = typeof window !== 'undefined' ? readDemoSession() : null;
-  const resolvedClientFolder =
-    clientFolder?.trim() ||
-    session?.clientFolder?.trim() ||
-    process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() ||
-    '07_002_haris';
+  const resolvedClientFolder = useMemo(() => {
+    if (clientFolder && clientFolder.trim()) return clientFolder.trim();
+    if (session?.clientFolder && session.clientFolder.trim()) return session.clientFolder.trim();
+
+    // If logged in as client, strictly isolate to their own folder and never default to other clients
+    if (session?.role === 'client') {
+      const adv = (session.advisorId || advisorId || '07').replace(/^0+/, '').padStart(2, '0');
+      const normEmail = (activeClientEmail || session.email || '').toLowerCase().trim();
+      const normUser = (session.userName || activeClient.name || activeClient.company || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
+      // Only legacy demo uses 07_002_haris
+      if (normEmail === 'client@fintax.demo' || normUser.includes('muster') || normUser.includes('haris')) {
+        return '07_002_haris';
+      }
+      return `${adv}_005_${normUser}`;
+    }
+
+    return process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
+  }, [clientFolder, session, advisorId, activeClientEmail, activeClient]);
   const [internalTab, setInternalTab] = useState<ClientDashboardTab>('months');
   const activeTab = activeTabProp ?? internalTab;
   const handleTabChange = (tab: ClientDashboardTab) => {
@@ -197,7 +210,15 @@ export default function ClientDashboardPage({
   const selectedFinancialYear = String(selectedPeriodDate.getFullYear());
 
   const clientCompanyName = activeClient.company || activeClient.name || 'Your company';
-  const clientDocs = allDocuments.filter((d) => d.clientId === activeClientEmail || !d.clientId);
+  const clientDocs = useMemo(() => {
+    const normEmail = (activeClientEmail || session?.email || '').toLowerCase().trim();
+    const normUser = (activeClient.company || activeClient.name || session?.userName || '').toLowerCase().trim();
+    return allDocuments.filter((d) => {
+      if (!d.clientId) return false;
+      const docOwner = d.clientId.toLowerCase().trim();
+      return docOwner === normEmail || (normUser && docOwner === normUser);
+    });
+  }, [allDocuments, activeClientEmail, session, activeClient]);
 
   const processing = clientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
   const attention = clientDocs.filter((d) => ['needs_information', 'rejected', 'action_required', 'password_required'].includes(d.status));

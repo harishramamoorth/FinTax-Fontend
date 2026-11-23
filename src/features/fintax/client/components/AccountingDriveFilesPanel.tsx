@@ -272,7 +272,10 @@ export default function AccountingDriveFilesPanel({
     setError('');
     try {
       const result = await getAccountingDriveFiles(clientFolder, 'all');
-      setAllFiles(result);
+      const scopedFiles = clientFolder
+        ? result.filter((f) => !f.client_folder || f.client_folder.toLowerCase() === clientFolder.toLowerCase())
+        : result;
+      setAllFiles(scopedFiles);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not load files from Drive.');
     } finally {

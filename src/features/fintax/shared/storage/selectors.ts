@@ -29,12 +29,35 @@ export function documentsVisibleTo(
   actorAliases: string[] = [],
 ): DemoDocument[] {
   return documents.filter((document) => {
-    if (!document.clientId) return role !== 'client';
     if (role === 'admin') return true;
-    if (role === 'staff' && document.clientSaved === false) return false;
-    if (role === 'staff' && document.assignedStaffId) return [actorId, actorName, ...actorAliases].includes(document.assignedStaffId);
-    const client = demoClientById(document.clientId);
-    return client ? canAccessClientData(role, actorName, client) : false;
+    if (!document.clientId) return role !== 'client';
+
+    if (role === 'client') {
+      const normActorId = (actorId || '').toLowerCase().trim();
+      const normActorName = (actorName || '').toLowerCase().trim();
+      const normDocClient = document.clientId.toLowerCase().trim();
+
+      // Direct client match by email, id, or username
+      if (normDocClient === normActorId || (normActorName && normDocClient === normActorName)) {
+        return true;
+      }
+
+      // Check if this document belongs to a built-in demo client (e.g. muster@example.demo)
+      const client = demoClientById(document.clientId);
+      if (client) {
+        return canAccessClientData('client', actorName, client);
+      }
+      return false;
+    }
+
+    if (role === 'staff') {
+      if (document.clientSaved === false) return false;
+      if (document.assignedStaffId) return [actorId, actorName, ...actorAliases].includes(document.assignedStaffId);
+      const client = demoClientById(document.clientId);
+      return client ? canAccessClientData('staff', actorName, client) : true;
+    }
+
+    return false;
   });
 }
 

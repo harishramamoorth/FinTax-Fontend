@@ -387,7 +387,12 @@ export default function ClientUploadInterface({
           : qf.area === 'accounting' ? 'Accounting'
           : 'Correspondence';
 
-        const targetFolder = clientFolder || readDemoSession()?.clientFolder || '07_002_haris';
+        const currentSession = readDemoSession();
+        const targetFolder = clientFolder || currentSession?.clientFolder || (
+          currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
+            ? `07_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+            : '07_002_haris'
+        );
 
         const driveResult = await uploadAccountingDriveFile(
           qf.file,

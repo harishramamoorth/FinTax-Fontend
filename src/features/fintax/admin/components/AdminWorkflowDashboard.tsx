@@ -723,8 +723,8 @@ export default function AdminWorkflowDashboard({
                           <FolderOpen className="size-3.5 text-[#0B7F99] shrink-0" />
                           <span className="text-slate-600 font-semibold text-[11px]">Drive Folder:</span>
                         </div>
-                        <span className="font-mono text-[11px] font-bold text-[#0B7F99] truncate max-w-[170px]" title={`clientauth/${anyClient.client_folder || anyClient.clientFolder || '07_002_haris'}`}>
-                          clientauth/{anyClient.client_folder || anyClient.clientFolder || '07_002_haris'}
+                        <span className="font-mono text-[11px] font-bold text-[#0B7F99] truncate max-w-[170px]" title={`clientauth/${anyClient.client_folder || anyClient.clientFolder || (anyClient.username ? `07_005_${anyClient.username.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : '07_002_haris')}`}>
+                          clientauth/{anyClient.client_folder || anyClient.clientFolder || (anyClient.username ? `07_005_${anyClient.username.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : '07_002_haris')}
                         </span>
                       </div>
 

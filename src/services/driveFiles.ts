@@ -1,3 +1,5 @@
+import safeStorage from '@/lib/safeStorage';
+
 export interface DriveFile {
   id: string;
   client_folder: string;
@@ -23,6 +25,30 @@ interface DriveFilePage {
 }
 
 const backendBaseUrl = (process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000').replace(/\/+$/, '');
+
+export function getClientAuthToken(): string | null {
+  try {
+    const sessionStr = safeStorage.getItem('fintax-authenticated-session-v1') || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fintax-authenticated-session-v1') : null);
+    if (sessionStr) {
+      const sess = JSON.parse(sessionStr);
+      if (sess?.token) return sess.token;
+    }
+  } catch {}
+  return safeStorage.getItem('fintax_jwt_token') || safeStorage.getItem('fintax_token');
+}
+
+export function setClientAuthToken(token: string): void {
+  safeStorage.setItem('fintax_jwt_token', token);
+}
+
+function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
+  const token = getClientAuthToken();
+  const headers = { ...extraHeaders };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
 
 async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
@@ -52,7 +78,10 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
     if (category && category !== 'all') {
       params.set('category', category);
     }
-    const response = await fetch(`${backendBaseUrl}/api/files?${params.toString()}`, { cache: 'no-store' });
+    const response = await fetch(`${backendBaseUrl}/api/files?${params.toString()}`, {
+      headers: getAuthHeaders(),
+      cache: 'no-store',
+    });
     const result = await readJson<DriveFilePage>(response);
     files.push(...result.items);
     total = result.total;
@@ -79,6 +108,7 @@ export async function uploadAccountingDriveFile(
 
   const response = await fetch(`${backendBaseUrl}/api/files/upload`, {
     method: 'POST',
+    headers: getAuthHeaders(),
     body: form,
   });
   return readJson<DriveFile>(response);
@@ -87,10 +117,12 @@ export async function uploadAccountingDriveFile(
 export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
   let response = await fetch(`${backendBaseUrl}/api/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
+    headers: getAuthHeaders(),
   });
   if (!response.ok && response.status === 404) {
     response = await fetch(`${backendBaseUrl}/files/${encodeURIComponent(fileId)}`, {
       method: 'DELETE',
+      headers: getAuthHeaders(),
     });
   }
   if (!response.ok && response.status !== 204) {
@@ -103,6 +135,8 @@ export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
 export function driveFileContentUrl(fileId: string, download = false): string {
   const url = new URL(`/api/files/${encodeURIComponent(fileId)}/content`, `${backendBaseUrl}/`);
   if (download) url.searchParams.set('download', 'true');
+  const token = getClientAuthToken();
+  if (token) url.searchParams.set('token', token);
   return url.toString();
 }
 
@@ -187,5 +221,10 @@ export async function backendClientLogin(credentials: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(credentials),
   });
-  return readJson(response);
+  const data = await readJson<any>(response);
+  const jwt = data?.access_token || data?.token;
+  if (jwt) {
+    setClientAuthToken(jwt);
+  }
+  return data;
 }
