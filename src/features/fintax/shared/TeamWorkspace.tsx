@@ -54,6 +54,7 @@ const formatAmount = (value: string) => Number(value || 0).toLocaleString('de-DE
 export default function TeamWorkspace({ role, userName, onSignOut }: { role: DemoRole; userName: string; onSignOut: () => void }) {
   const roleLabel = role === 'admin' ? 'Admin' : 'Staff';
   const [screen, setScreen] = useState<Screen>('overview');
+  const [adminInitialTab, setAdminInitialTab] = useState<'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03'>('monitoring');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [adminSidebarCollapsed, setAdminSidebarCollapsed] = useState(false);
   const reduce = useReducedMotion();
@@ -86,29 +87,102 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     ];
   });
 
-  // Load real staff members
+  // Load real staff members (strictly from storage, no dummy fallbacks)
   const [realStaff, setRealStaff] = useState<DemoRoleAssignment[]>(() => {
     const saved = safeStorage.getItem('fintax-admin-staff');
     if (saved) {
       try {
         const arr = JSON.parse(saved);
         if (Array.isArray(arr) && arr.length > 0) {
-          return arr.map((s: any) => ({
+          const filtered = arr.filter((s: any) =>
+            !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
+              ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
+          );
+          return filtered.map((s: any) => ({
             id: s.id || s.email,
             name: s.name,
             email: s.email,
             role: 'staff' as const,
-            active: true,
+            active: s.active !== false,
+            roleTitle: s.roleTitle || 'Tax Accountant',
+            assignedCompanies: s.assignedCompanies || [],
           }));
         }
       } catch {}
     }
-    return [
-      { id: 'staff-lena', name: 'Lena M.', email: 'lena@fintax.demo', role: 'staff', active: true },
-      { id: 'staff-jonas', name: 'Jonas K.', email: 'jonas@fintax.demo', role: 'staff', active: true },
-      { id: 'staff-sarah', name: 'Sarah W.', email: 'sarah@fintax.demo', role: 'staff', active: true },
-    ];
+    return [];
   });
+
+  // Real-time synchronization of staff and client changes across components & tabs
+  useEffect(() => {
+    const handleStaffUpdate = (e: Event) => {
+      const customEvent = e as CustomEvent;
+      if (Array.isArray(customEvent.detail)) {
+        const filtered = customEvent.detail.filter((s: any) =>
+          !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
+            ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
+        );
+        setRealStaff(filtered.map((s: any) => ({
+          id: s.id || s.email,
+          name: s.name,
+          email: s.email,
+          role: 'staff' as const,
+          active: s.active !== false,
+          roleTitle: s.roleTitle || 'Tax Accountant',
+          assignedCompanies: s.assignedCompanies || [],
+        })));
+      } else {
+        const saved = safeStorage.getItem('fintax-admin-staff');
+        if (saved) {
+          try {
+            const arr = JSON.parse(saved);
+            if (Array.isArray(arr)) {
+              const filtered = arr.filter((s: any) =>
+                !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
+                  ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
+              );
+              setRealStaff(filtered.map((s: any) => ({
+                id: s.id || s.email,
+                name: s.name,
+                email: s.email,
+                role: 'staff' as const,
+                active: s.active !== false,
+                roleTitle: s.roleTitle || 'Tax Accountant',
+                assignedCompanies: s.assignedCompanies || [],
+              })));
+              return;
+            }
+          } catch {}
+        }
+        setRealStaff([]);
+      }
+    };
+
+    const handleClientsUpdate = (e: Event) => {
+      const customEvent = e as CustomEvent;
+      if (Array.isArray(customEvent.detail)) {
+        setRealClients(customEvent.detail.map((b: any) => ({
+          id: b.id || b.email,
+          name: b.company || b.company_name || b.name,
+          email: b.email || '',
+          role: 'client' as const,
+          loginName: b.username || b.loginName || b.name,
+          active: true,
+          company: b.company || b.company_name || b.name,
+          client_folder: b.client_folder || b.clientFolder,
+        })));
+      }
+    };
+
+    window.addEventListener('fintax-staff-updated', handleStaffUpdate);
+    window.addEventListener('fintax-clients-updated', handleClientsUpdate);
+    window.addEventListener('storage', handleStaffUpdate);
+    return () => {
+      window.removeEventListener('fintax-staff-updated', handleStaffUpdate);
+      window.removeEventListener('fintax-clients-updated', handleClientsUpdate);
+      window.removeEventListener('storage', handleStaffUpdate);
+    };
+  }, []);
 
   // Load real documents from Google Drive and backend DB
   const [liveVaultDocs, setLiveVaultDocs] = useState<DemoDocument[]>(() => {
@@ -198,7 +272,10 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       })
       .catch(() => null);
 
-    const foldersToFetch = ['07_002_haris', '07_005_fintax', '05_004_fin'];
+    const clientFolders = realClients
+      .map((c: any) => c.client_folder || c.clientFolder)
+      .filter(Boolean);
+    const foldersToFetch = Array.from(new Set(['07_002_haris', '07_005_fintax', '05_004_fin', ...clientFolders]));
     Promise.all(
       foldersToFetch.map((f) => getAccountingDriveFiles(f, 'all').catch(() => []))
     ).then((results) => {
@@ -268,6 +345,10 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
   const effectiveRoleAssignments = useMemo(() => {
     const map = new Map<string, DemoRoleAssignment>();
     for (const r of roleAssignments) {
+      if (['staff-lena', 'staff-jonas', 'staff-sarah'].includes(r.id) &&
+          ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(r.email)) {
+        continue;
+      }
       if (r.id) map.set(r.id.toLowerCase(), r);
       if (r.email) map.set(r.email.toLowerCase(), r);
     }
@@ -402,8 +483,9 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     const assignee = effectiveRoleAssignments.find((assignment) => assignment.id === item.assignedStaffId || assignment.name === item.assignedStaffId)?.name;
     return !query || `${item.name} ${labelFor(item.category)} ${item.fields.counterparty} ${client?.name ?? ''} ${client?.email ?? ''} ${assignee ?? ''}`.toLowerCase().includes(query);
   }), [documents, effectiveRoleAssignments, search]);
-  const navigateTo = (nextScreen: Screen) => {
+  const navigateTo = (nextScreen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => {
     if (nextScreen === 'review') setSelectedId(reviewDocuments[0]?.id ?? '');
+    if (tab) setAdminInitialTab(tab);
     setScreen(nextScreen);
   };
 
@@ -841,7 +923,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             <AdminWorkflowDashboard documents={documents} initialTab="clients" />
           )}
           {screen === 'admin' && (
-            <AdminWorkflowDashboard documents={documents} initialTab="monitoring" />
+            <AdminWorkflowDashboard documents={documents} initialTab={adminInitialTab} />
           )}
           </motion.div>
 
@@ -1107,7 +1189,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
   );
 }
 
-function Overview({ role, userName, documents, tasks, questions, roleAssignments, reviewCount, reviewDocuments, approvedCount, openQuestions, onNavigate, onOpenDocument }: { role: Exclude<DemoRole, 'client'>; userName: string; documents: DemoDocument[]; tasks: DemoFollowUpTask[]; questions: ClientAssistantQuestion[]; roleAssignments: DemoRoleAssignment[]; reviewCount: number; reviewDocuments: DemoDocument[]; approvedCount: number; openQuestions: number; onNavigate: (screen: Screen) => void; onOpenDocument: (document: DemoDocument) => void }) {
+function Overview({ role, userName, documents, tasks, questions, roleAssignments, reviewCount, reviewDocuments, approvedCount, openQuestions, onNavigate, onOpenDocument }: { role: Exclude<DemoRole, 'client'>; userName: string; documents: DemoDocument[]; tasks: DemoFollowUpTask[]; questions: ClientAssistantQuestion[]; roleAssignments: DemoRoleAssignment[]; reviewCount: number; reviewDocuments: DemoDocument[]; approvedCount: number; openQuestions: number; onNavigate: (screen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => void; onOpenDocument: (document: DemoDocument) => void }) {
   const [adminPanel, setAdminPanel] = useState<'summary' | 'workflow' | 'clients' | 'recent'>('summary');
   const recent = documents.slice(0, 4);
   const staffDocuments = documents.filter((document) => !document.sample);
@@ -1127,34 +1209,36 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
     })
     .slice(0, 3);
   const workflowDocuments = role === 'admin' ? documents : staffDocuments;
-  const clientCounts = roleAssignments.filter((assignment) => assignment.role === 'client').map((client) => {
-    const clientEmail = (client.email || '').toLowerCase().trim();
-    const clientName = (client.name || '').toLowerCase().trim();
-    const anyC = client as any;
-    const clientFolder = (anyC.client_folder || anyC.clientFolder || '').toLowerCase().trim();
-    const matches = documents.filter((document) => {
-      const docOwner = (document.clientId || '').toLowerCase().trim();
-      const anyD = document as any;
-      const docComp = (anyD.company || '').toLowerCase().trim();
-      return (
-        docOwner === clientEmail ||
-        docOwner === client.id.toLowerCase() ||
-        (clientFolder && docOwner === clientFolder) ||
-        (clientName && docComp === clientName)
-      );
+  const clientCounts = useMemo(() => {
+    return roleAssignments.filter((assignment) => assignment.role === 'client').map((client) => {
+      const clientEmail = (client.email || '').toLowerCase().trim();
+      const clientName = (client.name || '').toLowerCase().trim();
+      const anyC = client as any;
+      const clientFolder = (anyC.client_folder || anyC.clientFolder || '').toLowerCase().trim();
+      const matches = documents.filter((document) => {
+        const docOwner = (document.clientId || '').toLowerCase().trim();
+        const anyD = document as any;
+        const docComp = (anyD.company || '').toLowerCase().trim();
+        return (
+          docOwner === clientEmail ||
+          docOwner === client.id.toLowerCase() ||
+          (clientFolder && docOwner === clientFolder) ||
+          (clientName && docComp === clientName)
+        );
+      });
+      return {
+        ...client,
+        count: matches.length,
+        open: matches.filter((document) => ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
+      };
     });
-    return {
-      ...client,
-      count: matches.length,
-      open: matches.filter((document) => ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(document.status)).length,
-    };
-  });
+  }, [roleAssignments, documents]);
   const processingCount = (role === 'admin' ? documents : staffDocuments).filter((document) => document.status === 'processing').length;
   const exportReadyCount = (role === 'admin' ? documents : staffDocuments).filter((document) => document.status === 'approved'
     && ['bank_statement', 'purchase_invoice', 'sales_invoice', 'receipt', 'cash_book'].includes(document.category)).length;
   const stats = role === 'admin' ? [
     { label: 'Client accounts', value: clientCounts.length, note: 'Registered client companies', icon: Users, color: 'text-cyan', action: 'clients' as Screen, actionLabel: 'Manage clients' },
-    { label: 'Staff members', value: roleAssignments.filter((assignment) => assignment.role === 'staff').length, note: 'Tax accountants & associates', icon: ClipboardCheck, color: 'text-cyan', action: 'admin' as Screen, actionLabel: 'Manage staff' },
+    { label: 'Staff members', value: roleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false).length, note: 'Tax accountants & associates', icon: ClipboardCheck, color: 'text-cyan', action: 'admin' as Screen, actionLabel: 'Manage staff' },
     { label: 'Client uploads', value: documents.filter((document) => Boolean(document.clientId) && !document.sample).length, note: 'Encrypted document store', icon: FileText, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'Open documents' },
     { label: 'Pending reviews', value: documents.filter((document) => document.status === 'review').length, note: 'Awaiting staff review', icon: FileClock, color: 'text-warn', action: 'review' as Screen, actionLabel: 'Review documents' },
     { label: 'In processing', value: processingCount, note: 'OCR and intake work', icon: Clock3, color: 'text-violet', action: 'documents' as Screen, actionLabel: 'Track intake' },
@@ -1204,7 +1288,10 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
       <StatFlow
         surface="panel"
         activeKey=""
-        onSelect={(key) => onNavigate(stats[Number(key)].action)}
+        onSelect={(key) => {
+          const s = stats[Number(key)];
+          onNavigate(s.action, s.label === 'Staff members' ? 'staff' : s.label === 'Client accounts' ? 'clients' : undefined);
+        }}
         items={stats.map((stat, index) => ({
           key: String(index),
           label: stat.label,

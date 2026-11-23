@@ -28,6 +28,7 @@ import {
   Copy,
   KeyRound,
   UserCheck,
+  UserPlus,
   X,
   Loader2,
   FileText,
@@ -92,7 +93,33 @@ export default function AdminWorkflowDashboard({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
-  const [staffList, setStaffList] = useState<StaffPermission[]>(INITIAL_STAFF_PERMISSIONS);
+  const [staffList, setStaffList] = useState<StaffPermission[]>(() => {
+    const saved = safeStorage.getItem('fintax-admin-staff');
+    if (saved) {
+      try {
+        const arr = JSON.parse(saved);
+        if (Array.isArray(arr)) {
+          return arr.filter((s: any) =>
+            !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
+              ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
+          );
+        }
+      } catch {}
+    }
+    return INITIAL_STAFF_PERMISSIONS;
+  });
+
+  // Staff creation modal state
+  const [isAddStaffModalOpen, setIsAddStaffModalOpen] = useState(false);
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffRoleTitle, setNewStaffRoleTitle] = useState('Tax Accountant');
+  const [newStaffAssignedCompanies, setNewStaffAssignedCompanies] = useState<string[]>([]);
+  const [newStaffCanReview, setNewStaffCanReview] = useState(true);
+  const [newStaffCanApprove, setNewStaffCanApprove] = useState(true);
+  const [newStaffCanRequestCorrections, setNewStaffCanRequestCorrections] = useState(true);
+  const [newStaffCanExportCsv, setNewStaffCanExportCsv] = useState(true);
+  const [staffError, setStaffError] = useState('');
   const [clientAccounts, setClientAccounts] = useState<DemoClientAccount[]>(() => {
     const saved = safeStorage.getItem('fintax-admin-clients');
     if (saved) {
@@ -178,6 +205,9 @@ export default function AdminWorkflowDashboard({
             }
           }
           safeStorage.setItem('fintax-admin-clients', JSON.stringify(merged));
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: merged }));
+          }
           return merged;
         });
       })
@@ -319,7 +349,7 @@ export default function AdminWorkflowDashboard({
   const [newAdvisorId, setNewAdvisorId] = useState('7');
   const [newCountry, setNewCountry] = useState('Germany');
   const [newCurrency, setNewCurrency] = useState('EUR');
-  const [newStaffAssigned, setNewStaffAssigned] = useState('Lena M.');
+  const [newStaffAssigned, setNewStaffAssigned] = useState('');
 
   // Auto-suggest client folder name e.g. 07_003_acme
   const autoSuggestedFolder = React.useMemo(() => {
@@ -379,6 +409,9 @@ export default function AdminWorkflowDashboard({
       const updated = [createdAccount, ...clientAccounts.filter((c) => c.id !== createdAccount.id)];
       setClientAccounts(updated);
       safeStorage.setItem('fintax-admin-clients', JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: updated }));
+      }
       setIsCreateModalOpen(false);
 
       // Reset Form
@@ -409,6 +442,9 @@ export default function AdminWorkflowDashboard({
       const updated = [fallbackAccount, ...clientAccounts];
       setClientAccounts(updated);
       safeStorage.setItem('fintax-admin-clients', JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: updated }));
+      }
       setIsCreateModalOpen(false);
 
       setNewCompany('');
@@ -431,6 +467,9 @@ export default function AdminWorkflowDashboard({
     const updated = clientAccounts.filter((c) => c.id !== clientId);
     setClientAccounts(updated);
     safeStorage.setItem('fintax-admin-clients', JSON.stringify(updated));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: updated }));
+    }
     showNotice('Client account removed.');
   };
 
@@ -445,7 +484,7 @@ export default function AdminWorkflowDashboard({
   const [editAdvisorId, setEditAdvisorId] = useState('7');
   const [editCountry, setEditCountry] = useState('Germany');
   const [editCurrency, setEditCurrency] = useState('EUR');
-  const [editStaffAssigned, setEditStaffAssigned] = useState('Lena M.');
+  const [editStaffAssigned, setEditStaffAssigned] = useState('');
   const [updatingClientLoading, setUpdatingClientLoading] = useState(false);
   const [showEditPassword, setShowEditPassword] = useState(false);
 
@@ -459,7 +498,7 @@ export default function AdminWorkflowDashboard({
     setEditAdvisorId(client.advisorId || '7');
     setEditCountry(client.country || 'Germany');
     setEditCurrency(client.currency || 'EUR');
-    setEditStaffAssigned(client.assignedStaff || 'Lena M.');
+    setEditStaffAssigned(client.assignedStaff || '');
     setShowEditPassword(false);
     setIsEditModalOpen(true);
   };
@@ -511,6 +550,9 @@ export default function AdminWorkflowDashboard({
 
       setClientAccounts(updatedAccounts);
       safeStorage.setItem('fintax-admin-clients', JSON.stringify(updatedAccounts));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: updatedAccounts }));
+      }
       setIsEditModalOpen(false);
       showNotice(`✅ Client "${editCompany}" updated successfully!`);
     } catch (err) {
@@ -537,6 +579,9 @@ export default function AdminWorkflowDashboard({
 
       setClientAccounts(updatedAccounts);
       safeStorage.setItem('fintax-admin-clients', JSON.stringify(updatedAccounts));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: updatedAccounts }));
+      }
       setIsEditModalOpen(false);
       showNotice(`Client "${editCompany}" updated in local storage.`);
     } finally {
@@ -553,10 +598,75 @@ export default function AdminWorkflowDashboard({
     staffId: string,
     key: 'canReviewDocs' | 'canApproveEntries' | 'canRequestCorrections' | 'canExportCsv',
   ) => {
-    setStaffList((prev) =>
-      prev.map((s) => (s.id === staffId ? { ...s, [key]: !s[key] } : s)),
-    );
+    setStaffList((prev) => {
+      const updated = prev.map((s) => (s.id === staffId ? { ...s, [key]: !s[key] } : s));
+      safeStorage.setItem('fintax-admin-staff', JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-staff-updated', { detail: updated }));
+      }
+      return updated;
+    });
     showNotice('Permission matrix updated successfully.');
+  };
+
+  const handleAddStaffMember = (e: React.FormEvent) => {
+    e.preventDefault();
+    setStaffError('');
+    const cleanName = newStaffName.trim();
+    const cleanEmail = newStaffEmail.trim().toLowerCase();
+
+    if (!cleanName) {
+      setStaffError('Please enter a staff member name.');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setStaffError('Please enter a valid staff email address.');
+      return;
+    }
+    if (staffList.some((s) => s.email.toLowerCase() === cleanEmail)) {
+      setStaffError('A staff member with this email address already exists.');
+      return;
+    }
+
+    const newStaff: StaffPermission = {
+      id: `staff-${Date.now()}`,
+      name: cleanName,
+      email: cleanEmail,
+      roleTitle: newStaffRoleTitle.trim() || 'Tax Accountant',
+      assignedCompanies: newStaffAssignedCompanies.length > 0 ? newStaffAssignedCompanies : ['All Companies'],
+      canReviewDocs: newStaffCanReview,
+      canApproveEntries: newStaffCanApprove,
+      canRequestCorrections: newStaffCanRequestCorrections,
+      canExportCsv: newStaffCanExportCsv,
+    };
+
+    const updated = [...staffList, newStaff];
+    setStaffList(updated);
+    safeStorage.setItem('fintax-admin-staff', JSON.stringify(updated));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fintax-staff-updated', { detail: updated }));
+    }
+
+    setNewStaffName('');
+    setNewStaffEmail('');
+    setNewStaffRoleTitle('Tax Accountant');
+    setNewStaffAssignedCompanies([]);
+    setNewStaffCanReview(true);
+    setNewStaffCanApprove(true);
+    setNewStaffCanRequestCorrections(true);
+    setNewStaffCanExportCsv(true);
+    setIsAddStaffModalOpen(false);
+    showNotice(`Staff member "${cleanName}" configured and granted permissions.`);
+  };
+
+  const handleRemoveStaffMember = (staffId: string, staffName: string) => {
+    const updated = staffList.filter((s) => s.id !== staffId);
+    setStaffList(updated);
+    safeStorage.setItem('fintax-admin-staff', JSON.stringify(updated));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fintax-staff-updated', { detail: updated }));
+    }
+    showNotice(`Staff member "${staffName}" removed.`);
   };
 
   const showNotice = (msg: string) => {
@@ -659,7 +769,11 @@ export default function AdminWorkflowDashboard({
                 </span>
                 <span className="text-xs font-semibold text-amber-600">Active</span>
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">Assigned across 3 staff members</p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {staffList.length > 0
+                  ? `Assigned across ${staffList.length} staff member${staffList.length === 1 ? '' : 's'}`
+                  : 'No staff members configured'}
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -695,11 +809,11 @@ export default function AdminWorkflowDashboard({
               </p>
             </div>
             <Button
-              variant="outline"
+              variant="primary"
               size="sm"
-              className="rounded-xl text-xs font-bold"
+              className="rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700"
               icon={<Plus className="size-3.5" />}
-              onClick={() => showNotice('Staff invitation dialog is ready for backend integration.')}
+              onClick={() => setIsAddStaffModalOpen(true)}
             >
               Add Staff Member
             </Button>
@@ -720,6 +834,19 @@ export default function AdminWorkflowDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {staffList.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-12 text-center text-slate-500">
+                        <div className="flex flex-col items-center justify-center">
+                          <Users className="size-8 text-slate-300 mb-2" />
+                          <p className="text-sm font-semibold text-slate-700">No staff members configured</p>
+                          <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                            No staff permissions have been granted yet. Click &quot;+ Add Staff Member&quot; above to configure tax accountants and assign client companies.
+                          </p>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                   {staffList.map((staff) => (
                     <tr key={staff.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="px-4 py-3.5">
@@ -778,14 +905,14 @@ export default function AdminWorkflowDashboard({
                       </td>
 
                       <td className="px-4 py-3.5 text-right">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="rounded-lg h-7 px-2.5 text-xs text-slate-600"
-                          onClick={() => showNotice(`Updated settings for ${staff.name}`)}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveStaffMember(staff.id, staff.name)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition cursor-pointer"
+                          title="Remove staff member"
                         >
-                          Configure
-                        </Button>
+                          <Trash2 className="size-4" />
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1131,9 +1258,12 @@ export default function AdminWorkflowDashboard({
                       onChange={(e) => setNewStaffAssigned(e.target.value)}
                       className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none cursor-pointer"
                     >
-                      <option value="Lena M.">Lena M. (Senior Tax Accountant)</option>
-                      <option value="Jonas K.">Jonas K. (Tax Associate)</option>
-                      <option value="Sarah W.">Sarah W. (Payroll & Compliance)</option>
+                      <option value="">Unassigned</option>
+                      {staffList.map((s) => (
+                        <option key={s.id} value={s.name}>
+                          {s.name} ({s.roleTitle})
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -1355,9 +1485,12 @@ export default function AdminWorkflowDashboard({
                       onChange={(e) => setEditStaffAssigned(e.target.value)}
                       className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none cursor-pointer"
                     >
-                      <option value="Lena M.">Lena M. (Senior Tax Accountant)</option>
-                      <option value="Jonas K.">Jonas K. (Tax Associate)</option>
-                      <option value="Sarah W.">Sarah W. (Payroll &amp; Compliance)</option>
+                      <option value="">Unassigned</option>
+                      {staffList.map((s) => (
+                        <option key={s.id} value={s.name}>
+                          {s.name} ({s.roleTitle})
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -1539,6 +1672,196 @@ export default function AdminWorkflowDashboard({
                   Close
                 </Button>
               </div>
+            </motion.div>
+          </div>
+        )}
+
+        {/* ADD STAFF MEMBER MODAL */}
+        {isAddStaffModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-100 max-h-[92vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">
+                    <UserPlus className="size-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Add Staff Member</h3>
+                    <p className="text-[11px] text-slate-500">Configure access and assign client companies</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddStaffModalOpen(false);
+                    setStaffError('');
+                  }}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleAddStaffMember} className="mt-4 space-y-4">
+                {staffError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-center gap-2">
+                    <AlertTriangle className="size-4 shrink-0 text-rose-600" />
+                    <span>{staffError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Full Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Sarah Schmidt"
+                      value={newStaffName}
+                      onChange={(e) => setNewStaffName(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Email Address <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="e.g. sarah@fintax.demo"
+                      value={newStaffEmail}
+                      onChange={(e) => setNewStaffEmail(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Role / Position Title
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Senior Tax Accountant"
+                    value={newStaffRoleTitle}
+                    onChange={(e) => setNewStaffRoleTitle(e.target.value)}
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Assigned Client Companies
+                  </label>
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 max-h-36 overflow-y-auto space-y-1.5">
+                    {clientAccounts.length === 0 ? (
+                      <p className="text-xs text-slate-400">No client accounts created yet.</p>
+                    ) : (
+                      clientAccounts.map((c) => {
+                        const compName = c.company || c.name;
+                        const isAssigned = newStaffAssignedCompanies.includes(compName);
+                        return (
+                          <label key={c.id} className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer hover:text-slate-900">
+                            <input
+                              type="checkbox"
+                              checked={isAssigned}
+                              onChange={() => {
+                                if (isAssigned) {
+                                  setNewStaffAssignedCompanies(newStaffAssignedCompanies.filter((name) => name !== compName));
+                                } else {
+                                  setNewStaffAssignedCompanies([...newStaffAssignedCompanies, compName]);
+                                }
+                              }}
+                              className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                            />
+                            <span>{compName}</span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Permissions
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white cursor-pointer hover:border-indigo-300">
+                      <input
+                        type="checkbox"
+                        checked={newStaffCanReview}
+                        onChange={(e) => setNewStaffCanReview(e.target.checked)}
+                        className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="font-semibold text-slate-800">Can Review Docs</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white cursor-pointer hover:border-indigo-300">
+                      <input
+                        type="checkbox"
+                        checked={newStaffCanApprove}
+                        onChange={(e) => setNewStaffCanApprove(e.target.checked)}
+                        className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="font-semibold text-slate-800">Can Approve Entries</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white cursor-pointer hover:border-indigo-300">
+                      <input
+                        type="checkbox"
+                        checked={newStaffCanRequestCorrections}
+                        onChange={(e) => setNewStaffCanRequestCorrections(e.target.checked)}
+                        className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="font-semibold text-slate-800">Can Request Corrections</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-white cursor-pointer hover:border-indigo-300">
+                      <input
+                        type="checkbox"
+                        checked={newStaffCanExportCsv}
+                        onChange={(e) => setNewStaffCanExportCsv(e.target.checked)}
+                        className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="font-semibold text-slate-800">Can Export CSV</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 pt-3 flex items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="rounded-xl text-xs"
+                    onClick={() => {
+                      setIsAddStaffModalOpen(false);
+                      setStaffError('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    className="rounded-xl text-xs bg-indigo-600 text-white hover:bg-indigo-700 font-bold"
+                    icon={<UserCheck className="size-3.5" />}
+                  >
+                    Grant Access &amp; Add Staff
+                  </Button>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}
