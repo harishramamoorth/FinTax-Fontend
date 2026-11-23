@@ -36,7 +36,13 @@ import type { DemoClientAccount } from '../../shared/demoAccounts';
 import type { DemoDocument } from '../../shared/demoWorkflow';
 import safeStorage from '@/lib/safeStorage';
 import DocumentWorkflowArchitecture from '../../shared/DocumentWorkflowArchitecture';
-import { createBackendClientAccount, getBackendClientAccounts, type BackendClientAccount } from '@/services/driveFiles';
+import {
+  createBackendClientAccount,
+  updateBackendClientAccount,
+  deleteBackendClientAccount,
+  getBackendClientAccounts,
+  type BackendClientAccount,
+} from '@/services/driveFiles';
 
 interface StaffPermission {
   id: string;
@@ -247,11 +253,126 @@ export default function AdminWorkflowDashboard({
     }
   };
 
-  const handleDeleteClient = (clientId: string) => {
+  const handleDeleteClient = async (clientId: string) => {
+    try {
+      await deleteBackendClientAccount(clientId);
+    } catch {
+      // offline fallback
+    }
     const updated = clientAccounts.filter((c) => c.id !== clientId);
     setClientAccounts(updated);
     safeStorage.setItem('fintax-admin-clients', JSON.stringify(updated));
     showNotice('Client account removed.');
+  };
+
+  // Edit Client Modal state
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editingClientId, setEditingClientId] = useState('');
+  const [editCompany, setEditCompany] = useState('');
+  const [editClientName, setEditClientName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editClientFolder, setEditClientFolder] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+  const [editAdvisorId, setEditAdvisorId] = useState('7');
+  const [editCountry, setEditCountry] = useState('Germany');
+  const [editCurrency, setEditCurrency] = useState('EUR');
+  const [editStaffAssigned, setEditStaffAssigned] = useState('Lena M.');
+  const [updatingClientLoading, setUpdatingClientLoading] = useState(false);
+  const [showEditPassword, setShowEditPassword] = useState(false);
+
+  const openEditClientModal = (client: DemoClientAccount & { client_folder?: string; username?: string; password?: string; assignedStaff?: string }) => {
+    setEditingClientId(client.id);
+    setEditCompany(client.company || client.name || '');
+    setEditClientName(client.username || client.name || '');
+    setEditEmail(client.email || '');
+    setEditClientFolder(client.client_folder || '');
+    setEditPassword(client.password || 'FinTax#2026!');
+    setEditAdvisorId(client.advisorId || '7');
+    setEditCountry(client.country || 'Germany');
+    setEditCurrency(client.currency || 'EUR');
+    setEditStaffAssigned(client.assignedStaff || 'Lena M.');
+    setShowEditPassword(false);
+    setIsEditModalOpen(true);
+  };
+
+  const handleUpdateClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (updatingClientLoading || !editingClientId) return;
+    if (!editCompany.trim()) {
+      showNotice('Please provide Client Company Name.');
+      return;
+    }
+
+    setUpdatingClientLoading(true);
+    const cleanUserSlug = (editClientName.trim() || editCompany.trim()).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const folderToUse = (editClientFolder.trim() || `${(editAdvisorId || '7').padStart(2, '0')}_${cleanUserSlug}`).toLowerCase();
+    const emailToUse = editEmail.trim() || `${cleanUserSlug || 'client'}@fintax.client`;
+
+    try {
+      await updateBackendClientAccount(editingClientId, {
+        company_name: editCompany.trim(),
+        username: editClientName.trim() || editCompany.trim(),
+        password: editPassword || 'FinTax#2026!',
+        email: emailToUse,
+        advisor_id: editAdvisorId || '7',
+        client_folder: folderToUse,
+        country: editCountry,
+        currency: editCurrency,
+      });
+
+      const updatedAccounts = clientAccounts.map((acc) => {
+        if (acc.id === editingClientId) {
+          return {
+            ...acc,
+            name: editCompany.trim(),
+            company: editCompany.trim(),
+            username: editClientName.trim() || editCompany.trim(),
+            password: editPassword || 'FinTax#2026!',
+            email: emailToUse,
+            advisorId: editAdvisorId || '7',
+            advisorFirm: editAdvisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${editAdvisorId}`,
+            client_folder: folderToUse,
+            country: editCountry,
+            currency: editCurrency,
+            assignedStaff: editStaffAssigned,
+          };
+        }
+        return acc;
+      });
+
+      setClientAccounts(updatedAccounts);
+      safeStorage.setItem('fintax-admin-clients', JSON.stringify(updatedAccounts));
+      setIsEditModalOpen(false);
+      showNotice(`✅ Client "${editCompany}" updated successfully!`);
+    } catch (err) {
+      console.warn('Backend client update fallback:', err);
+      const updatedAccounts = clientAccounts.map((acc) => {
+        if (acc.id === editingClientId) {
+          return {
+            ...acc,
+            name: editCompany.trim(),
+            company: editCompany.trim(),
+            username: editClientName.trim() || editCompany.trim(),
+            password: editPassword || 'FinTax#2026!',
+            email: emailToUse,
+            advisorId: editAdvisorId || '7',
+            advisorFirm: editAdvisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${editAdvisorId}`,
+            client_folder: folderToUse,
+            country: editCountry,
+            currency: editCurrency,
+            assignedStaff: editStaffAssigned,
+          };
+        }
+        return acc;
+      });
+
+      setClientAccounts(updatedAccounts);
+      safeStorage.setItem('fintax-admin-clients', JSON.stringify(updatedAccounts));
+      setIsEditModalOpen(false);
+      showNotice(`Client "${editCompany}" updated in local storage.`);
+    } finally {
+      setUpdatingClientLoading(false);
+    }
   };
 
   const togglePasswordReveal = (id: string) => {
@@ -619,10 +740,11 @@ export default function AdminWorkflowDashboard({
                     <Button
                       variant="outline"
                       size="sm"
-                      className="flex-1 rounded-xl text-xs text-slate-700"
-                      onClick={() => showNotice(`Access configured for ${client.company}`)}
+                      className="flex-1 rounded-xl text-xs font-semibold text-slate-700 hover:text-indigo-600 hover:border-indigo-300"
+                      icon={<Edit2 className="size-3 text-indigo-600" />}
+                      onClick={() => openEditClientModal(anyClient)}
                     >
-                      Manage Settings
+                      Edit Client
                     </Button>
                     <button
                       type="button"
@@ -856,6 +978,211 @@ export default function AdminWorkflowDashboard({
                     icon={!creatingClientLoading && <UserCheck className="size-3.5" />}
                   >
                     {creatingClientLoading ? 'Creating Drive Folder…' : 'Create Client Login'}
+                  </Button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+
+        {/* EDIT CLIENT MODAL */}
+        {isEditModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-100 max-h-[92vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-200">
+                    <Edit2 className="size-4" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Edit Client Login &amp; Settings</h3>
+                    <p className="text-[11px] text-slate-500">Update company, username, password and Google Drive directory</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleUpdateClient} className="mt-4 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Client Company Name <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editCompany}
+                    onChange={(e) => setEditCompany(e.target.value)}
+                    placeholder="e.g. Acme Corp GmbH"
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Username / Client Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editClientName}
+                      onChange={(e) => setEditClientName(e.target.value)}
+                      placeholder="e.g. acme_user"
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700">
+                        Advisor ID
+                      </label>
+                      <span className="text-[10px] bg-amber-50 text-amber-700 font-semibold px-1.5 py-0.5 rounded border border-amber-200">
+                        FinTax ID: {editAdvisorId}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={editAdvisorId}
+                      onChange={(e) => setEditAdvisorId(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Login Email <span className="text-[10px] font-normal text-slate-400">(Optional)</span>
+                    </label>
+                    <input
+                      type="email"
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      placeholder="e.g. client@nordstern.de (optional)"
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700">
+                        Password <span className="text-rose-500">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setEditPassword('FinTax#' + Math.floor(1000 + Math.random() * 9000) + '!')}
+                        className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showEditPassword ? 'text' : 'password'}
+                        required
+                        value={editPassword}
+                        onChange={(e) => setEditPassword(e.target.value)}
+                        className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 pr-9 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowEditPassword(!showEditPassword)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      >
+                        {showEditPassword ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Country &amp; Currency
+                    </label>
+                    <select
+                      value={`${editCountry}|${editCurrency}`}
+                      onChange={(e) => {
+                        const [c, cur] = e.target.value.split('|');
+                        setEditCountry(c);
+                        setEditCurrency(cur);
+                      }}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none cursor-pointer"
+                    >
+                      <option value="Germany|EUR">Germany (EUR)</option>
+                      <option value="Austria|EUR">Austria (EUR)</option>
+                      <option value="Switzerland|CHF">Switzerland (CHF)</option>
+                      <option value="United States|USD">United States (USD)</option>
+                      <option value="United Kingdom|GBP">United Kingdom (GBP)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Assigned Staff Member
+                    </label>
+                    <select
+                      value={editStaffAssigned}
+                      onChange={(e) => setEditStaffAssigned(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none cursor-pointer"
+                    >
+                      <option value="Lena M.">Lena M. (Senior Tax Accountant)</option>
+                      <option value="Jonas K.">Jonas K. (Tax Associate)</option>
+                      <option value="Sarah W.">Sarah W. (Payroll &amp; Compliance)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Drive Folder Name (under clientauth) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editClientFolder}
+                    onChange={(e) => setEditClientFolder(e.target.value)}
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-emerald-700 flex items-center gap-1 font-medium">
+                    <FolderOpen className="size-3 text-emerald-600 shrink-0" />
+                    Target folder: <span className="font-mono font-bold">My Drive &gt; Fintax &gt; clientauth &gt; {editClientFolder}</span>
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="rounded-xl text-xs"
+                    onClick={() => setIsEditModalOpen(false)}
+                    disabled={updatingClientLoading}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={updatingClientLoading}
+                    disabled={updatingClientLoading}
+                    className="rounded-xl text-xs bg-indigo-600 text-white hover:bg-indigo-700 font-bold disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-60"
+                    icon={!updatingClientLoading && <Save className="size-3.5" />}
+                  >
+                    {updatingClientLoading ? 'Saving Changes…' : 'Save Changes'}
                   </Button>
                 </div>
               </form>

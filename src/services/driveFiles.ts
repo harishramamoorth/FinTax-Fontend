@@ -140,6 +140,24 @@ export async function createBackendClientAccount(payload: CreateClientAccountPay
   return readJson<BackendClientAccount>(response);
 }
 
+export async function updateBackendClientAccount(
+  clientId: string,
+  payload: Partial<CreateClientAccountPayload>,
+): Promise<BackendClientAccount> {
+  const response = await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return readJson<BackendClientAccount>(response);
+}
+
+export async function deleteBackendClientAccount(clientId: string): Promise<void> {
+  await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
+    method: 'DELETE',
+  }).catch(() => null);
+}
+
 export async function getBackendClientAccounts(): Promise<BackendClientAccount[]> {
   const response = await fetch(`${backendBaseUrl}/api/clients`, { cache: 'no-store' });
   return readJson<BackendClientAccount[]>(response);

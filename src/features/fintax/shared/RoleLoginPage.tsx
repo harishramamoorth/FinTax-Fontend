@@ -393,14 +393,14 @@ export default function RoleLoginPage({
       const session = await authenticateDemoUser(portal, credentials);
       onLogin(session);
     } catch (error) {
-      if (clientPortal) {
-        setFormError(text.invalidClient);
-      } else if (error instanceof DemoLoginError) {
+      if (error instanceof DemoLoginError) {
         if (error.field === 'username') setFieldErrors({ username: text.invalidUsername });
         else if (error.field === 'password') setFieldErrors({ password: text.invalidPassword });
-        else setFormError(text.loginFailure);
+        else setFormError(error.message || (clientPortal ? text.invalidClient : text.loginFailure));
+      } else if (clientPortal) {
+        setFormError(error instanceof Error && error.message ? error.message : text.invalidClient);
       } else {
-        setFormError(text.loginFailure);
+        setFormError(error instanceof Error && error.message ? error.message : text.loginFailure);
       }
     } finally {
       isSubmittingRef.current = false;
