@@ -290,7 +290,12 @@ export default function AccountingDriveFilesPanel({
     } catch (reason) {
       console.warn('Notice loading Drive files:', reason);
       const msg = reason instanceof Error ? reason.message : '';
-      if (!msg.toLowerCase().includes('failed to fetch')) {
+      if (
+        !msg.toLowerCase().includes('failed to fetch') &&
+        !msg.toLowerCase().includes('network') &&
+        !msg.toLowerCase().includes('abort') &&
+        !msg.toLowerCase().includes('connection refused')
+      ) {
         setError(msg || 'Could not load files.');
       }
     } finally {

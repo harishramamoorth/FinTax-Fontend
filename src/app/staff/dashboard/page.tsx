@@ -14,15 +14,11 @@ const DEFAULT_STAFF_SESSION: DemoSession = {
 
 export default function StaffDashboardPage() {
   const router = useRouter();
-  const [session, setSession] = useState<DemoSession>(() => {
-    try {
-      return readDemoSession() || DEFAULT_STAFF_SESSION;
-    } catch {
-      return DEFAULT_STAFF_SESSION;
-    }
-  });
+  const [mounted, setMounted] = useState(false);
+  const [session, setSession] = useState<DemoSession>(DEFAULT_STAFF_SESSION);
 
   useEffect(() => {
+    setMounted(true);
     try {
       const s = readDemoSession();
       if (s) {
@@ -41,6 +37,14 @@ export default function StaffDashboardPage() {
     clearDemoSession();
     router.replace('/admin/staff');
   };
+
+  if (!mounted) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-slate-50">
+        <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+      </div>
+    );
+  }
 
   return <StaffWorkspace userName={session.userName} onSignOut={handleSignOut} />;
 }

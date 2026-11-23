@@ -28,6 +28,11 @@ let activeBackendBaseUrl: string | null = null;
 
 export function getBackendBaseUrl(): string {
   if (activeBackendBaseUrl) return activeBackendBaseUrl;
+  const saved = safeStorage.getItem('fintax_active_backend_url');
+  if (saved && (saved.includes('8000') || saved.includes('8001'))) {
+    activeBackendBaseUrl = saved;
+    return saved;
+  }
   const configured = (process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000').replace(/\/+$/, '');
   activeBackendBaseUrl = configured;
   return configured;
@@ -39,23 +44,33 @@ export async function fetchWithBackendFallback(endpoint: string, init?: RequestI
   const primaryUrl = `${currentBase}${cleanPath}`;
   try {
     const res = await fetch(primaryUrl, init);
+    if (res.ok || res.status < 500) {
+      activeBackendBaseUrl = currentBase;
+      safeStorage.setItem('fintax_active_backend_url', currentBase);
+    }
     return res;
   } catch (err) {
-    // If connection refused on port 8000/8001, dynamically switch to alternate port
-    const fallbackBase = currentBase.includes(':8000')
-      ? currentBase.replace(':8000', ':8001')
-      : currentBase.includes(':8001')
-      ? currentBase.replace(':8001', ':8000')
-      : null;
+    // Generate candidate fallbacks: test ports 8000 and 8001 across localhost and 127.0.0.1
+    const candidateBases = [
+      currentBase.includes(':8000') ? currentBase.replace(':8000', ':8001') : currentBase.replace(':8001', ':8000'),
+      'http://127.0.0.1:8001',
+      'http://127.0.0.1:8000',
+      'http://localhost:8001',
+      'http://localhost:8000',
+    ].filter((b, idx, arr) => b !== currentBase && arr.indexOf(b) === idx);
 
-    if (fallbackBase && fallbackBase !== currentBase) {
+    // Clean signal for fallback in case primary fetch signal timed out or aborted
+    const fallbackInit = init ? { ...init, signal: undefined } : undefined;
+
+    for (const fallbackBase of candidateBases) {
       try {
         const fallbackUrl = `${fallbackBase}${cleanPath}`;
-        const fallbackRes = await fetch(fallbackUrl, init);
+        const fallbackRes = await fetch(fallbackUrl, fallbackInit);
         activeBackendBaseUrl = fallbackBase;
+        safeStorage.setItem('fintax_active_backend_url', fallbackBase);
         return fallbackRes;
       } catch {
-        // Continue to throw original error
+        continue;
       }
     }
     throw err;
@@ -384,7 +399,7 @@ export async function backendClientLogin(credentials: {
   };
 }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2000);
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const response = await fetchWithBackendFallback('/api/auth/client-login', {
       method: 'POST',
