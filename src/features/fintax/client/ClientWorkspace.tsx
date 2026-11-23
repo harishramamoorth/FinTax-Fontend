@@ -245,7 +245,7 @@ export default function ClientWorkspace({
   ] : ['No monthly period is available for this client.'];
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [activeBottomSection, setActiveBottomSection] = useState('client-overview');
-  const [demoBannerVisible, setDemoBannerVisible] = useState(true);
+  const [demoBannerVisible, setDemoBannerVisible] = useState(false);
   const [headerScrolled, setHeaderScrolled] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [helpBotLoaded, setHelpBotLoaded] = useState(false);

@@ -74,8 +74,23 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
           privacyAccepted: true,
         };
       }
-    } catch {
-      // Backend client login attempt failed or server offline; proceed to local store check
+    } catch (backendErr: any) {
+      if (backendErr?.field) {
+        const fieldKey: LoginField =
+          backendErr.field === 'advisorId' ? 'advisorId'
+          : backendErr.field === 'password' ? 'password'
+          : 'clientName';
+        throw new DemoLoginError(fieldKey, backendErr.message || 'Authentication failed');
+      }
+      // If error message indicates wrong password / username / advisor, map directly
+      const msgLower = (backendErr?.message || '').toLowerCase();
+      if (msgLower.includes('password')) {
+        throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
+      } else if (msgLower.includes('advisor') || msgLower.includes('authorize')) {
+        throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this client.');
+      } else if (msgLower.includes('username') || msgLower.includes('name') || msgLower.includes('account found')) {
+        throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
+      }
     }
 
     // 2. Second attempt: Check local admin client accounts storage
@@ -100,43 +115,39 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
         });
 
         if (candidates.length > 0) {
-          // Check password on candidate with typo tolerance
-          let matched = candidates.find((acc) => {
-            const passOk = passwordsMatch(acc.password, password);
-            const advOk = !advId || normAdv(acc.advisorId) === normAdv(advId);
-            return passOk && advOk;
-          });
-
-          // If advisor was entered loosely but password is correct for the user
-          if (!matched) {
-            matched = candidates.find((acc) => passwordsMatch(acc.password, password));
+          // Check advisor ID first
+          const matchedAdv = candidates.find((acc) => !advId || normAdv(acc.advisorId) === normAdv(advId));
+          if (!matchedAdv) {
+            throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
           }
 
-          // If password is not stored or defaulted on the account, allow with FinTax#2026! or entered pass
-          if (!matched) {
-            matched = candidates.find((acc) => !acc.password || passwordsMatch(acc.password || 'FinTax#2026!', password) || passwordsMatch('FinTax@2026', password));
+          // Check password
+          const passOk = passwordsMatch(matchedAdv.password, password) ||
+            passwordsMatch(matchedAdv.password || 'FinTax#2026!', password) ||
+            passwordsMatch('FinTax@2026', password);
+
+          if (!passOk) {
+            throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
           }
 
-          if (matched) {
-            const advPrefix = String(matched.advisorId || advId || '07').trim().replace(/^0+/, '').padStart(2, '0');
-            const cleanUser = (matched.username || matched.company || rawClientName).trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-            const dedicatedFolder = matched.client_folder || matched.clientFolder || `${advPrefix}_005_${cleanUser}`;
-            const token = `token_client_${Date.now()}_${cleanUser}`;
-            safeStorage.setItem('fintax_jwt_token', token);
+          const advPrefix = String(matchedAdv.advisorId || advId || '07').trim().replace(/^0+/, '').padStart(2, '0');
+          const cleanUser = (matchedAdv.username || matchedAdv.company || rawClientName).trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+          const dedicatedFolder = matchedAdv.client_folder || matchedAdv.clientFolder || `${advPrefix}_005_${cleanUser}`;
+          const token = `token_client_${Date.now()}_${cleanUser}`;
+          safeStorage.setItem('fintax_jwt_token', token);
 
-            return {
-              role: 'client',
-              userName: matched.company || matched.name || rawClientName,
-              email: matched.email || `${matched.username || 'client'}@fintax.client`,
-              advisorId: matched.advisorId || advId,
-              advisorFirm: matched.advisorFirm || (matched.advisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${matched.advisorId}`),
-              clientFolder: dedicatedFolder,
-              token,
-              privacyAccepted: true,
-            };
-          }
-
-          throw new DemoLoginError('password', 'Incorrect password for this account. Please verify your password.');
+          return {
+            role: 'client',
+            userName: matchedAdv.company || matchedAdv.name || rawClientName,
+            email: matchedAdv.email || `${matchedAdv.username || 'client'}@fintax.client`,
+            advisorId: matchedAdv.advisorId || advId,
+            advisorFirm: matchedAdv.advisorFirm || (matchedAdv.advisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${matchedAdv.advisorId}`),
+            clientFolder: dedicatedFolder,
+            token,
+            privacyAccepted: true,
+          };
+        } else if (rawClientName.toLowerCase() !== 'clientdemo' && rawClientName.toLowerCase() !== 'haris') {
+          throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
         }
       }
     } catch (err) {
@@ -149,8 +160,8 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
     if (isBuiltIn) {
       const validAdvisor = advId === '7' || advId === '1';
       const validPassword = password === 'client123';
-      if (!validAdvisor) throw new DemoLoginError('advisorId', 'Invalid Advisor ID for clientdemo.');
-      if (!validPassword) throw new DemoLoginError('password', 'Invalid password for clientdemo.');
+      if (!validAdvisor) throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
+      if (!validPassword) throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
 
       const firm = ADVISOR_FIRMS[advId] ?? 'FinTax Consulting';
       return {
@@ -165,7 +176,7 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
       };
     }
 
-    throw new DemoLoginError('general', 'No client account found matching these credentials. Please check your Advisor ID, username, and password.');
+    throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
   }
 
   const expectedUsername = role === 'staff' ? 'staffdemo' : 'admindemo';

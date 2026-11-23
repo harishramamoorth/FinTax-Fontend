@@ -63,7 +63,7 @@ const loginTranslations = {
     username: 'Username',
     staffUsername: 'Staff username or work email',
     password: 'Password',
-    clientDemo: 'demo: clientdemo',
+    clientDemo: 'Your company username',
     staffDemo: 'demo: staffdemo',
     adminDemo: 'demo: admindemo',
     clientPassword: 'demo: client123',
@@ -130,7 +130,7 @@ const loginTranslations = {
     username: 'Benutzername',
     staffUsername: 'Mitarbeiter-Benutzername oder E-Mail',
     password: 'Passwort',
-    clientDemo: 'Demo: clientdemo',
+    clientDemo: 'Ihr Unternehmensbenutzername',
     staffDemo: 'Demo: staffdemo',
     adminDemo: 'Demo: admindemo',
     clientPassword: 'Demo: client123',
@@ -197,7 +197,7 @@ const loginTranslations = {
     username: 'اسم المستخدم',
     staffUsername: 'اسم مستخدم الموظف أو البريد الإلكتروني',
     password: 'كلمة المرور',
-    clientDemo: 'تجريبي: clientdemo',
+    clientDemo: 'اسم المستخدم للشركة',
     staffDemo: 'تجريبي: staffdemo',
     adminDemo: 'تجريبي: admindemo',
     clientPassword: 'تجريبي: client123',
@@ -394,9 +394,15 @@ export default function RoleLoginPage({
       onLogin(session);
     } catch (error) {
       if (error instanceof DemoLoginError) {
-        if (error.field === 'username') setFieldErrors({ username: text.invalidUsername });
-        else if (error.field === 'password') setFieldErrors({ password: text.invalidPassword });
-        else setFormError(error.message || (clientPortal ? text.invalidClient : text.loginFailure));
+        if (error.field === 'advisorId') {
+          setFieldErrors({ advisorId: error.message });
+        } else if (error.field === 'clientName' || error.field === 'username') {
+          setFieldErrors({ [clientPortal ? 'clientName' : 'username']: error.message });
+        } else if (error.field === 'password') {
+          setFieldErrors({ password: error.message });
+        } else {
+          setFormError(error.message || (clientPortal ? text.invalidClient : text.loginFailure));
+        }
       } else if (clientPortal) {
         setFormError(error instanceof Error && error.message ? error.message : text.invalidClient);
       } else {
@@ -747,7 +753,6 @@ export default function RoleLoginPage({
                   <p className="font-semibold text-xs">{text.support}</p>
                   {clientPortal && <p className="mt-1 text-[11px] text-muted">{text.advisorIdShort} <strong className="text-ink">7</strong> (FinTax Consulting)</p>}
                   <p className="text-[11px] text-muted">{text.supportContact} <a href="mailto:support@fintax.demo" className="text-cyan underline">support@fintax.demo</a></p>
-                  <p className="text-[11px] text-muted mt-1">{text.demoLogin} <strong>{demoCredentials}</strong></p>
                   <p className="mt-1 text-[11px] text-muted">{text.emailHelp}</p>
                 </div>
               </div>

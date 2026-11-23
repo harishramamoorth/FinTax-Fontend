@@ -427,18 +427,22 @@ export function clientProfileFor(email: string): ClientDemoProfile {
     };
   }
 
-  // Fallback: derive company name from email or username
-  const derivedName = normEmail ? normEmail.split('@')[0].replace(/[^a-zA-Z0-9]/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()) : 'Muster GmbH';
+  // Fallback: derive company name from active session or email
+  const activeSess = readDemoSession();
+  const derivedName = activeSess?.userName || (normEmail ? normEmail.split('@')[0].replace(/[^a-zA-Z0-9]/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()) : 'Client Workspace');
+  const derivedEmail = activeSess?.email || email || 'client@fintax.client';
+  const derivedAdvisor = activeSess?.advisorId || '7';
+  const derivedFirm = activeSess?.advisorFirm || 'FinTax Consulting';
   return {
-    id: email || 'client@fintax.demo',
+    id: derivedEmail,
     name: derivedName,
     company: derivedName,
-    email: email || 'client@fintax.demo',
+    email: derivedEmail,
     country: 'Germany',
     currency: 'EUR',
-    advisorId: '7',
-    advisorFirm: 'FinTax Consulting',
-    registrationNumber: 'HRB 104822',
+    advisorId: derivedAdvisor,
+    advisorFirm: derivedFirm,
+    registrationNumber: activeSess?.clientFolder || '',
     industry: 'Business Services',
     period: '2026',
     payroll: { month: '', employees: 0, gross: 0, deductions: 0, net: 0 },

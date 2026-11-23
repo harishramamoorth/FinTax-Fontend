@@ -118,12 +118,21 @@ async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail ?? body?.message ?? body?.error?.message;
-    const message = Array.isArray(detail)
-      ? detail.map((item: { msg?: string }) => item?.msg).filter(Boolean).join('; ')
-      : typeof detail === 'string'
-        ? detail
-        : `Backend request failed (${response.status})`;
-    throw new Error(message);
+    let message = '';
+    let field: string | undefined = body?.field;
+    if (typeof detail === 'object' && detail !== null && !Array.isArray(detail)) {
+      message = detail.message || detail.msg || JSON.stringify(detail);
+      if (detail.field) field = detail.field;
+    } else {
+      message = Array.isArray(detail)
+        ? detail.map((item: { msg?: string }) => item?.msg).filter(Boolean).join('; ')
+        : typeof detail === 'string'
+          ? detail
+          : `Backend request failed (${response.status})`;
+    }
+    const err = new Error(message) as any;
+    if (field) err.field = field;
+    throw err;
   }
   return body as T;
 }

@@ -210,7 +210,7 @@ export default function ClientDashboardPage({
   const selectedMonth = selectedPeriodDate.toLocaleDateString(portalLang === 'de' ? 'de-DE' : portalLang === 'ar' ? 'ar-EG' : 'en-US', { month: 'long', year: 'numeric' });
   const selectedFinancialYear = String(selectedPeriodDate.getFullYear());
 
-  const clientCompanyName = activeClient.company || activeClient.name || 'Your company';
+  const clientCompanyName = session?.userName || activeClient.company || activeClient.name || 'Client Workspace';
 
   const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>(() => {
     try {
