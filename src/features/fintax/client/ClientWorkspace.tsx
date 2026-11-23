@@ -121,8 +121,9 @@ export default function ClientWorkspace({
       if (folderToUse) {
         const raw = safeStorage.getItem(`fintax-drive-files-${folderToUse}`);
         if (raw) {
-          const files = JSON.parse(raw) as { filename?: string }[];
-          const uniqueNames = new Set(files.map((f) => (f.filename || '').trim().toLowerCase()));
+          const files = JSON.parse(raw) as { filename?: string; uploaded_by?: string; is_csv?: boolean }[];
+          const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+          const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
           return uniqueNames.size;
         }
       }
@@ -137,7 +138,8 @@ export default function ClientWorkspace({
       getAccountingDriveFiles(folderToUse, 'all')
         .then((files) => {
           if (active && files) {
-            const uniqueNames = new Set(files.map((f) => (f.filename || '').trim().toLowerCase()));
+            const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+            const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
             setLiveVaultCount(uniqueNames.size);
           }
         })
@@ -1028,7 +1030,7 @@ export default function ClientWorkspace({
                 icon: FolderOpen,
                 badge: (
                   <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
-                    {Math.max(liveVaultCount || 0, documents.length)}
+                    {liveVaultCount !== null ? liveVaultCount : documents.length}
                   </span>
                 ),
               },

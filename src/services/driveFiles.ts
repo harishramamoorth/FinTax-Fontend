@@ -122,7 +122,10 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
   const getStoredFiles = (): DriveFile[] => {
     try {
       const raw = safeStorage.getItem(localKey);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DriveFile[];
+        return parsed.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+      }
     } catch {}
     return [];
   };
@@ -140,6 +143,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
         client_folder: clientFolder,
         page: String(page),
         page_size: '100',
+        is_csv: 'false',
       });
       if (category && category !== 'all') {
         params.set('category', category);
@@ -157,23 +161,31 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
 
     clearTimeout(timer);
 
-    // Merge with any locally saved files for this client folder
+    // Clean any legacy mock seed files or CSV export artifacts
+    const cleanFiles = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+
+    // Only keep recent optimistic uploads (within last 20s) that haven't propagated to backend yet
+    const now = Date.now();
     const local = getStoredFiles();
-    const existingIds = new Set(files.map((f) => f.id));
+    const existingNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
+    const existingIds = new Set(cleanFiles.map((f) => f.id));
     for (const lf of local) {
-      if (!existingIds.has(lf.id)) {
-        files.unshift(lf);
+      if (lf.uploaded_by === 'FinTax Seed' || lf.is_csv) continue;
+      const uploadTime = new Date(lf.uploaded_at).getTime();
+      const isRecent = !Number.isNaN(uploadTime) && now - uploadTime < 20000;
+      if (isRecent && !existingIds.has(lf.id) && !existingNames.has((lf.filename || '').trim().toLowerCase())) {
+        cleanFiles.unshift(lf);
       }
     }
 
-    // Cache latest files in safeStorage for instant 0ms stale-while-revalidate loads
+    // Cache latest authoritative files in safeStorage
     try {
-      safeStorage.setItem(localKey, JSON.stringify(files));
+      safeStorage.setItem(localKey, JSON.stringify(cleanFiles));
     } catch {}
 
-    return files;
+    return cleanFiles;
   } catch (err) {
-    // Backend offline / network error: return local client vault files cleanly
+    // Backend offline / network error: return clean local client vault files
     const local = getStoredFiles();
     if (category && category !== 'all') {
       return local.filter((f) => (f.category || '').toLowerCase() === category.toLowerCase());
@@ -202,7 +214,7 @@ export async function uploadAccountingDriveFile(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 10000);
 
     const response = await fetchWithBackendFallback('/api/files/upload', {
       method: 'POST',
@@ -217,7 +229,8 @@ export async function uploadAccountingDriveFile(
     try {
       const raw = safeStorage.getItem(localKey);
       const existing: DriveFile[] = raw ? JSON.parse(raw) : [];
-      const updated = [uploaded, ...existing.filter((f) => f.id !== uploaded.id)];
+      const cleanExisting = existing.filter((f) => f.id !== uploaded.id && f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+      const updated = [uploaded, ...cleanExisting];
       safeStorage.setItem(localKey, JSON.stringify(updated));
     } catch {}
 
@@ -245,7 +258,8 @@ export async function uploadAccountingDriveFile(
     try {
       const raw = safeStorage.getItem(localKey);
       const existing: DriveFile[] = raw ? JSON.parse(raw) : [];
-      const updated = [newDriveFile, ...existing];
+      const cleanExisting = existing.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+      const updated = [newDriveFile, ...cleanExisting];
       safeStorage.setItem(localKey, JSON.stringify(updated));
     } catch {}
 
@@ -275,10 +289,11 @@ export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key && key.startsWith('fintax-drive-files-')) {
-          const raw = localStorage.getItem(key);
+          const raw = safeStorage.getItem(key) || localStorage.getItem(key);
           if (raw && raw.includes(fileId)) {
             const files: DriveFile[] = JSON.parse(raw);
-            const filtered = files.filter((f) => f.id !== fileId);
+            const filtered = files.filter((f) => f.id !== fileId && f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+            safeStorage.setItem(key, JSON.stringify(filtered));
             localStorage.setItem(key, JSON.stringify(filtered));
           }
         }

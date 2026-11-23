@@ -216,10 +216,29 @@ export default function ClientDashboardPage({
     try {
       const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
       const raw = safeStorage.getItem(key);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DriveFile[];
+        return parsed.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+      }
     } catch {}
     return [];
   });
+
+  // Purge any stale mock seed files from client safeStorage
+  useEffect(() => {
+    try {
+      const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
+      const raw = safeStorage.getItem(key);
+      if (raw) {
+        const files: DriveFile[] = JSON.parse(raw);
+        const cleaned = files.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+        if (cleaned.length !== files.length) {
+          safeStorage.setItem(key, JSON.stringify(cleaned));
+          setLiveVaultFiles(cleaned);
+        }
+      }
+    } catch {}
+  }, [resolvedClientFolder]);
 
   // Load real Google Drive / Vault files for this client
   useEffect(() => {
@@ -328,11 +347,11 @@ export default function ClientDashboardPage({
           },
         };
       });
-      const combined = [...mapped, ...clientDocs];
-      return deduplicate(combined);
+      return deduplicate(mapped);
     }
 
-    return deduplicate(clientDocs);
+    const cleanClientDocs = clientDocs.filter((d) => !d.sample);
+    return deduplicate(cleanClientDocs);
   }, [liveVaultFiles, clientDocs, activeClientEmail, clientCompanyName, session, resolvedClientFolder]);
 
   const processing = syncedClientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
@@ -949,6 +968,13 @@ export default function ClientDashboardPage({
           clientFolder={resolvedClientFolder}
           onUploadSuccess={(newDocs) => {
             newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+            if (resolvedClientFolder) {
+              getAccountingDriveFiles(resolvedClientFolder, 'all')
+                .then((files) => {
+                  if (files) setLiveVaultFiles(files);
+                })
+                .catch(() => null);
+            }
           }}
           onGoToDashboard={() => handleTabChange('months')}
           onGoToRegister={() => handleTabChange('documents')}

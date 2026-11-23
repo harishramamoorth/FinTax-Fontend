@@ -262,7 +262,10 @@ export default function AccountingDriveFilesPanel({
   const [allFiles, setAllFiles] = useState<DriveFile[]>(() => {
     try {
       const raw = safeStorage.getItem(`fintax-drive-files-${clientFolder || 'default'}`);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DriveFile[];
+        return parsed.filter((f) => f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
+      }
     } catch {}
     return [];
   });
@@ -282,9 +285,11 @@ export default function AccountingDriveFilesPanel({
     setError('');
     try {
       const result = await getAccountingDriveFiles(clientFolder, 'all');
-      const scopedFiles = clientFolder
-        ? result.filter((f) => !f.client_folder || f.client_folder.toLowerCase() === clientFolder.toLowerCase())
-        : result;
+      const scopedFiles = result.filter((f) => {
+        if (f.uploaded_by === 'FinTax Seed' || f.is_csv) return false;
+        if (clientFolder && f.client_folder && f.client_folder.toLowerCase() !== clientFolder.toLowerCase()) return false;
+        return true;
+      });
       setAllFiles(scopedFiles);
       onFilesChange?.(scopedFiles);
     } catch (reason) {
