@@ -685,9 +685,12 @@ export default function AdminWorkflowDashboard({
             {clientAccounts.map((client) => {
               const docCount = documents.filter((d) => d.clientId === client.email).length;
               const anyClient = client as any;
-              const pw = anyClient.password || 'FinTax#2026!';
+              const pw = anyClient.password || anyClient.password_hash || 'FinTax@2026';
               const username = anyClient.username || client.name;
               const isPwRevealed = Boolean(revealedPasswords[client.id]);
+              const advId = String(anyClient.advisorId || anyClient.advisor_id || '7').replace(/^0+/, '').padStart(2, '0');
+              const cleanName = (anyClient.username || anyClient.company || client.name || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
+              const displayFolder = anyClient.client_folder || anyClient.clientFolder || `${advId}_005_${cleanName}`;
 
               return (
                 <div key={client.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex flex-col justify-between hover:border-slate-300 transition-all">
@@ -756,8 +759,8 @@ export default function AdminWorkflowDashboard({
                           <FolderOpen className="size-3.5 text-[#0B7F99] shrink-0" />
                           <span className="text-slate-600 font-semibold text-[11px]">Drive Folder:</span>
                         </div>
-                        <span className="font-mono text-[11px] font-bold text-[#0B7F99] truncate max-w-[170px]" title={`clientauth/${anyClient.client_folder || anyClient.clientFolder || (anyClient.username ? `07_005_${anyClient.username.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : '07_002_haris')}`}>
-                          clientauth/{anyClient.client_folder || anyClient.clientFolder || (anyClient.username ? `07_005_${anyClient.username.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : '07_002_haris')}
+                        <span className="font-mono text-[11px] font-bold text-[#0B7F99] truncate max-w-[170px]" title={`clientauth/${displayFolder}`}>
+                          clientauth/{displayFolder}
                         </span>
                       </div>
 

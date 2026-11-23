@@ -381,18 +381,19 @@ export default function ClientUploadInterface({
       let docId = `DOC-NEW-${Date.now()}-${i}`;
       let warningNotice: string | undefined = undefined;
 
+      const currentSession = readDemoSession();
+      const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
+      const targetFolder = clientFolder || currentSession?.clientFolder || (
+        currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
+          ? `${advPrefix}_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+          : '07_002_haris'
+      );
+
       try {
         const backendCategory = qf.area === 'formation' ? 'Formation'
           : qf.area === 'payroll' ? 'Payroll'
           : qf.area === 'accounting' ? 'Accounting'
           : 'Correspondence';
-
-        const currentSession = readDemoSession();
-        const targetFolder = clientFolder || currentSession?.clientFolder || (
-          currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
-            ? `07_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-            : '07_002_haris'
-        );
 
         const driveResult = await uploadAccountingDriveFile(
           qf.file,
@@ -413,6 +414,8 @@ export default function ClientUploadInterface({
       generatedDocs.push({
         id: docId,
         name: qf.name,
+        clientId: currentSession?.email || 'client@fintax.demo',
+        folder: targetFolder,
         category: optionToDemoCategory(qf.area, qf.selectedOption),
         area: qf.area,
         documentType: qf.selectedOption,

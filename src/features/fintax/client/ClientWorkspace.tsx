@@ -1028,7 +1028,7 @@ export default function ClientWorkspace({
                 icon: FolderOpen,
                 badge: (
                   <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
-                    {documents.length}
+                    {liveVaultCount !== null ? liveVaultCount : documents.length}
                   </span>
                 ),
               },

@@ -60,6 +60,9 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
 
       if (backendRes?.user) {
         const token = backendRes.token || (backendRes as any).access_token;
+        if (token) {
+          safeStorage.setItem('fintax_jwt_token', token);
+        }
         return {
           role: 'client',
           userName: backendRes.user.company || backendRes.user.name || rawClientName,
@@ -201,8 +204,18 @@ export function readDemoSession(): DemoSession | null {
 
 export function saveDemoSession(session: DemoSession): void {
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  try {
+    safeStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    if (session.token) {
+      safeStorage.setItem('fintax_jwt_token', session.token);
+    }
+  } catch {}
 }
 
 export function clearDemoSession(): void {
   sessionStorage.removeItem(SESSION_KEY);
+  try {
+    safeStorage.removeItem(SESSION_KEY);
+    safeStorage.removeItem('fintax_jwt_token');
+  } catch {}
 }

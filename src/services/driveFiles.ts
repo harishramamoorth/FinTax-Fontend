@@ -24,6 +24,44 @@ interface DriveFilePage {
   items: DriveFile[];
 }
 
+let activeBackendBaseUrl: string | null = null;
+
+export function getBackendBaseUrl(): string {
+  if (activeBackendBaseUrl) return activeBackendBaseUrl;
+  const configured = (process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000').replace(/\/+$/, '');
+  activeBackendBaseUrl = configured;
+  return configured;
+}
+
+export async function fetchWithBackendFallback(endpoint: string, init?: RequestInit): Promise<Response> {
+  const currentBase = getBackendBaseUrl();
+  const cleanPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const primaryUrl = `${currentBase}${cleanPath}`;
+  try {
+    const res = await fetch(primaryUrl, init);
+    return res;
+  } catch (err) {
+    // If connection refused on port 8000/8001, dynamically switch to alternate port
+    const fallbackBase = currentBase.includes(':8000')
+      ? currentBase.replace(':8000', ':8001')
+      : currentBase.includes(':8001')
+      ? currentBase.replace(':8001', ':8000')
+      : null;
+
+    if (fallbackBase && fallbackBase !== currentBase) {
+      try {
+        const fallbackUrl = `${fallbackBase}${cleanPath}`;
+        const fallbackRes = await fetch(fallbackUrl, init);
+        activeBackendBaseUrl = fallbackBase;
+        return fallbackRes;
+      } catch {
+        // Continue to throw original error
+      }
+    }
+    throw err;
+  }
+}
+
 const backendBaseUrl = (process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 export function getClientAuthToken(): string | null {
@@ -91,7 +129,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
       if (category && category !== 'all') {
         params.set('category', category);
       }
-      const response = await fetch(`${backendBaseUrl}/api/files?${params.toString()}`, {
+      const response = await fetchWithBackendFallback(`/api/files?${params.toString()}`, {
         headers: getAuthHeaders(),
         cache: 'no-store',
         signal: controller.signal,
@@ -151,14 +189,24 @@ export async function uploadAccountingDriveFile(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
 
-    const response = await fetch(`${backendBaseUrl}/api/files/upload`, {
+    const response = await fetchWithBackendFallback('/api/files/upload', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: form,
       signal: controller.signal,
     });
     clearTimeout(timer);
-    return await readJson<DriveFile>(response);
+    const uploaded = await readJson<DriveFile>(response);
+
+    // Save into local client cache immediately so UI reflects it at 0ms
+    try {
+      const raw = safeStorage.getItem(localKey);
+      const existing: DriveFile[] = raw ? JSON.parse(raw) : [];
+      const updated = [uploaded, ...existing.filter((f) => f.id !== uploaded.id)];
+      safeStorage.setItem(localKey, JSON.stringify(updated));
+    } catch {}
+
+    return uploaded;
   } catch (err) {
     console.warn('Backend upload fallback (saving in client isolated vault):', err);
 
@@ -192,12 +240,12 @@ export async function uploadAccountingDriveFile(
 
 export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
   try {
-    let response = await fetch(`${backendBaseUrl}/api/files/${encodeURIComponent(fileId)}`, {
+    let response = await fetchWithBackendFallback(`/api/files/${encodeURIComponent(fileId)}`, {
       method: 'DELETE',
       headers: getAuthHeaders(),
     });
     if (!response.ok && response.status === 404) {
-      response = await fetch(`${backendBaseUrl}/files/${encodeURIComponent(fileId)}`, {
+      response = await fetchWithBackendFallback(`/files/${encodeURIComponent(fileId)}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
@@ -225,7 +273,8 @@ export async function deleteAccountingDriveFile(fileId: string): Promise<void> {
 }
 
 export function driveFileContentUrl(fileId: string, download = false): string {
-  const url = new URL(`/api/files/${encodeURIComponent(fileId)}/content`, `${backendBaseUrl}/`);
+  const currentBase = getBackendBaseUrl();
+  const url = new URL(`/api/files/${encodeURIComponent(fileId)}/content`, `${currentBase}/`);
   if (download) url.searchParams.set('download', 'true');
   const token = getClientAuthToken();
   if (token) url.searchParams.set('token', token);
@@ -236,6 +285,7 @@ export interface BackendClientAccount {
   id: string;
   company_name: string;
   username: string;
+  password?: string;
   email?: string;
   advisor_id: string;
   advisor_firm: string;
@@ -261,9 +311,9 @@ export async function createBackendClientAccount(payload: CreateClientAccountPay
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const response = await fetch(`${backendBaseUrl}/api/clients`, {
+    const response = await fetchWithBackendFallback('/api/clients', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
@@ -280,9 +330,9 @@ export async function updateBackendClientAccount(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const response = await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
+    const response = await fetchWithBackendFallback(`/api/clients/${encodeURIComponent(clientId)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
@@ -293,8 +343,9 @@ export async function updateBackendClientAccount(
 }
 
 export async function deleteBackendClientAccount(clientId: string): Promise<void> {
-  await fetch(`${backendBaseUrl}/api/clients/${encodeURIComponent(clientId)}`, {
+  await fetchWithBackendFallback(`/api/clients/${encodeURIComponent(clientId)}`, {
     method: 'DELETE',
+    headers: getAuthHeaders(),
   }).catch(() => null);
 }
 
@@ -302,8 +353,9 @@ export async function getBackendClientAccounts(): Promise<BackendClientAccount[]
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const response = await fetch(`${backendBaseUrl}/api/clients`, {
+    const response = await fetchWithBackendFallback('/api/clients', {
       cache: 'no-store',
+      headers: getAuthHeaders(),
       signal: controller.signal,
     });
     return await readJson<BackendClientAccount[]>(response);
@@ -334,7 +386,7 @@ export async function backendClientLogin(credentials: {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2000);
   try {
-    const response = await fetch(`${backendBaseUrl}/api/auth/client-login`, {
+    const response = await fetchWithBackendFallback('/api/auth/client-login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(credentials),

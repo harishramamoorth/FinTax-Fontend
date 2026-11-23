@@ -309,9 +309,13 @@ export default function ClientMonthlyDashboard({
   // Documents belonging to this client
   const clientDocuments = useMemo(() => {
     const seen = new Map<string, DemoDocument>();
+    const normEmail = (currentClientEmail || '').toLowerCase().trim();
     for (const doc of (allDocuments || [])) {
-      if (currentClientEmail && doc.clientId && doc.clientId !== currentClientEmail) {
-        continue;
+      if (normEmail) {
+        const docOwner = (doc.clientId || '').toLowerCase().trim();
+        if (docOwner && docOwner !== normEmail && !normEmail.includes(docOwner) && !docOwner.includes(normEmail)) {
+          continue;
+        }
       }
       const key = (doc.name || '').trim().toLowerCase();
       if (!seen.has(key)) {
