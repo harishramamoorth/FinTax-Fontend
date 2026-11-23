@@ -546,10 +546,24 @@ export default function ClientDocumentRegister({
     }
   };
 
-  const documents = useMemo(
-    () => providedDocuments,
-    [providedDocuments],
-  );
+  const documents = useMemo(() => {
+    // Deduplicate documents by filename so identical files uploaded multiple times don't render duplicate rows
+    const seen = new Map<string, DemoDocument>();
+    for (const doc of providedDocuments) {
+      const key = (doc.name || '').trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, doc);
+      } else {
+        const existing = seen.get(key)!;
+        const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const docTime = new Date(doc.updatedAt || doc.createdAt || 0).getTime();
+        if (docTime > existingTime) {
+          seen.set(key, doc);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [providedDocuments]);
   const [searchQuery, setSearchQuery] = useState('');
   const initialPeriod = /^([A-Za-z]+)\s+(\d{4})$/.exec(initialMonthFilter);
   const initialMonthIndex = initialPeriod
@@ -884,7 +898,7 @@ The original file is not available in this browser session.
                 {t3(portalLang, 'Document Register & Vault', 'Belegregister & Archiv', 'سجل المستندات والخزينة')}
               </h2>
               <span className="rounded-full bg-sky-100 px-2 py-0.2 text-[10px] font-bold text-[#0B7F99]">
-                {documents.length} {t3(portalLang, 'Files', 'Dateien', 'ملفات')}
+                {documents.length} {documents.length === 1 ? t3(portalLang, 'File', 'Datei', 'ملف') : t3(portalLang, 'Files', 'Dateien', 'ملفات')}
               </span>
             </div>
             <p className="mt-0.5 text-[11px] sm:text-xs text-slate-500 leading-relaxed line-clamp-2 sm:line-clamp-none">

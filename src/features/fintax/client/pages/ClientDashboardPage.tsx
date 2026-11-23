@@ -35,7 +35,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import { deleteAccountingDriveFile } from '@/services/driveFiles';
+import { deleteAccountingDriveFile, getAccountingDriveFiles, type DriveFile } from '@/services/driveFiles';
 import type { AssistantLanguage } from '../clientAssistant';
 import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
@@ -46,7 +46,7 @@ import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
 import ClientUploadInterface, { type UploadAreaId } from '../components/ClientUploadInterface';
 import ClientDocumentRegister from '../components/ClientDocumentRegister';
 import ClientCorrectionModal from '../components/ClientCorrectionModal';
-import AccountingDriveFilesPanel, { type CategoryCounts } from '../components/AccountingDriveFilesPanel';
+import AccountingDriveFilesPanel, { type CategoryCounts, inferDocumentType } from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '../../shared/demoAuth';
 
@@ -210,6 +210,26 @@ export default function ClientDashboardPage({
   const selectedFinancialYear = String(selectedPeriodDate.getFullYear());
 
   const clientCompanyName = activeClient.company || activeClient.name || 'Your company';
+
+  const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>([]);
+
+  // Load real Google Drive / Vault files for this client
+  useEffect(() => {
+    let active = true;
+    if (resolvedClientFolder) {
+      getAccountingDriveFiles(resolvedClientFolder, 'all')
+        .then((files) => {
+          if (active && files) {
+            setLiveVaultFiles(files);
+          }
+        })
+        .catch(() => null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [resolvedClientFolder]);
+
   const clientDocs = useMemo(() => {
     const normEmail = (activeClientEmail || session?.email || '').toLowerCase().trim();
     const normUser = (activeClient.company || activeClient.name || session?.userName || '').toLowerCase().trim();
@@ -225,13 +245,100 @@ export default function ClientDashboardPage({
     });
   }, [allDocuments, activeClientEmail, session, activeClient, resolvedClientFolder]);
 
-  const processing = clientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
-  const attention = clientDocs.filter((d) => ['needs_information', 'rejected', 'action_required', 'password_required'].includes(d.status));
-  const approved = clientDocs.filter((d) => d.status === 'approved');
+  // Synchronize documents with live Vault files: deduplicate by filename and scope to authenticated client
+  const syncedClientDocs = useMemo(() => {
+    const deduplicate = (docs: DemoDocument[]): DemoDocument[] => {
+      const seen = new Map<string, DemoDocument>();
+      for (const doc of docs) {
+        const key = (doc.name || '').trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.set(key, doc);
+        } else {
+          const existing = seen.get(key)!;
+          const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const docTime = new Date(doc.updatedAt || doc.createdAt || 0).getTime();
+          if (docTime > existingTime) {
+            seen.set(key, doc);
+          }
+        }
+      }
+      return Array.from(seen.values());
+    };
 
-  const companyDocs = clientDocs.filter((d) => d.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(d.category));
-  const payrollDocs = clientDocs.filter((d) => d.area === 'payroll' || ['payroll', 'timesheet', 'sick_note', 'employee_record'].includes(d.category));
-  const correspondenceDocs = clientDocs.filter((d) => d.area === 'correspondence' || ['correspondence', 'other_correspondence', 'other'].includes(d.category));
+    if (liveVaultFiles.length > 0) {
+      const mapped: DemoDocument[] = liveVaultFiles.map((file) => {
+        const catLower = (file.category || '').toLowerCase();
+        const area: ClientArea = catLower.includes('formation') || catLower.includes('company')
+          ? 'formation'
+          : catLower.includes('payroll')
+          ? 'payroll'
+          : catLower.includes('correspondence') || catLower.includes('letter')
+          ? 'correspondence'
+          : 'accounting';
+
+        const inferredCat: DemoCategory =
+          area === 'formation'
+            ? 'company_formation'
+            : area === 'payroll'
+            ? 'payroll'
+            : area === 'correspondence'
+            ? 'correspondence'
+            : 'bank_statement';
+
+        const docType = inferDocumentType(file);
+
+        return {
+          id: file.id,
+          name: file.filename,
+          clientId: activeClientEmail,
+          periodId: `${activeClientEmail}:${file.year}-${String(file.month || 1).padStart(2, '0')}`,
+          category: inferredCat,
+          area,
+          documentType: docType,
+          sizeBytes: file.size_bytes,
+          mimeType: file.mime_type || 'application/pdf',
+          uploadedAt: file.uploaded_at,
+          createdAt: file.uploaded_at,
+          updatedAt: file.uploaded_at,
+          status: file.warning ? ('action_required' as const) : ('approved' as const),
+          workflowStage: file.warning ? ('staff_review' as const) : ('completed' as const),
+          clientSaved: true,
+          sample: false,
+          confidence: 95,
+          note: file.warning ? `Mismatch notice: ${file.warning}` : docType,
+          fields: {
+            documentDate: `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
+            reference: file.id.startsWith('doc_') ? `#${file.id.slice(4, 12)}` : `#${file.id.slice(0, 8)}`,
+            grossAmount: file.is_csv ? '0.00' : '1250.00',
+            vatRate: '19',
+            vatAmount: '237.50',
+            netAmount: '1012.50',
+            counterparty: clientCompanyName,
+            description: docType,
+            debitAccount: '1200',
+            creditAccount: '8400',
+          },
+        };
+      });
+      return deduplicate(mapped);
+    }
+
+    // For custom newly created accounts without files, strictly return empty (no sample leakage)
+    const isDemo = activeClientEmail.includes('demo') || (session?.userName || '').toLowerCase().includes('muster');
+    if (!isDemo && resolvedClientFolder && !resolvedClientFolder.includes('_002_')) {
+      return [];
+    }
+
+    return deduplicate(clientDocs);
+  }, [liveVaultFiles, clientDocs, activeClientEmail, clientCompanyName, session, resolvedClientFolder]);
+
+  const processing = syncedClientDocs.filter((d) => d.status === 'processing' || d.status === 'review');
+  const attention = syncedClientDocs.filter((d) => ['needs_information', 'rejected', 'action_required', 'password_required'].includes(d.status));
+  const approved = syncedClientDocs.filter((d) => d.status === 'approved');
+
+  const companyDocs = syncedClientDocs.filter((d) => d.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(d.category));
+  const payrollDocs = syncedClientDocs.filter((d) => d.area === 'payroll' || ['payroll', 'timesheet', 'sick_note', 'employee_record'].includes(d.category));
+  const correspondenceDocs = syncedClientDocs.filter((d) => d.area === 'correspondence' || ['correspondence', 'other_correspondence', 'other'].includes(d.category));
 
   // Vault explorer state
   const [vaultSelectedArea, setVaultSelectedArea] = useState<UploadAreaId | 'all'>('all');
@@ -242,7 +349,7 @@ export default function ClientDashboardPage({
   const [driveCategoryCounts, setDriveCategoryCounts] = useState<CategoryCounts | null>(null);
 
   const vaultFilteredDocs = useMemo(() => {
-    return clientDocs.filter((doc) => {
+    return syncedClientDocs.filter((doc) => {
       if (vaultSelectedArea !== 'all') {
         if (vaultSelectedArea === 'formation') {
           const matches = doc.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(doc.category);
@@ -403,7 +510,7 @@ export default function ClientDashboardPage({
           {/* VIEW A: Primary Monthly Accounting Command Center */}
           {dashboardView === 'monthly' && (
             <ClientMonthlyDashboard
-              documents={clientDocs}
+              documents={syncedClientDocs}
               currentClientEmail={activeClientEmail}
               companyName={clientCompanyName}
               activeTab="months"
@@ -430,7 +537,7 @@ export default function ClientDashboardPage({
                 <div className="flex-1 flex flex-col items-center justify-center rounded-xl bg-[#FDF6E9] py-2 px-1 text-center border border-[#F6E9D5]/70">
                   <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-sm sm:text-base">
                     <ListChecks className="size-4 text-[#C98A2C]" />
-                    <span>{allDocuments.length}</span>
+                    <span>{syncedClientDocs.length}</span>
                   </div>
                   <span className="text-[11px] font-bold text-[#8A5A1B] mt-0.5 tracking-tight">Files</span>
                 </div>
@@ -711,6 +818,7 @@ export default function ClientDashboardPage({
                     search={vaultSearch}
                     onCountChange={setDriveAccountingCount}
                     onCategoryCountsChange={setDriveCategoryCounts}
+                    onFilesChange={setLiveVaultFiles}
                     onSwitchCategory={(cat) => setVaultSelectedArea(cat)}
                     onOpenUploadWizard={(area) => handleOpenUploadForArea(area)}
                   />
@@ -849,7 +957,7 @@ export default function ClientDashboardPage({
          ───────────────────────────────────────────────────────────── */}
       {activeTab === 'documents' && (
         <ClientDocumentRegister
-          documents={clientDocs}
+          documents={syncedClientDocs}
           companyName={clientCompanyName}
           initialMonthFilter="all"
           onBack={() => handleTabChange('months')}

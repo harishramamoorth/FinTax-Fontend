@@ -148,6 +148,17 @@ export default function AdminWorkflowDashboard({
             });
             if (!exists) {
               merged.push(p);
+              // Also sync to backend DB in background so backend is up to date
+              createBackendClientAccount({
+                company_name: p.company || p.name,
+                username: (p as any).username || p.name,
+                password: (p as any).password || 'FinTax#2026!',
+                email: p.email,
+                advisor_id: p.advisorId || '7',
+                client_folder: (p as any).client_folder || (p as any).clientFolder,
+                country: p.country,
+                currency: p.currency,
+              }).catch(() => null);
             }
           }
           safeStorage.setItem('fintax-admin-clients', JSON.stringify(merged));

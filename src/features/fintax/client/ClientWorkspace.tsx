@@ -20,6 +20,7 @@ import { clientProfileFor } from '../shared/clientDemoData';
 import { checklistBlockers, folderPathForCategory, isChecklistComplete } from '../shared/storage/periods';
 import { currentDemoPeriodId } from '../shared/storage/seedPeriods';
 import { documentsVisibleTo } from '../shared/storage/selectors';
+import { getAccountingDriveFiles } from '@/services/driveFiles';
 import type { AssistantLanguage } from './clientAssistant';
 import LocalizedFinTaxLogo from '../shared/LocalizedFinTaxLogo';
 import ClientDocumentUploadPage, { AREA_CHECKBOXES, uploadTypeForCategory } from './pages/ClientDocumentUploadPage';
@@ -113,6 +114,26 @@ export default function ClientWorkspace({
     'client',
     activeClientEmail,
   );
+
+  const [liveVaultCount, setLiveVaultCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const folderToUse = clientFolder || (activeClientEmail === 'client@fintax.demo' ? '07_002_haris' : '');
+    if (folderToUse) {
+      getAccountingDriveFiles(folderToUse, 'all')
+        .then((files) => {
+          if (active && files) {
+            const uniqueNames = new Set(files.map((f) => (f.filename || '').trim().toLowerCase()));
+            setLiveVaultCount(uniqueNames.size);
+          }
+        })
+        .catch(() => null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [clientFolder, activeClientEmail]);
   const clientPeriods = periods
     .filter((period) => period.clientId === activeClientEmail)
     .sort((left, right) => right.year - left.year || right.month - left.month);
@@ -1290,7 +1311,7 @@ export default function ClientWorkspace({
                         icon: FolderOpen,
                         badge: (
                           <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
-                            {documents.length}
+                            {liveVaultCount !== null ? liveVaultCount : documents.length}
                           </span>
                         ),
                       },

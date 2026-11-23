@@ -308,7 +308,24 @@ export default function ClientMonthlyDashboard({
 
   // Documents belonging to this client
   const clientDocuments = useMemo(() => {
-    return allDocuments.filter((d) => d.clientId === currentClientEmail || !d.clientId);
+    const seen = new Map<string, DemoDocument>();
+    for (const doc of (allDocuments || [])) {
+      if (currentClientEmail && doc.clientId && doc.clientId !== currentClientEmail) {
+        continue;
+      }
+      const key = (doc.name || '').trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, doc);
+      } else {
+        const existing = seen.get(key)!;
+        const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const docTime = new Date(doc.updatedAt || doc.createdAt || 0).getTime();
+        if (docTime > existingTime) {
+          seen.set(key, doc);
+        }
+      }
+    }
+    return Array.from(seen.values());
   }, [allDocuments, currentClientEmail]);
 
   // Find any document requiring action / correction

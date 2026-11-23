@@ -37,12 +37,10 @@ export function documentsVisibleTo(
       const normActorName = (actorName || '').toLowerCase().trim();
       const normDocClient = document.clientId.toLowerCase().trim();
 
-      // Direct client match by email, id, username, or folder slug
+      // Direct client match by email, id, or exact username
       if (
         normDocClient === normActorId ||
-        (normActorName && normDocClient === normActorName) ||
-        (normActorId && normDocClient.includes(normActorId)) ||
-        (normActorName && normDocClient.includes(normActorName))
+        (normActorName && normDocClient === normActorName)
       ) {
         return true;
       }
@@ -50,7 +48,7 @@ export function documentsVisibleTo(
       // Check if this document belongs to a built-in demo client (e.g. muster@example.demo)
       const client = demoClientById(document.clientId);
       if (client) {
-        return canAccessClientData('client', actorName, client);
+        return canAccessClientData('client', actorId, client);
       }
       return false;
     }

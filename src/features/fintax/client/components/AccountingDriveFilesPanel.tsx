@@ -46,6 +46,7 @@ interface AccountingDriveFilesPanelProps {
   search?: string;
   onCountChange?: (count: number | null) => void;
   onCategoryCountsChange?: (counts: CategoryCounts) => void;
+  onFilesChange?: (files: DriveFile[]) => void;
   onSwitchCategory?: (category: PanelCategory) => void;
   onBackToDashboard?: () => void;
   onOpenUploadWizard?: (area: 'formation' | 'payroll' | 'accounting' | 'correspondence') => void;
@@ -227,6 +228,7 @@ export default function AccountingDriveFilesPanel({
   search = '',
   onCountChange,
   onCategoryCountsChange,
+  onFilesChange,
   onSwitchCategory,
   onBackToDashboard,
   onOpenUploadWizard,
@@ -277,6 +279,7 @@ export default function AccountingDriveFilesPanel({
         ? result.filter((f) => !f.client_folder || f.client_folder.toLowerCase() === clientFolder.toLowerCase())
         : result;
       setAllFiles(scopedFiles);
+      onFilesChange?.(scopedFiles);
     } catch (reason) {
       console.warn('Notice loading Drive files:', reason);
       const msg = reason instanceof Error ? reason.message : '';
