@@ -374,20 +374,18 @@ export default function ClientUploadInterface({
     setUploading(true);
     setUploadProgress(15);
 
-    const generatedDocs: Partial<DemoDocument>[] = [];
+    const currentSession = readDemoSession();
+    const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
+    const targetFolder = clientFolder || currentSession?.clientFolder || (
+      currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
+        ? `${advPrefix}_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+        : '07_002_haris'
+    );
 
-    for (let i = 0; i < queuedFiles.length; i++) {
-      const qf = queuedFiles[i];
+    let completedCount = 0;
+    const uploadPromises = queuedFiles.map(async (qf, i) => {
       let docId = `DOC-NEW-${Date.now()}-${i}`;
       let warningNotice: string | undefined = undefined;
-
-      const currentSession = readDemoSession();
-      const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
-      const targetFolder = clientFolder || currentSession?.clientFolder || (
-        currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
-          ? `${advPrefix}_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-          : '07_002_haris'
-      );
 
       try {
         const backendCategory = qf.area === 'formation' ? 'Formation'
@@ -411,7 +409,10 @@ export default function ClientUploadInterface({
         console.warn('Google Drive direct upload notice:', err);
       }
 
-      generatedDocs.push({
+      completedCount++;
+      setUploadProgress(Math.round((completedCount / queuedFiles.length) * 100));
+
+      return {
         id: docId,
         name: qf.name,
         clientId: currentSession?.email || 'client@fintax.demo',
@@ -419,7 +420,7 @@ export default function ClientUploadInterface({
         category: optionToDemoCategory(qf.area, qf.selectedOption),
         area: qf.area,
         documentType: qf.selectedOption,
-        status: warningNotice ? 'rejected' as const : 'processing' as const,
+        status: warningNotice ? ('rejected' as const) : ('processing' as const),
         sample: false,
         confidence: 0,
         createdAt: new Date().toISOString(),
@@ -438,11 +439,12 @@ export default function ClientUploadInterface({
           debitAccount: '',
           creditAccount: '',
         },
-      });
+      } as Partial<DemoDocument>;
+    });
 
-      setUploadProgress(Math.round(((i + 1) / queuedFiles.length) * 100));
-    }
+    const generatedDocs = await Promise.all(uploadPromises);
 
+    setUploadProgress(100);
     setUploading(false);
     setUploadComplete(true);
     onUploadSuccess?.(generatedDocs);

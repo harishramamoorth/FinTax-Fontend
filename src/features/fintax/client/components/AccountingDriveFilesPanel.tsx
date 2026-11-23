@@ -312,6 +312,19 @@ export default function AccountingDriveFilesPanel({
     void loadFiles();
   }, [loadFiles]);
 
+  useEffect(() => {
+    const handleFilesChanged = (e: Event) => {
+      const customEvt = e as CustomEvent;
+      if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === clientFolder) {
+        void loadFiles();
+      }
+    };
+    window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
+    return () => {
+      window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
+    };
+  }, [clientFolder, loadFiles]);
+
   // Compute category counts once from in-memory allFiles
   const categoryCounts = useMemo<CategoryCounts>(() => {
     let formationCount = 0;

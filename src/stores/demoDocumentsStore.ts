@@ -88,6 +88,7 @@ interface DemoDocumentsState {
   roleAssignments: DemoRoleAssignment[];
   exports: { id: string; at: string; actor: string; documentIds: string[] }[];
   addDocument(document: DemoDocument, actor?: string): void;
+  addDocuments(documents: DemoDocument[], actor?: string): void;
   deleteDocument(id: string, actor?: string): void;
   setChecklistItem(periodId: string, key: string, state: 'missing' | 'uploaded' | 'not_applicable', reason: string, actor: string): void;
   submitPeriod(periodId: string, clientId: string, actor: string): { ok: boolean; blockers: string[] };
@@ -212,6 +213,22 @@ export const useDemoDocumentsStore = create<DemoDocumentsState>((set, get) => ({
       periodAudit: document.periodId
         ? [periodAuditEntry('upload', document.id, document.name, actor ?? document.clientId ?? 'Demo client'), ...state.periodAudit]
         : state.periodAudit,
+    };
+  }),
+  addDocuments: (newDocs, actor) => set((state) => {
+    if (!newDocs || newDocs.length === 0) return state;
+    const existingIds = new Set(state.documents.map((d) => d.id));
+    const toAdd = newDocs.filter((d) => !existingIds.has(d.id));
+    if (toAdd.length === 0) return state;
+    return {
+      documents: [...toAdd, ...state.documents],
+      auditEvents: recordAudit(
+        state,
+        'Documents uploaded',
+        toAdd[0].id,
+        `${toAdd.length} document(s) uploaded`,
+        actor ?? toAdd[0].clientId ?? 'Demo client'
+      ),
     };
   }),
   setChecklistItem: (periodId, key, itemState, reason, actor) => set((state) => {

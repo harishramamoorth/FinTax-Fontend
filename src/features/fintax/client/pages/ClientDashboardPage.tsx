@@ -243,17 +243,31 @@ export default function ClientDashboardPage({
   // Load real Google Drive / Vault files for this client
   useEffect(() => {
     let active = true;
-    if (resolvedClientFolder) {
-      getAccountingDriveFiles(resolvedClientFolder, 'all')
-        .then((files) => {
-          if (active && files) {
-            setLiveVaultFiles(files);
-          }
-        })
-        .catch(() => null);
-    }
+    const fetchVault = () => {
+      if (resolvedClientFolder) {
+        getAccountingDriveFiles(resolvedClientFolder, 'all')
+          .then((files) => {
+            if (active && files) {
+              setLiveVaultFiles(files);
+            }
+          })
+          .catch(() => null);
+      }
+    };
+
+    fetchVault();
+
+    const handleFilesChanged = (e: Event) => {
+      const customEvt = e as CustomEvent;
+      if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === resolvedClientFolder) {
+        fetchVault();
+      }
+    };
+
+    window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
     return () => {
       active = false;
+      window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
   }, [resolvedClientFolder]);
 
@@ -542,7 +556,8 @@ export default function ClientDashboardPage({
               onTabChange={(t) => handleTabChange(t as ClientDashboardTab)}
               onUpdateDocument={(docId, update) => updateDocument(docId, update)}
               onAddDocuments={(newDocs) => {
-                newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+                const mapped = newDocs.map((document) => ({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+                useDemoDocumentsStore.getState().addDocuments(mapped, activeClientEmail);
               }}
               periods={clientPeriods}
               activePeriod={activePeriod}
@@ -970,7 +985,8 @@ export default function ClientDashboardPage({
           initialArea={selectedUploadArea}
           clientFolder={resolvedClientFolder}
           onUploadSuccess={(newDocs) => {
-            newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+            const mapped = newDocs.map((document) => ({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
+            useDemoDocumentsStore.getState().addDocuments(mapped, activeClientEmail);
             if (resolvedClientFolder) {
               getAccountingDriveFiles(resolvedClientFolder, 'all')
                 .then((files) => {

@@ -195,46 +195,56 @@ export default function AdminWorkflowDashboard({
     let active = true;
     if (!clientAccounts || clientAccounts.length === 0) return;
 
-    clientAccounts.forEach(async (c) => {
-      const anyC = c as any;
-      const advId = String(anyC.advisorId || anyC.advisor_id || '7').replace(/^0+/, '').padStart(2, '0');
-      const cleanName = (anyC.username || anyC.company || c.name || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
-      const rawFolder = anyC.client_folder || anyC.clientFolder || (c.email === 'client@fintax.demo' ? '07_002_haris' : `${advId}_005_${cleanName}`);
-      const folder = rawFolder.replace(/^clientauth\/?/, '');
+    const loadCounts = () => {
+      clientAccounts.forEach(async (c) => {
+        const anyC = c as any;
+        const advId = String(anyC.advisorId || anyC.advisor_id || '7').replace(/^0+/, '').padStart(2, '0');
+        const cleanName = (anyC.username || anyC.company || c.name || 'client').toLowerCase().replace(/[^a-z0-9]/g, '_');
+        const rawFolder = anyC.client_folder || anyC.clientFolder || (c.email === 'client@fintax.demo' ? '07_002_haris' : `${advId}_005_${cleanName}`);
+        const folder = rawFolder.replace(/^clientauth\/?/, '');
 
-      if (!folder) return;
+        if (!folder) return;
 
-      try {
-        const files = await getAccountingDriveFiles(folder, 'all');
-        if (active && files) {
-          setClientFileCounts((prev) => ({
-            ...prev,
-            [c.id]: files.length,
-            [folder]: files.length,
-            [rawFolder]: files.length,
-            [(c.email || '').toLowerCase()]: files.length,
-            [(anyC.username || '').toLowerCase()]: files.length,
-          }));
-        }
-      } catch {
         try {
-          const raw = safeStorage.getItem(`fintax-drive-files-${folder}`);
-          if (raw) {
-            const arr = JSON.parse(raw);
-            if (Array.isArray(arr) && active) {
-              setClientFileCounts((prev) => ({
-                ...prev,
-                [folder]: arr.length,
-                [c.id]: arr.length,
-              }));
-            }
+          const files = await getAccountingDriveFiles(folder, 'all');
+          if (active && files) {
+            setClientFileCounts((prev) => ({
+              ...prev,
+              [c.id]: files.length,
+              [folder]: files.length,
+              [rawFolder]: files.length,
+              [(c.email || '').toLowerCase()]: files.length,
+              [(anyC.username || '').toLowerCase()]: files.length,
+            }));
           }
-        } catch {}
-      }
-    });
+        } catch {
+          try {
+            const raw = safeStorage.getItem(`fintax-drive-files-${folder}`);
+            if (raw) {
+              const arr = JSON.parse(raw);
+              if (Array.isArray(arr) && active) {
+                setClientFileCounts((prev) => ({
+                  ...prev,
+                  [folder]: arr.length,
+                  [c.id]: arr.length,
+                }));
+              }
+            }
+          } catch {}
+        }
+      });
+    };
+
+    loadCounts();
+
+    const handleFilesChanged = () => {
+      if (active) loadCounts();
+    };
+    window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
 
     return () => {
       active = false;
+      window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
   }, [clientAccounts]);
 

@@ -142,19 +142,33 @@ export default function ClientWorkspace({
       : activeClientEmail === 'fin@fintax.client' ? '05_004_fin'
       : '07_002_haris'
     );
-    if (folderToUse) {
-      getAccountingDriveFiles(folderToUse, 'all')
-        .then((files) => {
-          if (active && files) {
-            const cleanFiles = files.filter((f) => !f.is_csv);
-            const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
-            setLiveVaultCount(uniqueNames.size);
-          }
-        })
-        .catch(() => null);
-    }
+    const updateCount = () => {
+      if (folderToUse) {
+        getAccountingDriveFiles(folderToUse, 'all')
+          .then((files) => {
+            if (active && files) {
+              const cleanFiles = files.filter((f) => !f.is_csv);
+              const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
+              setLiveVaultCount(uniqueNames.size);
+            }
+          })
+          .catch(() => null);
+      }
+    };
+
+    updateCount();
+
+    const handleFilesChanged = (e: Event) => {
+      const customEvt = e as CustomEvent;
+      if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === folderToUse) {
+        updateCount();
+      }
+    };
+    window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
+
     return () => {
       active = false;
+      window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
   }, [clientFolder, activeClientEmail]);
   const clientPeriods = periods
