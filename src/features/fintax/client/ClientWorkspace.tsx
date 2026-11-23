@@ -115,7 +115,20 @@ export default function ClientWorkspace({
     activeClientEmail,
   );
 
-  const [liveVaultCount, setLiveVaultCount] = useState<number | null>(null);
+  const [liveVaultCount, setLiveVaultCount] = useState<number | null>(() => {
+    try {
+      const folderToUse = clientFolder || (activeClientEmail === 'client@fintax.demo' ? '07_002_haris' : '');
+      if (folderToUse) {
+        const raw = safeStorage.getItem(`fintax-drive-files-${folderToUse}`);
+        if (raw) {
+          const files = JSON.parse(raw) as { filename?: string }[];
+          const uniqueNames = new Set(files.map((f) => (f.filename || '').trim().toLowerCase()));
+          return uniqueNames.size;
+        }
+      }
+    } catch {}
+    return null;
+  });
 
   useEffect(() => {
     let active = true;

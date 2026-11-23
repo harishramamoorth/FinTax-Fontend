@@ -29,6 +29,7 @@ import {
 } from '@/services/driveFiles';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '@/features/fintax/shared/demoAuth';
+import safeStorage from '@/lib/safeStorage';
 
 export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all';
 
@@ -258,8 +259,14 @@ export default function AccountingDriveFilesPanel({
     setFilterDocType('all');
   }, [activeAreaKey, category]);
 
-  const [allFiles, setAllFiles] = useState<DriveFile[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [allFiles, setAllFiles] = useState<DriveFile[]>(() => {
+    try {
+      const raw = safeStorage.getItem(`fintax-drive-files-${clientFolder || 'default'}`);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  });
+  const [loading, setLoading] = useState(() => allFiles.length === 0);
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [reuploadTargetFile, setReuploadTargetFile] = useState<DriveFile | null>(null);
@@ -271,7 +278,7 @@ export default function AccountingDriveFilesPanel({
 
   // Load all files from Drive once; switching categories filters in memory (0ms delay)
   const loadFiles = useCallback(async () => {
-    setLoading(true);
+    if (allFiles.length === 0) setLoading(true);
     setError('');
     try {
       const result = await getAccountingDriveFiles(clientFolder, 'all');

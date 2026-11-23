@@ -49,6 +49,7 @@ import ClientCorrectionModal from '../components/ClientCorrectionModal';
 import AccountingDriveFilesPanel, { type CategoryCounts, inferDocumentType } from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '../../shared/demoAuth';
+import safeStorage from '@/lib/safeStorage';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
 export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondence';
@@ -211,7 +212,14 @@ export default function ClientDashboardPage({
 
   const clientCompanyName = activeClient.company || activeClient.name || 'Your company';
 
-  const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>([]);
+  const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>(() => {
+    try {
+      const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
+      const raw = safeStorage.getItem(key);
+      if (raw) return JSON.parse(raw);
+    } catch {}
+    return [];
+  });
 
   // Load real Google Drive / Vault files for this client
   useEffect(() => {

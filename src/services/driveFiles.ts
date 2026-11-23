@@ -112,6 +112,12 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
         files.unshift(lf);
       }
     }
+
+    // Cache latest files in safeStorage for instant 0ms stale-while-revalidate loads
+    try {
+      safeStorage.setItem(localKey, JSON.stringify(files));
+    } catch {}
+
     return files;
   } catch (err) {
     // Backend offline / network error: return local client vault files cleanly
@@ -326,7 +332,7 @@ export async function backendClientLogin(credentials: {
   };
 }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
+  const timer = setTimeout(() => controller.abort(), 2000);
   try {
     const response = await fetch(`${backendBaseUrl}/api/auth/client-login`, {
       method: 'POST',
