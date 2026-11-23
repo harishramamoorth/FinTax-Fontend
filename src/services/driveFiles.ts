@@ -105,3 +105,69 @@ export function driveFileContentUrl(fileId: string, download = false): string {
   if (download) url.searchParams.set('download', 'true');
   return url.toString();
 }
+
+export interface BackendClientAccount {
+  id: string;
+  company_name: string;
+  username: string;
+  email: string;
+  advisor_id: string;
+  advisor_firm: string;
+  client_folder: string;
+  country: string;
+  currency: string;
+  created_at: string;
+  is_active: boolean;
+}
+
+export interface CreateClientAccountPayload {
+  company_name: string;
+  username: string;
+  password: string;
+  email: string;
+  advisor_id?: string;
+  client_folder?: string;
+  country?: string;
+  currency?: string;
+}
+
+export async function createBackendClientAccount(payload: CreateClientAccountPayload): Promise<BackendClientAccount> {
+  const response = await fetch(`${backendBaseUrl}/api/clients`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return readJson<BackendClientAccount>(response);
+}
+
+export async function getBackendClientAccounts(): Promise<BackendClientAccount[]> {
+  const response = await fetch(`${backendBaseUrl}/api/clients`, { cache: 'no-store' });
+  return readJson<BackendClientAccount[]>(response);
+}
+
+export async function backendClientLogin(credentials: {
+  advisor_id: string;
+  username: string;
+  password: string;
+}): Promise<{
+  token: string;
+  user: {
+    id: string;
+    username: string;
+    name: string;
+    company: string;
+    email: string;
+    advisorId: string;
+    advisorFirm: string;
+    clientFolder: string;
+    country: string;
+    currency: string;
+  };
+}> {
+  const response = await fetch(`${backendBaseUrl}/api/auth/client-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(credentials),
+  });
+  return readJson(response);
+}

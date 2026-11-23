@@ -23,6 +23,7 @@ import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { readDemoSession } from '../../shared/demoAuth';
 
 export type UploadAreaId = 'formation' | 'payroll' | 'accounting' | 'correspondence';
 
@@ -262,6 +263,7 @@ interface ClientUploadInterfaceProps {
   selectedMonth?: string;
   selectedYear?: string;
   initialArea?: UploadAreaId;
+  clientFolder?: string;
   onUploadSuccess?: (newDocs: Partial<DemoDocument>[]) => void;
   onGoToDashboard?: () => void;
   onGoToRegister?: (month?: string) => void;
@@ -292,6 +294,7 @@ export default function ClientUploadInterface({
   selectedMonth = `${MONTH_NAMES[new Date().getMonth()]} ${new Date().getFullYear()}`,
   selectedYear = currentFinancialYear(),
   initialArea = 'accounting',
+  clientFolder,
   onUploadSuccess,
   onGoToDashboard,
   onGoToRegister,
@@ -384,9 +387,11 @@ export default function ClientUploadInterface({
           : qf.area === 'accounting' ? 'Accounting'
           : 'Correspondence';
 
+        const targetFolder = clientFolder || readDemoSession()?.clientFolder || '07_002_haris';
+
         const driveResult = await uploadAccountingDriveFile(
           qf.file,
-          '07_002_haris',
+          targetFolder,
           backendCategory,
           qf.selectedOption
         );

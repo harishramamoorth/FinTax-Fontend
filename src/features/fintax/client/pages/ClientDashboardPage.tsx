@@ -48,6 +48,7 @@ import ClientDocumentRegister from '../components/ClientDocumentRegister';
 import ClientCorrectionModal from '../components/ClientCorrectionModal';
 import AccountingDriveFilesPanel, { type CategoryCounts } from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import { readDemoSession } from '../../shared/demoAuth';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
 export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondence';
@@ -114,6 +115,7 @@ interface ClientDashboardPageProps {
   onRespondToRequest?: (documentId: string, response: string) => void;
   onUploadReplacement?: (document: DemoDocument) => void;
   onUploadForRequest?: (document: DemoDocument) => void;
+  clientFolder?: string;
 }
 
 export default function ClientDashboardPage({
@@ -121,6 +123,7 @@ export default function ClientDashboardPage({
   activeClientEmail,
   advisorFirm = 'FinTax Consulting',
   advisorId = '7',
+  clientFolder,
   documents: allDocuments,
   clientPeriods = [],
   activePeriod,
@@ -131,6 +134,12 @@ export default function ClientDashboardPage({
   activeTab: activeTabProp,
   onTabChange: onTabChangeProp,
 }: ClientDashboardPageProps) {
+  const session = typeof window !== 'undefined' ? readDemoSession() : null;
+  const resolvedClientFolder =
+    clientFolder?.trim() ||
+    session?.clientFolder?.trim() ||
+    process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() ||
+    '07_002_haris';
   const [internalTab, setInternalTab] = useState<ClientDashboardTab>('months');
   const activeTab = activeTabProp ?? internalTab;
   const handleTabChange = (tab: ClientDashboardTab) => {
@@ -671,7 +680,7 @@ export default function ClientDashboardPage({
                 {/* Vault Document Table / List - Live Google Drive Files */}
                 <div className="space-y-4">
                   <AccountingDriveFilesPanel
-                    clientFolder={ACCOUNTING_DRIVE_CLIENT_FOLDER}
+                    clientFolder={resolvedClientFolder}
                     category={vaultSelectedArea}
                     search={vaultSearch}
                     onCountChange={setDriveAccountingCount}
@@ -800,6 +809,7 @@ export default function ClientDashboardPage({
           selectedMonth={selectedMonth}
           selectedYear={selectedFinancialYear}
           initialArea={selectedUploadArea}
+          clientFolder={resolvedClientFolder}
           onUploadSuccess={(newDocs) => {
             newDocs.forEach((document) => addDocument({ ...document, clientId: activeClientEmail, sample: false } as DemoDocument));
           }}

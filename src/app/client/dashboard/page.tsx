@@ -83,6 +83,7 @@ export default function ClientDashboardPage() {
       clientEmail={session.email}
       advisorFirm={session.advisorFirm}
       advisorId={session.advisorId}
+      clientFolder={session.clientFolder}
       onSignOut={handleSignOut}
     />
   );

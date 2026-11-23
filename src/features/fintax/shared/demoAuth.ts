@@ -1,4 +1,6 @@
 import { type DemoRole, ADVISOR_FIRMS } from './demoAccounts';
+import { backendClientLogin } from '@/services/driveFiles';
+import safeStorage from '@/lib/safeStorage';
 
 const SESSION_KEY = 'fintax-authenticated-session-v1';
 
@@ -8,6 +10,7 @@ export interface DemoSession {
   email: string;
   advisorId?: string;
   advisorFirm?: string;
+  clientFolder?: string;
   privacyAccepted?: boolean;
 }
 
@@ -28,25 +31,84 @@ export class DemoLoginError extends Error {
 }
 
 export async function authenticateDemoUser(role: DemoRole, credentials: DemoCredentials): Promise<DemoSession> {
-  await new Promise((resolve) => setTimeout(resolve, 300));
-
   if (role === 'client') {
-    const validAdvisor = credentials.advisorId === '7' || credentials.advisorId === '1';
-    const validClient = credentials.clientName === 'clientdemo' || credentials.username === 'clientdemo';
-    const validPassword = credentials.password === 'client123';
+    const advId = (credentials.advisorId || '7').trim();
+    const rawClientName = (credentials.clientName || credentials.username || '').trim();
+    const password = credentials.password?.trim() || '';
 
-    // Show neutral message as required by concept PDF, keeping specific field for test assertions
+    // 1. First attempt: Authenticate against real backend database
+    try {
+      const backendRes = await backendClientLogin({
+        advisor_id: advId,
+        username: rawClientName,
+        password,
+      });
+
+      if (backendRes?.user) {
+        return {
+          role: 'client',
+          userName: backendRes.user.company || backendRes.user.name || rawClientName,
+          email: backendRes.user.email,
+          advisorId: backendRes.user.advisorId || advId,
+          advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
+          clientFolder: backendRes.user.clientFolder,
+          privacyAccepted: true,
+        };
+      }
+    } catch {
+      // Backend client login attempt failed or server offline; proceed to local store check
+    }
+
+    // 2. Second attempt: Check local admin client accounts storage
+    try {
+      const saved = safeStorage.getItem('fintax-admin-clients');
+      if (saved) {
+        const localClients = JSON.parse(saved) as any[];
+        const matched = localClients.find((acc) => {
+          const matchAdv = (acc.advisorId || '7') === advId;
+          const matchUser =
+            (acc.username && acc.username.toLowerCase() === rawClientName.toLowerCase()) ||
+            (acc.email && acc.email.toLowerCase() === rawClientName.toLowerCase()) ||
+            (acc.name && acc.name.toLowerCase() === rawClientName.toLowerCase()) ||
+            (acc.company && acc.company.toLowerCase() === rawClientName.toLowerCase());
+          const matchPass = acc.password === password;
+          return matchAdv && matchUser && matchPass;
+        });
+
+        if (matched) {
+          return {
+            role: 'client',
+            userName: matched.company || matched.name,
+            email: matched.email,
+            advisorId: matched.advisorId || advId,
+            advisorFirm: matched.advisorFirm || 'FinTax Consulting',
+            clientFolder: matched.client_folder || matched.clientFolder || '07_002_haris',
+            privacyAccepted: true,
+          };
+        }
+      }
+    } catch {
+      // Ignore local storage parse error
+    }
+
+    // 3. Fallback for built-in clientdemo / haris
+    const validAdvisor = advId === '7' || advId === '1';
+    const validClient = rawClientName.toLowerCase() === 'clientdemo' || rawClientName.toLowerCase() === 'haris';
+    const validPassword = password === 'client123';
+
     if (!validAdvisor) throw new DemoLoginError('advisorId', 'Invalid Advisor ID, username, or password. Please verify your login details.');
     if (!validClient) throw new DemoLoginError('clientName', 'Invalid Advisor ID, username, or password. Please verify your login details.');
     if (!validPassword) throw new DemoLoginError('password', 'Invalid Advisor ID, username, or password. Please verify your login details.');
 
-    const firm = ADVISOR_FIRMS[credentials.advisorId ?? '7'] ?? 'FinTax Consulting';
+    const firm = ADVISOR_FIRMS[advId] ?? 'FinTax Consulting';
     return {
       role,
       userName: 'Muster GmbH',
       email: 'client@fintax.demo',
-      advisorId: credentials.advisorId ?? '7',
+      advisorId: advId,
       advisorFirm: firm,
+      clientFolder: '07_002_haris',
+      privacyAccepted: true,
     };
   }
 

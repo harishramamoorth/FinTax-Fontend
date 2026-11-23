@@ -83,11 +83,13 @@ export default function ClientWorkspace({
   clientEmail,
   advisorFirm = 'FinTax Consulting',
   advisorId = '7',
+  clientFolder,
   onSignOut,
 }: {
   clientEmail: string;
   advisorFirm?: string;
   advisorId?: string;
+  clientFolder?: string;
   onSignOut: () => void;
 }) {
   const reduce = useReducedMotion();
@@ -1398,6 +1400,7 @@ export default function ClientWorkspace({
           onTabChange={setDashboardTab}
           advisorFirm={advisorFirm}
           advisorId={advisorId}
+          clientFolder={clientFolder}
           onUploadForRequest={selectReplacement}
           activeClient={activeClient}
           activeClientEmail={activeClientEmail}
