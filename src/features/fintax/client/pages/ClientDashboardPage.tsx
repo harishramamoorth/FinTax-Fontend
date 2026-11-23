@@ -328,13 +328,8 @@ export default function ClientDashboardPage({
           },
         };
       });
-      return deduplicate(mapped);
-    }
-
-    // For custom newly created accounts without files, strictly return empty (no sample leakage)
-    const isDemo = activeClientEmail.includes('demo') || (session?.userName || '').toLowerCase().includes('muster');
-    if (!isDemo && resolvedClientFolder && !resolvedClientFolder.includes('_002_')) {
-      return [];
+      const combined = [...mapped, ...clientDocs];
+      return deduplicate(combined);
     }
 
     return deduplicate(clientDocs);
