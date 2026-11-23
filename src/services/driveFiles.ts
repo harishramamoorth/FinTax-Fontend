@@ -110,7 +110,7 @@ export interface BackendClientAccount {
   id: string;
   company_name: string;
   username: string;
-  email: string;
+  email?: string;
   advisor_id: string;
   advisor_firm: string;
   client_folder: string;
@@ -124,7 +124,7 @@ export interface CreateClientAccountPayload {
   company_name: string;
   username: string;
   password: string;
-  email: string;
+  email?: string;
   advisor_id?: string;
   client_folder?: string;
   country?: string;

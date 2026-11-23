@@ -162,13 +162,16 @@ export default function AdminWorkflowDashboard({
   // Create Client Login Handler
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCompany.trim() || !newEmail.trim()) {
-      showNotice('Please provide Company Name and Login Email.');
+    if (creatingClientLoading) return;
+    if (!newCompany.trim()) {
+      showNotice('Please provide Client Company Name.');
       return;
     }
 
     setCreatingClientLoading(true);
     const folderToUse = (newClientFolder.trim() || autoSuggestedFolder).toLowerCase();
+    const cleanUserSlug = (newClientName.trim() || newCompany.trim()).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const emailToUse = newEmail.trim() || `${cleanUserSlug || 'client'}@fintax.client`;
 
     try {
       // 1. Create client in backend database and create folder in Google Drive under clientauth
@@ -176,7 +179,7 @@ export default function AdminWorkflowDashboard({
         company_name: newCompany.trim(),
         username: newClientName.trim() || newCompany.trim(),
         password: newPassword || 'FinTax#2026!',
-        email: newEmail.trim(),
+        email: emailToUse,
         advisor_id: newAdvisorId || '7',
         client_folder: folderToUse,
         country: newCountry,
@@ -186,7 +189,7 @@ export default function AdminWorkflowDashboard({
       const createdAccount: DemoClientAccount & { client_folder?: string; username?: string; password?: string; assignedStaff?: string } = {
         id: backendRes.id || `client-${Date.now()}`,
         name: backendRes.company_name || newClientName.trim(),
-        email: backendRes.email,
+        email: backendRes.email || emailToUse,
         company: backendRes.company_name,
         country: backendRes.country,
         currency: backendRes.currency,
@@ -724,14 +727,13 @@ export default function AdminWorkflowDashboard({
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Login Email <span className="text-rose-500">*</span>
+                      Login Email <span className="text-[10px] font-normal text-slate-400">(Optional)</span>
                     </label>
                     <input
                       type="email"
-                      required
                       value={newEmail}
                       onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="e.g. client@nordstern.de"
+                      placeholder="e.g. client@nordstern.de (optional)"
                       className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
                     />
                   </div>
@@ -848,9 +850,10 @@ export default function AdminWorkflowDashboard({
                     type="submit"
                     variant="primary"
                     size="sm"
+                    loading={creatingClientLoading}
                     disabled={creatingClientLoading}
-                    className="rounded-xl text-xs bg-indigo-600 text-white hover:bg-indigo-700 font-bold"
-                    icon={creatingClientLoading ? <Loader2 className="size-3.5 animate-spin" /> : <UserCheck className="size-3.5" />}
+                    className="rounded-xl text-xs bg-indigo-600 text-white hover:bg-indigo-700 font-bold disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-60"
+                    icon={!creatingClientLoading && <UserCheck className="size-3.5" />}
                   >
                     {creatingClientLoading ? 'Creating Drive Folder…' : 'Create Client Login'}
                   </Button>

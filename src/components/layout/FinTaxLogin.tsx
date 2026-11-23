@@ -63,36 +63,41 @@ export function FinTaxLogin({ user, onSignedIn }: { user?: FinTaxUser; onSignedI
           {user?.must_change_password ? (
             <form className="mt-8 space-y-4" onSubmit={(e) => {
               e.preventDefault();
+              if (changePassword.isPending) return;
               setChangeError('');
               if (newPassword !== confirmPassword) { setChangeError(t('passwordsMismatch')); return; }
               changePassword.mutate();
             }}>
               <div><h2 className="text-lg font-semibold">{t('setNewPassword')}</h2><p className="mt-1 text-sm text-muted">{t('changeTemporaryPassword')}</p></div>
               <Field label={t('newPassword')} htmlFor="fintax-new-password">
-                <Input id="fintax-new-password" type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                <Input id="fintax-new-password" type="password" autoComplete="new-password" minLength={12} required disabled={changePassword.isPending} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
               </Field>
               <Field label={t('confirmPassword')} htmlFor="fintax-confirm-password">
-                <Input id="fintax-confirm-password" type="password" autoComplete="new-password" required value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+                <Input id="fintax-confirm-password" type="password" autoComplete="new-password" required disabled={changePassword.isPending} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
               </Field>
               {changePasswordError && <p role="alert" className="rounded-lg border border-bad/25 bg-bad/5 px-3 py-2 text-sm text-bad">{changePasswordError}</p>}
-              <Button type="submit" variant="primary" loading={changePassword.isPending} className="w-full">{t('changePassword')}</Button>
+              <Button type="submit" variant="primary" loading={changePassword.isPending} disabled={changePassword.isPending} className="w-full disabled:cursor-not-allowed disabled:pointer-events-none disabled:opacity-60">{changePassword.isPending ? t('loadingSignIn') : t('changePassword')}</Button>
             </form>
           ) : (
-            <form className="mt-8 space-y-5" onSubmit={(e) => { e.preventDefault(); signIn.mutate(); }}>
+            <form className="mt-8 space-y-5" onSubmit={(e) => {
+              e.preventDefault();
+              if (signIn.isPending) return;
+              signIn.mutate();
+            }}>
               <div><h2 className="text-2xl font-semibold tracking-tight">{t('signInTitle')}</h2><p className="mt-2 max-w-md text-sm leading-6 text-muted">{t('signInDescription')}</p></div>
               <Field
                 label={t('identifier')}
                 htmlFor="fintax-identifier"
                 hint={t('clientNumberHint')}
               >
-                <Input id="fintax-identifier" autoComplete="username" required value={identifier} onChange={(e) => setIdentifier(e.target.value)} />
+                <Input id="fintax-identifier" autoComplete="username" required disabled={signIn.isPending} value={identifier} onChange={(e) => setIdentifier(e.target.value)} />
               </Field>
               <Field label={t('password')} htmlFor="fintax-password">
-                <Input id="fintax-password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+                <Input id="fintax-password" type="password" autoComplete="current-password" required disabled={signIn.isPending} value={password} onChange={(e) => setPassword(e.target.value)} />
               </Field>
               {signInError && <p role="alert" className="rounded-lg border border-bad/25 bg-bad/5 px-3 py-2 text-sm text-bad">{signInError}</p>}
-              <Button type="submit" variant="primary" loading={signIn.isPending} icon={<KeyRound className="size-4" />} className="w-full">
-                {t('signInSecurely')}
+              <Button type="submit" variant="primary" loading={signIn.isPending} disabled={signIn.isPending} icon={!signIn.isPending && <KeyRound className="size-4" />} className="w-full disabled:cursor-not-allowed disabled:pointer-events-none disabled:opacity-60">
+                {signIn.isPending ? t('loadingSignIn') : t('signInSecurely')}
               </Button>
               <p className="text-center text-xs text-muted">{t('accountsCreatedPrivately')}</p>
             </form>
