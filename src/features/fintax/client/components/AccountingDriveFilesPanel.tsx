@@ -12,6 +12,7 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  Lock,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -21,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  checkClientDeletionWindow,
   deleteAccountingDriveFile,
   driveFileContentUrl,
   getAccountingDriveFiles,
@@ -31,7 +33,7 @@ import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '@/features/fintax/shared/demoAuth';
 import safeStorage from '@/lib/safeStorage';
 
-export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all';
+export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all' | 'action';
 
 export interface CategoryCounts {
   all: number;
@@ -45,12 +47,14 @@ interface AccountingDriveFilesPanelProps {
   clientFolder: string;
   category?: PanelCategory | string;
   search?: string;
+  isAdmin?: boolean;
   onCountChange?: (count: number | null) => void;
   onCategoryCountsChange?: (counts: CategoryCounts) => void;
   onFilesChange?: (files: DriveFile[]) => void;
   onSwitchCategory?: (category: PanelCategory) => void;
   onBackToDashboard?: () => void;
   onOpenUploadWizard?: (area: 'formation' | 'payroll' | 'accounting' | 'correspondence') => void;
+  onReplaceDocument?: (doc: any) => void;
 }
 
 interface AreaInfo {
@@ -227,14 +231,17 @@ export default function AccountingDriveFilesPanel({
   clientFolder,
   category = 'accounting',
   search = '',
+  isAdmin = false,
   onCountChange,
   onCategoryCountsChange,
   onFilesChange,
   onSwitchCategory,
   onBackToDashboard,
   onOpenUploadWizard,
+  onReplaceDocument,
 }: AccountingDriveFilesPanelProps) {
   const isAll = category === 'all';
+  const isActionOnly = category === 'action';
 
   const resolvedCategoryKey: 'formation' | 'payroll' | 'accounting' | 'correspondence' =
     category === 'formation' || category === 'payroll' || category === 'correspondence'
@@ -358,7 +365,15 @@ export default function AccountingDriveFilesPanel({
     onCountChange?.(current);
   }, [isAll, activeAreaKey, categoryCounts, onCountChange]);
 
+  const allDemoDocs = useDemoDocumentsStore((s) => s.documents);
+
   const filteredAreaFiles = useMemo(() => {
+    if (isActionOnly) {
+      return allFiles.filter((f) => {
+        const match = allDemoDocs.find((d) => d.id === f.id || (d.name && d.name.toLowerCase() === f.filename.toLowerCase()));
+        return Boolean(f.warning) || (match && ['action_required', 'needs_information', 'rejected', 'password_required'].includes(match.status));
+      });
+    }
     if (isAll) return allFiles;
     return allFiles.filter((f) => {
       const c = (f.category || '').toLowerCase();
@@ -367,7 +382,7 @@ export default function AccountingDriveFilesPanel({
       if (activeAreaKey === 'correspondence') return c.includes('correspondence') || c.includes('letter');
       return c.includes('accounting') || (!c.includes('formation') && !c.includes('payroll') && !c.includes('correspondence'));
     });
-  }, [allFiles, isAll, activeAreaKey]);
+  }, [allFiles, isAll, isActionOnly, activeAreaKey, allDemoDocs]);
 
   // Visible files filtered by Category, Document Type selection, and Search query
   const visibleFiles = useMemo(() => {
@@ -554,6 +569,19 @@ export default function AccountingDriveFilesPanel({
   };
 
   const handleDelete = async (fileId: string, fileName: string) => {
+    // 4-hour client deletion window rule
+    const targetFile = allFiles.find((f) => f.id === fileId);
+    if (!isAdmin && targetFile) {
+      const windowStatus = checkClientDeletionWindow(targetFile.uploaded_at);
+      if (!windowStatus.canDelete) {
+        setError(
+          windowStatus.reason ||
+            'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.'
+        );
+        return;
+      }
+    }
+
     const confirmed = window.confirm(
       `Delete "${fileName}"? This will permanently remove the file from Google Drive.`
     );
@@ -563,7 +591,7 @@ export default function AccountingDriveFilesPanel({
     setError('');
     setNotice('');
     try {
-      await deleteAccountingDriveFile(fileId);
+      await deleteAccountingDriveFile(fileId, isAdmin ? 'admin' : 'client');
       setNotice(`"${fileName}" was deleted successfully.`);
       setAllFiles((prev) => prev.filter((f) => f.id !== fileId));
       // Also delete from demoDocumentsStore if present
@@ -616,20 +644,32 @@ export default function AccountingDriveFilesPanel({
                 <ArrowLeft className="size-4" />
               </button>
             )}
-            {isAll ? (
+            {isActionOnly ? (
+              <AlertTriangle className="size-4 shrink-0 text-rose-600" />
+            ) : isAll ? (
               <FolderOpen className="size-4 shrink-0 text-[#0B7F99]" />
             ) : (
               <AreaIcon className="size-4 shrink-0 text-[#2B79D4]" />
             )}
             <h4 className="text-sm font-bold text-slate-900">
-              {isAll ? 'All Vault Documents' : `${activeAreaDef.title} files`}
+              {isActionOnly
+                ? 'Action Required Documents'
+                : isAll
+                ? 'All Vault Documents'
+                : `${activeAreaDef.title} files`}
             </h4>
-            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                isActionOnly ? 'bg-rose-100 text-rose-800 font-bold' : 'bg-sky-50 text-sky-800'
+              }`}
+            >
               {visibleFiles.length}
             </span>
           </div>
           <p className="mt-1 truncate text-xs text-slate-500">
-            {isAll ? (
+            {isActionOnly ? (
+              'Documents requiring your immediate attention, re-upload, or correction'
+            ) : isAll ? (
               'All business documents stored in Google Drive across all categories'
             ) : (
               <>
@@ -830,14 +870,23 @@ export default function AccountingDriveFilesPanel({
       ) : (
         <div className="divide-y divide-slate-100">
           {visibleFiles.map((file) => {
-            const isKnownValidFile =
-              file.filename.includes('Cash_Statement') ||
-              file.filename.includes('ID_Card') ||
-              file.filename.includes('Payslip') ||
-              file.is_csv;
-
-            // In 'All' view, or for recognized valid documents, do not show false warning boxes
-            const hasIssue = !isAll && !isKnownValidFile && Boolean(file.warning);
+            const matchingDemoDoc = allDemoDocs.find(
+              (d) => d.id === file.id || (d.name && d.name.toLowerCase() === file.filename.toLowerCase())
+            );
+            const hasActionRequired =
+              Boolean(file.warning) ||
+              Boolean(
+                matchingDemoDoc &&
+                  ['action_required', 'needs_information', 'rejected', 'password_required'].includes(
+                    matchingDemoDoc.status
+                  )
+              );
+            const hasIssue = Boolean(hasActionRequired);
+            const issueWarningText =
+              file.warning ||
+              matchingDemoDoc?.note ||
+              matchingDemoDoc?.validationWarnings?.[0] ||
+              'Client Action Required: Missing Required Fields or Quality Issue. Please upload a clear document or complete invoice.';
             const categoryBadge = getCategoryBadge(file.category);
             const docTypeLabel = inferDocumentType(file);
 
@@ -876,20 +925,27 @@ export default function AccountingDriveFilesPanel({
                       <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-800 border border-slate-200/90 px-2.5 py-0.5 text-[10px] font-bold">
                         🏷️ {docTypeLabel}
                       </span>
+
+                      {hasIssue && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2.5 py-0.5 text-[10px] font-bold">
+                          <AlertTriangle className="size-3 text-rose-600" />
+                          <span>Action Required: Re-upload Needed</span>
+                        </span>
+                      )}
                     </div>
 
                     <p className="truncate text-sm font-bold text-slate-900" title={file.filename}>
                       {file.filename}
                     </p>
 
-                    {/* Genuine Warning Notice Banner (only if true issue) */}
-                    {hasIssue && file.warning && (
-                      <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-900 leading-relaxed">
+                    {/* Genuine Warning Notice Banner */}
+                    {hasIssue && (
+                      <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-900 leading-relaxed shadow-2xs">
                         <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose-600" />
                         <div className="min-w-0 flex-1">
-                          <p className="font-semibold">{file.warning}</p>
-                          <p className="text-[11px] text-rose-700 mt-0.5">
-                            Please use <strong>Re-upload</strong> to replace with the correct document, or <strong>Delete</strong> if uploaded by mistake.
+                          <p className="font-semibold">{issueWarningText}</p>
+                          <p className="text-[11px] text-rose-700 mt-0.5 font-medium">
+                            Please use <strong>Replace / Re-upload</strong> to replace with the correct document, or <strong>Delete</strong> if uploaded by mistake.
                           </p>
                         </div>
                       </div>
@@ -904,20 +960,24 @@ export default function AccountingDriveFilesPanel({
 
                 {/* Action Buttons: View, Download, Delete (Re-upload ONLY if wrong format / OCR failed) */}
                 <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-auto flex-wrap">
-                  {/* Re-upload is ONLY shown when format is wrong or OCR could not extract sufficient detail from doctype */}
+                  {/* Re-upload / Replace is shown whenever document requires client attention */}
                   {hasIssue && (
                     <button
                       type="button"
                       onClick={() => {
-                        setReuploadTargetFile(file);
-                        reuploadInputRef.current?.click();
+                        if (onReplaceDocument && matchingDemoDoc) {
+                          onReplaceDocument(matchingDemoDoc);
+                        } else {
+                          setReuploadTargetFile(file);
+                          reuploadInputRef.current?.click();
+                        }
                       }}
                       disabled={uploading}
                       title="Replace this document with the correct file"
-                      className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-2.5 sm:px-3 text-xs font-bold transition shadow-xs cursor-pointer ring-2 ring-rose-200"
+                      className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-2.5 sm:px-3 text-xs font-bold transition shadow-xs cursor-pointer ring-2 ring-rose-200 active:scale-95"
                     >
                       <RotateCcw className={`size-3.5 ${uploading && reuploadTargetFile?.id === file.id ? 'animate-spin' : ''}`} />
-                      <span>Re-upload</span>
+                      <span>Replace / Re-upload</span>
                     </button>
                   )}
 
@@ -935,20 +995,45 @@ export default function AccountingDriveFilesPanel({
                   >
                     <Download className="size-3.5" /> Download
                   </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(file.id, file.filename)}
-                    disabled={deletingId === file.id}
-                    title="Delete permanently from Google Drive"
-                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 hover:border-rose-300 disabled:cursor-not-allowed disabled:opacity-50 transition cursor-pointer"
-                  >
-                    {deletingId === file.id ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="size-3.5 text-rose-600" />
-                    )}
-                    {deletingId === file.id ? 'Deleting…' : 'Delete'}
-                  </button>
+                  {(() => {
+                    const deletionStatus = isAdmin ? { canDelete: true, isExpired: false, formattedRemaining: undefined } : checkClientDeletionWindow(file.uploaded_at);
+                    if (deletionStatus.canDelete) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(file.id, file.filename)}
+                          disabled={deletingId === file.id}
+                          title={
+                            deletionStatus.formattedRemaining
+                              ? `Delete within 4h window (${deletionStatus.formattedRemaining} left)`
+                              : 'Delete permanently from Google Drive'
+                          }
+                          className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50 hover:border-rose-300 disabled:cursor-not-allowed disabled:opacity-50 transition cursor-pointer"
+                        >
+                          {deletingId === file.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3.5 text-rose-600" />
+                          )}
+                          <span>{deletingId === file.id ? 'Deleting…' : 'Delete'}</span>
+                          {deletionStatus.formattedRemaining && (
+                            <span className="text-[10px] font-mono text-rose-600/90 bg-rose-50 px-1 py-0.2 rounded border border-rose-200">
+                              {deletionStatus.formattedRemaining}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    }
+                    return (
+                      <div
+                        className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 text-xs font-medium text-slate-400 cursor-not-allowed select-none"
+                        title="Deletion locked: Clients can only delete files within 4 hours of upload. Contact your administrator or accountant to remove this file."
+                      >
+                        <Lock className="size-3.5 text-slate-400" />
+                        <span>Locked (&gt;4h)</span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             );

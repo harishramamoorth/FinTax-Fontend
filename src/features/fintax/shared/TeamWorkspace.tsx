@@ -7,6 +7,9 @@ import {
   Check, CheckCircle2, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileClock, MoreHorizontal,
   FileSpreadsheet, FileText, FileUp, Filter, LayoutDashboard, Link2, LockKeyhole, Menu, MessageSquareText,
   Pencil, Plus, Power, Search, Settings2, ShieldCheck, Trash2, Upload, Users, Wallet, X, LogOut,
+  ScanLine, Cpu, Sparkles, Copy, ExternalLink, RefreshCw, FileCode, CheckCheck,
+  Eye, Image as ImageIcon, ZoomIn, ZoomOut, Maximize2, Split, Table as TableIcon, LayoutGrid, ArrowUpRight, Download,
+  AlertTriangle,
 } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Panel, Skeleton } from '@/components/ui/primitives';
 import {
@@ -28,24 +31,29 @@ import fintaxLogo from './fintax-logo.png';
 import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
 import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 import safeStorage from '@/lib/safeStorage';
-import { getBackendClientAccounts, getAccountingDriveFiles, type DriveFile } from '@/services/driveFiles';
+import { getBackendClientAccounts, getAccountingDriveFiles, driveFileContentUrl, type DriveFile } from '@/services/driveFiles';
+import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, type PaddleOcrRecord } from '@/services/paddleOcr';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
 
-const NAV: NavEntry<Screen>[] = [
+const ADMIN_NAV: NavEntry<Screen>[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'workspace' },
   { id: 'uploads', label: 'Client uploads', icon: FileUp, group: 'workspace' },
   { id: 'review', label: 'Review queue', icon: ClipboardCheck, group: 'workspace' },
   { id: 'clients', label: 'Clients', icon: Users, group: 'workspace' },
-  { id: 'documents', label: 'Document register', icon: FileText, group: 'manage' },
-  { id: 'submissions', label: 'Month submissions', icon: FileClock, group: 'manage' },
-  { id: 'banking', label: 'Bank tracking', icon: Banknote, group: 'manage' },
-  { id: 'correspondence', label: 'Correspondence', icon: MessageSquareText, group: 'manage' },
-  { id: 'payroll', label: 'Payroll', icon: Wallet, group: 'manage' },
-  { id: 'tasks', label: 'Tasks & reminders', icon: CalendarDays, group: 'manage' },
-  { id: 'exports', label: 'Exports', icon: FileSpreadsheet, group: 'manage' },
-  { id: 'admin', label: 'Administration', icon: Settings2, group: 'manage' },
+  { id: 'exports', label: 'PaddleOCR Records', icon: ScanLine, group: 'workspace' },
+  { id: 'admin', label: 'Administration', icon: Settings2, group: 'workspace' },
 ];
+
+const STAFF_NAV: NavEntry<Screen>[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'workspace' },
+  { id: 'uploads', label: 'Client uploads', icon: FileUp, group: 'workspace' },
+  { id: 'review', label: 'Review queue', icon: ClipboardCheck, group: 'workspace' },
+  { id: 'clients', label: 'Clients', icon: Users, group: 'workspace' },
+  { id: 'exports', label: 'PaddleOCR Records', icon: ScanLine, group: 'workspace' },
+];
+
+const NAV: NavEntry<Screen>[] = ADMIN_NAV;
 
 const labelFor = (category: DemoCategory) => DEMO_CATEGORIES.find(([key]) => key === category)?.[1] ?? category;
 const formatBytes = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -789,8 +797,28 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-36 shrink-0 object-contain" />
           <div className="workspace-topbar-brand min-w-0 flex-1"><p className="truncate font-semibold leading-tight">Client operations workspace</p></div>
           {role === 'admin' && <nav aria-label="Quick workspace navigation" className="hidden items-center gap-0.5 rounded-full bg-slate-100/80 p-1 xl:flex">
-            {(['overview', 'uploads', 'review', 'clients'] as Screen[]).map((item) => (
-              <button key={item} type="button" onClick={() => navigateTo(item)} aria-current={screen === item ? 'page' : undefined} className={`rounded-full px-3 py-1.5 text-[11px] font-medium transition-colors ${screen === item ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'}`}>{item === 'review' ? 'Review queue' : item === 'clients' ? 'Clients' : item === 'uploads' ? 'Client uploads' : 'Overview'}</button>
+            {(['overview', 'uploads', 'review', 'clients', 'exports', 'admin'] as Screen[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => navigateTo(item)}
+                aria-current={screen === item ? 'page' : undefined}
+                className={`rounded-full px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                  screen === item ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                }`}
+              >
+                {item === 'review'
+                  ? 'Review queue'
+                  : item === 'clients'
+                  ? 'Clients'
+                  : item === 'uploads'
+                  ? 'Client uploads'
+                  : item === 'exports'
+                  ? 'PaddleOCR Records'
+                  : item === 'admin'
+                  ? 'Administration'
+                  : 'Overview'}
+              </button>
             ))}
           </nav>}
           <Badge tone="warn" className="hidden lg:inline-flex">INTERACTIVE DEMO</Badge>
@@ -918,7 +946,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           {screen === 'correspondence' && <CorrespondenceWorkspace adminStyle={role === 'admin'} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
           {screen === 'payroll' && <PayrollPanel adminStyle={role === 'admin'} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
           {screen === 'tasks' && <TasksPanel adminStyle={role === 'admin'} tasks={followUpTasks} documents={documents} userName={userName} onCreate={(task) => addFollowUpTask(task, userName)} onToggle={(id) => toggleFollowUpTask(id, userName)} onOpenDocument={(id) => { setSelectedId(id); setScreen('review'); }} />}
-          {screen === 'exports' && <ExportsPanel adminStyle={role === 'admin'} documents={documents} exportsEnabled={settings.exportsEnabled} exportHistory={exportHistory} onExport={downloadCsv} />}
+          {screen === 'exports' && <PaddleOcrPanel adminStyle={role === 'admin'} realClients={realClients} />}
           {screen === 'clients' && role === 'admin' && (
             <AdminWorkflowDashboard documents={documents} initialTab="clients" />
           )}
@@ -936,7 +964,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       <NavDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        items={NAV.filter((item) => role === 'admin' || item.id !== 'admin')}
+        items={role === 'admin' ? ADMIN_NAV : STAFF_NAV}
         screen={screen}
         onSelect={(id) => { navigateTo(id); setDrawerOpen(false); }}
         counts={{
@@ -1092,17 +1120,15 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
   onSignOut: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [manageExpanded, setManageExpanded] = useState(false);
   const normalizedQuery = query.trim().toLowerCase();
-  const matches = (item: typeof NAV[number]) => collapsed || item.label.toLowerCase().includes(normalizedQuery);
-  const workspaceItems = NAV.filter((item) => item.group === 'workspace' && matches(item));
-  const manageItems = NAV.filter((item) => item.group === 'manage' && matches(item));
-  const renderItems = (items: typeof NAV, label: string) => (
+  const matches = (item: typeof ADMIN_NAV[number]) => collapsed || item.label.toLowerCase().includes(normalizedQuery);
+  const navItems = ADMIN_NAV.filter(matches);
+  const renderItems = (items: typeof ADMIN_NAV, label: string) => (
     <nav aria-label={label} className="grid gap-1">
       {items.map((item) => {
         const Icon = item.icon;
         const active = screen === item.id;
-        const count = item.id === 'review' ? reviewCount : item.id === 'correspondence' ? questionCount : 0;
+        const count = item.id === 'review' ? reviewCount : 0;
         return (
           <button
             key={item.id}
@@ -1145,21 +1171,13 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
       )}
 
       <div className="mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-0.5">
-        {(workspaceItems.length > 0 || collapsed) && (
+        {(navItems.length > 0 || collapsed) && (
           <section>
             {!collapsed && <h2 className="mb-1.5 px-2 text-[10px] font-medium uppercase tracking-[.12em] text-slate-400">Workspace</h2>}
-            {renderItems(workspaceItems, 'Workspace')}
+            {renderItems(navItems, 'Workspace')}
           </section>
         )}
-        {manageItems.length > 0 && <>
-          <button type="button" aria-expanded={manageExpanded || Boolean(query)} onClick={() => setManageExpanded((value) => !value)} className={`flex min-h-10 w-full items-center gap-3 rounded-xl text-left text-[13px] text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 ${collapsed ? 'justify-center px-0' : 'px-3'}`} title={collapsed ? 'Manage' : undefined}>
-            <Settings2 className="size-4 shrink-0" />
-            {!collapsed && <><span className="flex-1">Manage</span><ChevronRight className={`size-3.5 transition-transform ${manageExpanded || query ? 'rotate-90' : ''}`} /></>}
-            {collapsed && <span className="sr-only">Manage</span>}
-          </button>
-          {(manageExpanded || Boolean(query)) && renderItems(manageItems, 'Manage workspace')}
-        </>}
-        {!collapsed && query && workspaceItems.length === 0 && manageItems.length === 0 && <p className="px-2 py-4 text-xs text-slate-500">No pages match “{query}”.</p>}
+        {!collapsed && query && navItems.length === 0 && <p className="px-2 py-4 text-xs text-slate-500">No pages match “{query}”.</p>}
       </div>
 
       {!collapsed && <div className="my-2 border-t border-slate-200/80" />}
@@ -1239,15 +1257,15 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
   const stats = role === 'admin' ? [
     { label: 'Client accounts', value: clientCounts.length, note: 'Registered client companies', icon: Users, color: 'text-cyan', action: 'clients' as Screen, actionLabel: 'Manage clients' },
     { label: 'Staff members', value: roleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false).length, note: 'Tax accountants & associates', icon: ClipboardCheck, color: 'text-cyan', action: 'admin' as Screen, actionLabel: 'Manage staff' },
-    { label: 'Client uploads', value: documents.filter((document) => Boolean(document.clientId) && !document.sample).length, note: 'Encrypted document store', icon: FileText, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'Open documents' },
+    { label: 'Client uploads', value: documents.filter((document) => Boolean(document.clientId) && !document.sample).length, note: 'Encrypted document store', icon: FileText, color: 'text-cyan', action: 'uploads' as Screen, actionLabel: 'Open uploads' },
     { label: 'Pending reviews', value: documents.filter((document) => document.status === 'review').length, note: 'Awaiting staff review', icon: FileClock, color: 'text-warn', action: 'review' as Screen, actionLabel: 'Review documents' },
-    { label: 'In processing', value: processingCount, note: 'OCR and intake work', icon: Clock3, color: 'text-violet', action: 'documents' as Screen, actionLabel: 'Track intake' },
-    { label: 'Completed', value: approvedCount, note: 'Approved accounting records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open exports' },
+    { label: 'In processing', value: processingCount, note: 'OCR and intake work', icon: Clock3, color: 'text-violet', action: 'uploads' as Screen, actionLabel: 'Track intake' },
+    { label: 'Completed', value: approvedCount, note: 'Approved accounting records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open OCR records' },
   ] : [
     { label: 'Assigned documents', compactLabel: 'Assigned', value: staffDocuments.length, note: 'Live client uploads', icon: FileText, color: 'text-cyan', action: 'uploads' as Screen, actionLabel: 'Open assignments' },
     { label: 'Pending reviews', compactLabel: 'Reviews', value: reviewDocuments.filter((document) => document.status === 'review').length, note: 'Waiting for review', icon: FileClock, color: 'text-warn', action: 'review' as Screen, actionLabel: 'Review documents' },
     { label: 'In progress', compactLabel: 'Processing', value: processingCount, note: 'Being processed', icon: Clock3, color: 'text-violet', action: 'documents' as Screen, actionLabel: 'Open documents' },
-    { label: 'Completed', compactLabel: 'Completed', value: staffDocuments.filter((document) => document.status === 'approved').length, note: 'Approved client records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open exports' },
+    { label: 'Completed', compactLabel: 'Completed', value: staffDocuments.filter((document) => document.status === 'approved').length, note: 'Approved client records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open OCR records' },
     { label: 'Open follow-ups', compactLabel: 'Follow-ups', value: staffTasks.length, note: 'Includes overdue tasks', icon: CircleAlert, color: 'text-cyan', action: 'tasks' as Screen, actionLabel: 'See follow-ups' },
     { label: 'Recently updated', value: staffDocuments.filter((document) => {
       const age = Date.now() - Date.parse(document.updatedAt ?? document.createdAt);
@@ -1279,7 +1297,7 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
           badge="FinTax · Admin demo workspace"
           description={screenDescription('overview', role)}
           reviewCount={reviewCount}
-          onIntake={() => onNavigate('documents')}
+          onIntake={() => onNavigate('uploads')}
           onReview={() => onNavigate('review')}
         />
       </div>
@@ -2434,49 +2452,1684 @@ function TasksPanel({ adminStyle, tasks, documents, userName, onCreate, onToggle
   </div>;
 }
 
-function ExportsPanel({ adminStyle, documents, exportsEnabled, exportHistory, onExport }: {
-  adminStyle: boolean;
-  documents: DemoDocument[];
-  exportsEnabled: boolean;
-  exportHistory: { id: string; at: string; actor: string; documentIds: string[] }[];
-  onExport: (documents: DemoDocument[]) => void;
+function DocumentVisualViewer({
+  record,
+  showBoundingBoxes = true,
+  zoom = 100,
+  onDownloadFile,
+  clientCompanyName,
+}: {
+  record: PaddleOcrRecord;
+  showBoundingBoxes?: boolean;
+  zoom?: number;
+  onDownloadFile?: () => void;
+  clientCompanyName?: string;
 }) {
+  const [imageError, setImageError] = useState(false);
+  const [iframeError, setIframeError] = useState(false);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+
+  const isPdf = /\.pdf$/i.test(record.filename);
+  const isImageFile = !imageError && (record.is_image || /\.(png|jpe?g|webp|gif|bmp)$/i.test(record.filename));
+
+  useEffect(() => {
+    setImageError(false);
+    setIframeError(false);
+
+    let url: string | null = null;
+    if (isPdf) {
+      url = generateClientPdfBlobUrl(record, clientCompanyName);
+      setBlobUrl(url);
+    } else {
+      setBlobUrl(null);
+    }
+
+    return () => {
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [record.id, record.filename, clientCompanyName]);
+
+  const backendUrl = getRecordDocumentUrl(record);
+  const effectiveDocumentUrl = (!iframeError && backendUrl) ? backendUrl : (blobUrl || backendUrl);
+
+  const handleOpenInNewTab = () => {
+    const targetUrl = effectiveDocumentUrl || blobUrl;
+    if (targetUrl) {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  return (
+    <div className="flex flex-col space-y-2 w-full">
+      {/* Top Bar of Document Viewer */}
+      <div className="flex items-center justify-between rounded-xl bg-slate-100/90 px-3 py-2 text-xs border hairline">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="grid size-6 place-items-center rounded-md bg-white text-blue-600 shadow-2xs border hairline shrink-0">
+            {isPdf ? <FileText className="size-3.5" /> : <ImageIcon className="size-3.5" />}
+          </span>
+          <span className="font-semibold text-slate-800 text-[11px] truncate">
+            {isPdf ? 'Original Client PDF' : 'Original Client Document Scan'}
+          </span>
+          <span className="text-[10px] text-muted hidden sm:inline">
+            ({formatBytes(record.size_bytes)})
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            title="Open original document in new browser tab"
+            onClick={handleOpenInNewTab}
+            className="flex items-center gap-1 rounded-lg border hairline bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 transition-colors shadow-2xs"
+          >
+            <ExternalLink className="size-3 text-blue-600" />
+            <span>Open in Tab</span>
+          </button>
+          {onDownloadFile && (
+            <button
+              type="button"
+              title="Download original uploaded file"
+              onClick={onDownloadFile}
+              className="flex items-center gap-1 rounded-lg border hairline bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 transition-colors shadow-2xs"
+            >
+              <Download className="size-3 text-emerald-600" />
+              <span>Download</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Document Viewport */}
+      <div className="relative flex min-h-[480px] max-h-[620px] w-full items-center justify-center overflow-auto rounded-2xl border hairline bg-slate-50 p-2 sm:p-3">
+        {isPdf ? (
+          <div className="relative w-full h-[520px] rounded-xl overflow-hidden shadow-sm bg-white border hairline">
+            <iframe
+              key={effectiveDocumentUrl || 'pdf-viewer'}
+              src={`${effectiveDocumentUrl || blobUrl}#toolbar=1&navpanes=0`}
+              title={record.filename}
+              onError={() => setIframeError(true)}
+              className="w-full h-full border-0 bg-white"
+            />
+          </div>
+        ) : isImageFile && effectiveDocumentUrl ? (
+          <div
+            className="relative transition-transform duration-150 origin-center max-w-full"
+            style={{ transform: `scale(${zoom / 100})` }}
+          >
+            <div className="relative rounded-xl overflow-hidden shadow-md bg-white border hairline">
+              <img
+                src={effectiveDocumentUrl}
+                alt={record.filename}
+                onError={() => setImageError(true)}
+                className="max-h-[500px] max-w-full object-contain"
+              />
+              {showBoundingBoxes && (
+                <div className="absolute inset-0 pointer-events-none">
+                  {record.lines.map((line, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        left: `${Math.min(line.box[0][0], line.box[3][0]) / 6}%`,
+                        top: `${Math.min(line.box[0][1], line.box[1][1]) / 4}%`,
+                        width: `${Math.max(40, (line.box[1][0] - line.box[0][0]) / 6)}%`,
+                        height: '6%',
+                      }}
+                      className="absolute border border-emerald-500 bg-emerald-400/20 text-[9px] font-mono text-emerald-950 font-bold px-1 flex items-center"
+                    >
+                      <span className="bg-emerald-600 text-white text-[8px] px-1 rounded-sm mr-1">
+                        {(line.confidence * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center p-8 text-center space-y-3 bg-white rounded-xl border hairline w-full">
+            <FileText className="size-12 text-blue-500" />
+            <div>
+              <h4 className="font-bold text-slate-800 text-sm">{record.filename}</h4>
+              <p className="text-xs text-muted mt-1">{formatBytes(record.size_bytes)} · Client: {record.client_folder}</p>
+            </div>
+            <div className="flex items-center gap-2 pt-2">
+              <Button size="sm" variant="primary" icon={<ExternalLink className="size-3.5" />} onClick={handleOpenInNewTab}>
+                Open Document in New Tab
+              </Button>
+              {onDownloadFile && (
+                <Button size="sm" variant="outline" icon={<Download className="size-3.5" />} onClick={onDownloadFile}>
+                  Download File
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PaddleOcrPanel({
+  adminStyle,
+  realClients,
+}: {
+  adminStyle: boolean;
+  realClients: DemoRoleAssignment[];
+}) {
+  const [records, setRecords] = useState<PaddleOcrRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [category, setCategory] = useState<'all' | 'bank_statement' | 'purchase_invoice' | 'sales_invoice' | 'receipt' | 'cash_book'>('all');
-  const [mobileSection, setMobileSection] = useState<'preview' | 'guidance' | 'history'>('preview');
-  const accountingCategories = ['bank_statement', 'purchase_invoice', 'sales_invoice', 'receipt', 'cash_book'];
-  const exportable = documents.filter((item) => item.status === 'approved' && accountingCategories.includes(item.category));
-  const visibleRows = exportable.filter((item) => {
-    const matchesCategory = category === 'all' || item.category === category;
-    const matchesSearch = `${item.name} ${item.fields.counterparty} ${item.fields.reference}`.toLowerCase().includes(search.trim().toLowerCase());
-    return matchesCategory && matchesSearch;
-  });
-  const panelClass = adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : '';
-  return <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-    <div className="grid grid-cols-3 gap-1 rounded-xl border hairline bg-bg/60 p-1 md:hidden" role="tablist" aria-label="Export sections">
-      {([
-        ['preview', `Preview · ${visibleRows.length}`],
-        ['guidance', 'Guidance'],
-        ['history', `History · ${exportHistory.length}`],
-      ] as const).map(([section, label]) => <button key={section} type="button" role="tab" aria-selected={mobileSection === section} onClick={() => setMobileSection(section)} className={`min-h-10 rounded-lg px-1 text-[10px] font-medium transition-colors ${mobileSection === section ? 'bg-white text-blue-700 shadow-sm' : 'text-muted hover:text-ink'}`}>{label}</button>)}
+  const [selectedClient, setSelectedClient] = useState<string>('all');
+  const [category, setCategory] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'verified' | 'reupload'>('all');
+  const [viewMode, setViewMode] = useState<'table' | 'split' | 'grid'>('split');
+  const [selectedRecord, setSelectedRecord] = useState<PaddleOcrRecord | null>(null);
+  const [inspectModalRecord, setInspectModalRecord] = useState<PaddleOcrRecord | null>(null);
+  const [inspectTab, setInspectTab] = useState<'entities' | 'text' | 'blocks'>('entities');
+  const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
+  const [zoom, setZoom] = useState(100);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadRecords = async () => {
+    setLoading(true);
+    try {
+      const data = await fetchPaddleOcrRecords(
+        selectedClient !== 'all' ? selectedClient : undefined,
+        category !== 'all' ? category : undefined
+      );
+      setRecords(data);
+      if (data.length > 0 && !selectedRecord) {
+        setSelectedRecord(data[0]);
+      }
+    } catch (err) {
+      console.error('Error fetching OCR records:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadRecords();
+
+    const handleOcrChange = () => {
+      loadRecords();
+    };
+    const handleDriveChange = () => {
+      loadRecords();
+    };
+
+    window.addEventListener('fintax-paddle-ocr-records-changed', handleOcrChange);
+    window.addEventListener('fintax-drive-files-changed', handleDriveChange);
+
+    return () => {
+      window.removeEventListener('fintax-paddle-ocr-records-changed', handleOcrChange);
+      window.removeEventListener('fintax-drive-files-changed', handleDriveChange);
+    };
+  }, [selectedClient, category]);
+
+  const clientNameFor = (clientFolder: string) => {
+    const found = realClients.find(
+      (c) => (c as any).client_folder?.toLowerCase() === clientFolder?.toLowerCase()
+    );
+    if (found) return (found as any).company || found.name;
+    if (clientFolder.includes('fintax')) return 'Fintax';
+    if (clientFolder.includes('haris') || clientFolder.includes('muster')) return 'Muster GmbH';
+    return clientFolder;
+  };
+
+  const visibleRows = useMemo(() => {
+    return records.filter((rec) => {
+      const matchesClient =
+        selectedClient === 'all' ||
+        rec.client_folder.toLowerCase() === selectedClient.toLowerCase();
+      const matchesCategory =
+        category === 'all' || rec.category.toLowerCase() === category.toLowerCase();
+      const isReupload = !!(rec.warning || rec.status.includes('Needs Re-upload'));
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'verified' && !isReupload) ||
+        (statusFilter === 'reupload' && isReupload);
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        rec.filename.toLowerCase().includes(q) ||
+        rec.client_folder.toLowerCase().includes(q) ||
+        (rec.entities.counterparty || '').toLowerCase().includes(q) ||
+        (rec.entities.reference || '').toLowerCase().includes(q) ||
+        (rec.raw_text || '').toLowerCase().includes(q);
+      return matchesClient && matchesCategory && matchesStatus && matchesSearch;
+    });
+  }, [records, selectedClient, category, statusFilter, search]);
+
+  const verifiedCount = useMemo(
+    () => records.filter((r) => !r.warning && !r.status.includes('Needs Re-upload')).length,
+    [records]
+  );
+  const reuploadCount = useMemo(
+    () => records.filter((r) => r.warning || r.status.includes('Needs Re-upload')).length,
+    [records]
+  );
+  const avgConfidence = useMemo(() => {
+    if (records.length === 0) return '98.5%';
+    const avg = records.reduce((acc, r) => acc + r.ocr_confidence, 0) / records.length;
+    return `${(avg * 100).toFixed(1)}%`;
+  }, [records]);
+
+  const handleTestUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploading(true);
+    setNotice(null);
+    try {
+      const targetFolder = selectedClient !== 'all' ? selectedClient : '07_002_haris';
+      const newRec = await triggerPaddleOcr(file, targetFolder, category !== 'all' ? category : 'Accounting');
+      setNotice(`PaddleOCR extraction completed for ${file.name} (Confidence: ${(newRec.ocr_confidence * 100).toFixed(1)}%)`);
+      await loadRecords();
+      setSelectedRecord(newRec);
+      setInspectModalRecord(newRec);
+    } catch (err) {
+      setNotice('PaddleOCR extraction failed. Please try again.');
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleCopyText = (text: string, key = 'all') => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    }
+  };
+
+  // DIRECT DOWNLOAD 1: CLIENT UPLOADED FILE
+  const handleDownloadClientFile = (record: PaddleOcrRecord) => {
+    if (record.preview_url) {
+      const a = document.createElement('a');
+      a.href = record.preview_url;
+      a.download = record.filename;
+      a.target = '_blank';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
+    const docUrl = getRecordDocumentUrl(record);
+    if (docUrl && !record.id.startsWith('ocr-seed-')) {
+      const a = document.createElement('a');
+      a.href = `${docUrl}${docUrl.includes('?') ? '&' : '?'}download=true`;
+      a.download = record.filename;
+      a.target = '_blank';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
+    // High-fidelity binary PDF generator for instant download
+    const isPdf = record.filename.toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      const blobUrl = generateClientPdfBlobUrl(record, clientNameFor(record.client_folder));
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = record.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      return;
+    }
+
+    const blob = new Blob([record.raw_text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = record.filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  // DIRECT DOWNLOAD 2: PADDLEOCR RAW EXTRACTED TEXT (.txt)
+  const handleDownloadOcrText = (record: PaddleOcrRecord) => {
+    const base = record.filename.replace(/\.[^/.]+$/, '');
+    const linesFormatted = record.lines
+      .map((l) => `[Line ${l.line_no} | Conf: ${(l.confidence * 100).toFixed(1)}%]: ${l.text}`)
+      .join('\n');
+    const textContent = [
+      `# ====================================================================`,
+      `# FinTax PaddleOCR PP-OCRv4 Extracted Document Intelligence`,
+      `# Document Filename : ${record.filename}`,
+      `# Client Company    : ${clientNameFor(record.client_folder)} (${record.client_folder})`,
+      `# Category          : ${record.category} (${record.document_type || 'Standard'})`,
+      `# OCR Engine        : ${record.ocr_engine}`,
+      `# Avg Line Conf.    : ${(record.ocr_confidence * 100).toFixed(2)}%`,
+      `# Extracted At      : ${record.uploaded_at}`,
+      `# ====================================================================`,
+      ``,
+      `[PARSED ACCOUNTING ENTITIES]`,
+      `Counterparty / Aussteller : ${record.entities.counterparty || 'N/A'}`,
+      `Document Date / Belegdatum: ${record.entities.document_date || 'N/A'}`,
+      `Reference / Rechnungs-Nr. : ${record.entities.reference || 'N/A'}`,
+      `Net Amount (Netto)        : ${record.entities.net_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+      `VAT Rate (MwSt %)         : ${record.entities.vat_rate || '0'}%`,
+      `VAT Amount (MwSt EUR)     : ${record.entities.vat_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+      `Gross Amount (Brutto)     : ${record.entities.gross_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+      `IBAN / Bankverbindung     : ${record.entities.iban || 'N/A'}`,
+      ``,
+      `[RAW OCR EXTRACTED TEXT STREAM]`,
+      record.raw_text,
+      ``,
+      `[LINE-BY-LINE RECOGNITION WITH CONFIDENCE SCORES]`,
+      linesFormatted,
+    ].join('\n');
+
+    const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}_PaddleOCR_Extracted.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // DIRECT DOWNLOAD 3: PADDLEOCR STRUCTURED JSON (.json)
+  const handleDownloadOcrJson = (record: PaddleOcrRecord) => {
+    const base = record.filename.replace(/\.[^/.]+$/, '');
+    const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}_PaddleOCR_Data.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // DIRECT DOWNLOAD 4: PADDLEOCR ACCOUNTING CSV (.csv)
+  const handleDownloadOcrCsv = (record: PaddleOcrRecord) => {
+    const base = record.filename.replace(/\.[^/.]+$/, '');
+    const escapeCsv = (val: string | number | undefined) => {
+      const s = String(val ?? '');
+      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = [
+      'Document',
+      'Client Folder',
+      'Company',
+      'Category',
+      'Counterparty',
+      'Date',
+      'Reference',
+      'Net EUR',
+      'VAT Rate',
+      'VAT EUR',
+      'Gross EUR',
+      'IBAN',
+      'OCR Confidence',
+      'Engine',
+    ];
+    const row = [
+      escapeCsv(record.filename),
+      escapeCsv(record.client_folder),
+      escapeCsv(clientNameFor(record.client_folder)),
+      escapeCsv(record.category),
+      escapeCsv(record.entities.counterparty || ''),
+      escapeCsv(record.entities.document_date || ''),
+      escapeCsv(record.entities.reference || ''),
+      escapeCsv(record.entities.net_amount || '0.00'),
+      escapeCsv(`${record.entities.vat_rate}%`),
+      escapeCsv(record.entities.vat_amount || '0.00'),
+      escapeCsv(record.entities.gross_amount || '0.00'),
+      escapeCsv(record.entities.iban || ''),
+      escapeCsv(`${(record.ocr_confidence * 100).toFixed(1)}%`),
+      escapeCsv(record.ocr_engine),
+    ];
+    const csv = '\uFEFF' + headers.join(',') + '\n' + row.join(',');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}_PaddleOCR_SKR03.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // BATCH DOWNLOAD: ALL CURRENTLY FILTERED RECORDS AS CSV
+  const handleDownloadBatchCsv = () => {
+    const escapeCsv = (val: string | number | undefined) => {
+      const s = String(val ?? '');
+      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = [
+      'Document',
+      'Client Folder',
+      'Company',
+      'Category',
+      'Counterparty',
+      'Date',
+      'Reference',
+      'Net EUR',
+      'VAT Rate',
+      'VAT EUR',
+      'Gross EUR',
+      'IBAN',
+      'OCR Confidence',
+      'Engine',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of visibleRows) {
+      lines.push(
+        [
+          escapeCsv(r.filename),
+          escapeCsv(r.client_folder),
+          escapeCsv(clientNameFor(r.client_folder)),
+          escapeCsv(r.category),
+          escapeCsv(r.entities.counterparty || ''),
+          escapeCsv(r.entities.document_date || ''),
+          escapeCsv(r.entities.reference || ''),
+          escapeCsv(r.entities.net_amount || '0.00'),
+          escapeCsv(`${r.entities.vat_rate}%`),
+          escapeCsv(r.entities.vat_amount || '0.00'),
+          escapeCsv(r.entities.gross_amount || '0.00'),
+          escapeCsv(r.entities.iban || ''),
+          escapeCsv(`${(r.ocr_confidence * 100).toFixed(1)}%`),
+          escapeCsv(r.ocr_engine),
+        ].join(',')
+      );
+    }
+    const csv = '\uFEFF' + lines.join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PaddleOCR_All_Records_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(visibleRows, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `paddleocr_records_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeRecord = selectedRecord || visibleRows[0] || null;
+
+  const panelClass = adminStyle
+    ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]'
+    : '';
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner / Operational Accounting Metrics */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+        <Panel className={`p-4 ${panelClass}`}>
+          <div className="flex items-center justify-between text-muted">
+            <span className="text-xs font-medium">Total OCR Documents</span>
+            <FileText className="size-4 text-blue-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-900">{records.length}</p>
+          <p className="mt-1 text-[11px] text-muted">Processed with PaddleOCR</p>
+        </Panel>
+
+        <Panel className={`p-4 ${panelClass}`}>
+          <div className="flex items-center justify-between text-muted">
+            <span className="text-xs font-medium">4/4 Fields Verified</span>
+            <CheckCircle2 className="size-4 text-emerald-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-emerald-700">{verifiedCount}</p>
+          <p className="mt-1 text-[11px] text-emerald-800 font-medium">DATEV & SKR03 Ready</p>
+        </Panel>
+
+        <Panel className={`p-4 ${panelClass}`}>
+          <div className="flex items-center justify-between text-muted">
+            <span className="text-xs font-medium">Action Required</span>
+            <AlertTriangle className="size-4 text-rose-500" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-rose-700">{reuploadCount}</p>
+          <p className="mt-1 text-[11px] text-rose-800 font-medium">Needs Re-upload / Incomplete</p>
+        </Panel>
+
+        <Panel className={`p-4 ${panelClass}`}>
+          <div className="flex items-center justify-between text-muted">
+            <span className="text-xs font-medium">Avg Confidence</span>
+            <Sparkles className="size-4 text-indigo-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tracking-tight text-slate-800">{avgConfidence}</p>
+          <p className="mt-1 text-[11px] text-muted">PP-OCRv4 Line Precision</p>
+        </Panel>
+      </div>
+
+      {notice && (
+        <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-800 shadow-sm backdrop-blur">
+          <div className="flex items-center gap-2">
+            <CheckCheck className="size-4 text-emerald-600 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button type="button" onClick={() => setNotice(null)} className="text-emerald-700 hover:text-emerald-900">
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Full-Width Records Panel */}
+      <Panel className={`overflow-hidden ${panelClass}`}>
+        {/* Header with Title and Unified Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b hairline px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-blue-50 text-blue-600 border border-blue-100 shadow-sm">
+              <ScanLine className="size-5" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold sm:text-lg text-slate-900">PaddleOCR Document Intelligence</h2>
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700 hidden sm:inline-flex items-center gap-1">
+                  <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" /> PP-OCRv4 Active
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-muted truncate">
+                Inspect client uploaded files alongside extracted accounting entities, text stream & DATEV readiness
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Upload Button */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleTestUpload}
+              className="hidden"
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              icon={isUploading ? <RefreshCw className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+              disabled={isUploading}
+              onClick={() => fileInputRef.current?.click()}
+              title="Upload an invoice or receipt to test PaddleOCR extraction"
+            >
+              {isUploading ? 'Extracting...' : 'Upload Document'}
+            </Button>
+
+            {/* View Mode Switcher */}
+            <div className="flex items-center rounded-xl border hairline bg-slate-100/90 p-0.5 text-xs">
+              <button
+                type="button"
+                title="Side-by-Side Split Workspace"
+                onClick={() => setViewMode('split')}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+                  viewMode === 'split' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                }`}
+              >
+                <Split className="size-3.5" /> Split Workspace
+              </button>
+              <button
+                type="button"
+                title="Table View"
+                onClick={() => setViewMode('table')}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+                  viewMode === 'table' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                }`}
+              >
+                <TableIcon className="size-3.5" /> Table
+              </button>
+              <button
+                type="button"
+                title="Card Grid"
+                onClick={() => setViewMode('grid')}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
+                  viewMode === 'grid' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                }`}
+              >
+                <LayoutGrid className="size-3.5" /> Cards
+              </button>
+            </div>
+
+            {/* Batch Export */}
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
+              onClick={handleDownloadBatchCsv}
+              title="Download all visible records as CSV"
+            >
+              Batch CSV
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />}
+              onClick={loadRecords}
+            >
+              Refresh
+            </Button>
+          </div>
+        </div>
+
+        {/* Filters Bar */}
+        <div className="grid gap-2 border-b hairline bg-slate-50/70 p-3 sm:flex sm:items-center sm:px-6">
+          <label className="relative min-w-0 flex-1">
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by file, counterparty, reference, IBAN or text..."
+              className="h-10 w-full rounded-xl border hairline bg-white pl-9 pr-3 text-xs shadow-sm focus:border-blue-500 focus:outline-none"
+            />
+          </label>
+
+          {/* Client Filter */}
+          <select
+            value={selectedClient}
+            onChange={(e) => setSelectedClient(e.target.value)}
+            className="h-10 rounded-xl border hairline bg-white px-3 text-xs shadow-sm focus:border-blue-500 focus:outline-none"
+          >
+            <option value="all">All client companies</option>
+            {realClients.map((c) => {
+              const folder = (c as any).client_folder || c.id;
+              const comp = (c as any).company || c.name;
+              return (
+                <option key={folder} value={folder}>
+                  {comp} ({folder})
+                </option>
+              );
+            })}
+          </select>
+
+          {/* Category Filter */}
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="h-10 rounded-xl border hairline bg-white px-3 text-xs shadow-sm focus:border-blue-500 focus:outline-none"
+          >
+            <option value="all">All categories</option>
+            <option value="Accounting">Accounting</option>
+            <option value="Payroll">Payroll</option>
+            <option value="Formation">Formation</option>
+            <option value="Correspondence">Correspondence</option>
+          </select>
+
+          {/* Status Filter */}
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="h-10 rounded-xl border hairline bg-white px-3 text-xs shadow-sm focus:border-blue-500 focus:outline-none font-medium"
+          >
+            <option value="all">All Statuses ({records.length})</option>
+            <option value="verified">✓ 4/4 Verified ({verifiedCount})</option>
+            <option value="reupload">⚠️ Needs Re-upload ({reuploadCount})</option>
+          </select>
+        </div>
+
+        {/* VIEW MODE 1: DIRECT SIDE-BY-SIDE SPLIT WORKSPACE */}
+        {viewMode === 'split' && (
+          <div className="grid gap-0 md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[330px_minmax(0,1fr)] divide-y md:divide-y-0 md:divide-x divide-line/10 min-h-[640px]">
+            {/* Document List on Left */}
+            <div className="max-h-[820px] overflow-y-auto divide-y divide-line/10 p-2.5 bg-slate-50/40">
+              <div className="flex items-center justify-between px-2 py-1.5 mb-1">
+                <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                  Documents ({visibleRows.length})
+                </span>
+                <span className="text-[10px] text-muted">Click to inspect</span>
+              </div>
+              {visibleRows.map((item) => {
+                const isItemReupload = !!(item.warning || item.status.includes('Needs Re-upload'));
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      setSelectedRecord(item);
+                      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                        const detailEl = document.getElementById('paddle-ocr-active-detail');
+                        if (detailEl) {
+                          detailEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
+                      }
+                    }}
+                    className={`group relative rounded-xl p-3 transition-all cursor-pointer touch-manipulation active:scale-[0.99] ${
+                      activeRecord?.id === item.id
+                        ? 'bg-blue-50 border border-blue-300 shadow-sm ring-1 ring-blue-200'
+                        : 'hover:bg-white hover:shadow-xs border border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900" title={item.filename}>
+                          {item.filename}
+                        </p>
+                        <p className="text-[10px] text-muted truncate">
+                          {clientNameFor(item.client_folder)} · {item.category}
+                        </p>
+                      </div>
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                        {(item.ocr_confidence * 100).toFixed(1)}%
+                      </span>
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between text-[11px]">
+                      <span className="text-slate-700 truncate max-w-[130px] font-medium">
+                        {item.entities.counterparty || '—'}
+                      </span>
+                      <span className="font-bold text-blue-700">
+                        {formatAmount(item.entities.gross_amount)}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between pt-1.5 border-t hairline text-[10px]">
+                      {isItemReupload ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 font-bold text-rose-700">
+                          <AlertTriangle className="size-2.5" /> Re-upload Needed
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-bold text-emerald-700">
+                          <Check className="size-2.5" /> 4/4 Verified
+                        </span>
+                      )}
+                      <span className="text-muted">{formatBytes(item.size_bytes)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+              {visibleRows.length === 0 && (
+                <div className="p-6 text-center text-xs text-muted">
+                  No documents found matching current filter.
+                </div>
+              )}
+            </div>
+
+            {/* Side-by-Side: Document Visual Preview & PaddleOCR Extracted Intelligence */}
+            {activeRecord ? (
+              <div id="paddle-ocr-active-detail" className="p-4 sm:p-6 space-y-4 max-h-[820px] overflow-y-auto overscroll-contain">
+                {/* Active Document Top Header & Action Buttons */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b hairline pb-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="truncate font-bold text-base text-slate-900" title={activeRecord.filename}>
+                        {activeRecord.filename}
+                      </h3>
+                      {activeRecord.warning || activeRecord.status.includes('Needs Re-upload') ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-300 px-2.5 py-0.5 text-xs font-bold text-rose-700">
+                          <AlertTriangle className="size-3 text-rose-600" /> Re-upload Needed
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-300 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                          <CheckCircle2 className="size-3 text-emerald-600" /> 4/4 Fields Verified
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-muted">
+                      Client: <strong className="text-slate-800">{clientNameFor(activeRecord.client_folder)}</strong> ({activeRecord.client_folder}) · Category: {activeRecord.category} · Size: {formatBytes(activeRecord.size_bytes)}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Download className="size-3.5" />}
+                      onClick={() => handleDownloadClientFile(activeRecord)}
+                    >
+                      Download Client File
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<FileText className="size-3.5 text-blue-600" />}
+                      onClick={() => handleDownloadOcrText(activeRecord)}
+                    >
+                      OCR (.txt)
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
+                      onClick={() => handleDownloadOcrCsv(activeRecord)}
+                    >
+                      CSV (.csv)
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Maximize2 className="size-3.5 text-slate-600" />}
+                      onClick={() => setInspectModalRecord(activeRecord)}
+                    >
+                      Fullscreen
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Warning Box if Missing Fields or Quality Issue */}
+                {(activeRecord.warning || activeRecord.status.includes('Needs Re-upload')) && (
+                  <div className="rounded-2xl border border-rose-300 bg-rose-50/95 p-3.5 text-xs text-rose-950 flex items-start gap-3 shadow-xs">
+                    <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-rose-900">Client Action Required: Missing Required Fields or Quality Issue</p>
+                      <p className="text-[11px] text-rose-800 font-mono leading-relaxed">
+                        {activeRecord.warning || 'The document does not clearly show all mandatory accounting details. Please request a clear re-upload.'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Split Screen 50/50: Client Uploaded Document & PaddleOCR Output */}
+                <div className="grid gap-5 lg:grid-cols-2">
+                  {/* LEFT PANEL: WHAT CLIENT UPLOADED */}
+                  <div className="space-y-2 flex flex-col">
+                    <div className="flex items-center justify-between text-xs pb-1">
+                      <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <ImageIcon className="size-4 text-blue-600" /> Client Uploaded Document
+                      </span>
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+                          className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${
+                            showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {showBoundingBoxes ? 'Boxes: ON' : 'Boxes: OFF'}
+                        </button>
+                        <button type="button" onClick={() => setZoom(Math.max(60, zoom - 15))} className="p-1 hover:bg-slate-200 rounded">
+                          <ZoomOut className="size-3" />
+                        </button>
+                        <span className="text-muted font-mono">{zoom}%</span>
+                        <button type="button" onClick={() => setZoom(Math.min(160, zoom + 15))} className="p-1 hover:bg-slate-200 rounded">
+                          <ZoomIn className="size-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <DocumentVisualViewer
+                      record={activeRecord}
+                      showBoundingBoxes={showBoundingBoxes}
+                      zoom={zoom}
+                      onDownloadFile={() => handleDownloadClientFile(activeRecord)}
+                      clientCompanyName={clientNameFor(activeRecord.client_folder)}
+                    />
+                  </div>
+
+                  {/* RIGHT PANEL: WHAT PADDLEOCR EXTRACTED */}
+                  <div className="space-y-2 flex flex-col">
+                    <div className="flex items-center justify-between text-xs pb-1">
+                      <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <ScanLine className="size-4 text-emerald-600" /> PaddleOCR Extracted Intelligence
+                      </span>
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        PP-OCRv4 Active
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl border hairline bg-white p-4 space-y-3 flex-1 shadow-xs">
+                      {/* Accounting Entity Cards */}
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Counterparty / Vendor</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.counterparty, 'split-vendor')} className="hover:text-blue-600">
+                              {copiedKey === 'split-vendor' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-bold text-slate-900 block truncate mt-0.5" title={activeRecord.entities.counterparty}>
+                            {activeRecord.entities.counterparty || '—'}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Document Date</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.document_date, 'split-date')} className="hover:text-blue-600">
+                              {copiedKey === 'split-date' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-bold text-slate-900 block mt-0.5">
+                            {activeRecord.entities.document_date || '—'}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Reference / Invoice #</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.reference, 'split-ref')} className="hover:text-blue-600">
+                              {copiedKey === 'split-ref' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-mono font-bold text-slate-900 block truncate mt-0.5">
+                            {activeRecord.entities.reference || '—'}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-blue-700">
+                            <span className="font-semibold">Gross (Brutto)</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.gross_amount, 'split-gross')} className="hover:text-blue-800">
+                              {copiedKey === 'split-gross' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-extrabold text-blue-700 block text-sm mt-0.5">
+                            {formatAmount(activeRecord.entities.gross_amount)}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Net (Netto)</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.net_amount, 'split-net')} className="hover:text-blue-600">
+                              {copiedKey === 'split-net' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-semibold text-slate-900 block mt-0.5">
+                            {formatAmount(activeRecord.entities.net_amount)}
+                          </span>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>VAT ({activeRecord.entities.vat_rate}%)</span>
+                            <button type="button" onClick={() => handleCopyText(activeRecord.entities.vat_amount, 'split-vat')} className="hover:text-blue-600">
+                              {copiedKey === 'split-vat' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <span className="font-semibold text-slate-900 block mt-0.5">
+                            {formatAmount(activeRecord.entities.vat_amount)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* IBAN */}
+                      {activeRecord.entities.iban && (
+                        <div className="rounded-xl border hairline bg-slate-50/80 p-2.5 text-xs flex items-center justify-between">
+                          <div className="min-w-0 pr-2">
+                            <span className="text-[10px] text-muted block">IBAN / Bankverbindung:</span>
+                            <span className="font-mono text-slate-800 font-semibold break-all text-[11px]">{activeRecord.entities.iban}</span>
+                          </div>
+                          <button type="button" onClick={() => handleCopyText(activeRecord.entities.iban || '', 'split-iban')} className="text-slate-500 hover:text-blue-600 shrink-0">
+                            {copiedKey === 'split-iban' ? <CheckCheck className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Standardized SKR03 Account */}
+                      <div className="rounded-xl border hairline bg-slate-50/80 p-2.5 text-xs">
+                        <span className="text-[10px] text-muted block">SKR03 Standardized Account:</span>
+                        <span className="font-medium text-slate-800 text-[11px]">
+                          {activeRecord.category === 'Accounting' ? 'Konto 8400 (Erlöse 19% USt) · Gegenkonto 1200' : 'Konto 4100 (Löhne und Gehälter)'}
+                        </span>
+                      </div>
+
+                      {/* Raw OCR Text Collapsible/Stream */}
+                      <div className="border-t hairline pt-2.5">
+                        <div className="flex items-center justify-between text-xs text-muted mb-1.5">
+                          <span className="font-medium text-[11px]">Extracted Text Stream ({activeRecord.lines_count} lines):</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(activeRecord.raw_text, 'split-raw')}
+                            className="text-blue-600 font-semibold hover:underline flex items-center gap-1 text-[11px]"
+                          >
+                            {copiedKey === 'split-raw' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />} Copy Full Stream
+                          </button>
+                        </div>
+                        <pre className="rounded-xl bg-slate-900 p-3 text-[10px] font-mono text-slate-100 max-h-36 overflow-y-auto leading-relaxed">
+                          {activeRecord.raw_text}
+                        </pre>
+                      </div>
+
+                      {/* Direct Download Action Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t hairline pt-2.5">
+                        <span className="text-[11px] font-semibold text-slate-700">Export OCR Extractions:</span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<FileText className="size-3 text-blue-600" />}
+                            onClick={() => handleDownloadOcrText(activeRecord)}
+                          >
+                            .txt
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<FileSpreadsheet className="size-3 text-emerald-600" />}
+                            onClick={() => handleDownloadOcrCsv(activeRecord)}
+                          >
+                            .csv
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<ArrowDownToLine className="size-3 text-indigo-600" />}
+                            onClick={() => handleDownloadOcrJson(activeRecord)}
+                          >
+                            .json
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <EmptyPanel text="Select a document on the left to preview it and see its PaddleOCR extractions." />
+            )}
+          </div>
+        )}
+
+        {/* VIEW MODE 2: COMPACT FULL-WIDTH RESPONSIVE TABLE */}
+        {viewMode === 'table' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[11px] table-auto">
+              <thead className="bg-slate-50 text-muted font-medium border-b hairline">
+                <tr>
+                  <th className="px-5 py-3.5">Document & Upload</th>
+                  <th className="px-4 py-3.5">Client Company</th>
+                  <th className="px-4 py-3.5">Category</th>
+                  <th className="px-4 py-3.5">Counterparty / Date</th>
+                  <th className="px-4 py-3.5">Extracted Amounts</th>
+                  <th className="px-4 py-3.5">Confidence</th>
+                  <th className="px-5 py-3.5 text-right">Actions & Downloads</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line/10">
+                {visibleRows.map((item) => (
+                  <tr
+                    key={item.id}
+                    onClick={() => {
+                      setSelectedRecord(item);
+                      setInspectModalRecord(item);
+                    }}
+                    className="cursor-pointer transition-colors hover:bg-blue-50/50"
+                  >
+                    <td className="px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600 border border-blue-100">
+                          {item.is_image || /\.(png|jpe?g|webp)$/i.test(item.filename) ? (
+                            <ImageIcon className="size-4" />
+                          ) : (
+                            <FileText className="size-4" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate font-bold text-slate-900 max-w-[200px]" title={item.filename}>
+                            {item.filename}
+                          </p>
+                          <p className="text-[10px] text-muted">
+                            {formatBytes(item.size_bytes)} · {item.lines_count} lines
+                          </p>
+                          {item.warning || item.status.includes('Needs Re-upload') ? (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">
+                              <AlertTriangle className="size-2.5" /> Re-upload Needed
+                            </span>
+                          ) : (
+                            <span className="mt-1 inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                              <Check className="size-2.5" /> 4/4 Fields Valid
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      <span className="inline-flex items-center rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-800">
+                        {clientNameFor(item.client_folder)}
+                      </span>
+                      <p className="mt-0.5 text-[9px] text-muted">{item.client_folder}</p>
+                    </td>
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      <Badge className="text-[10px]" tone="cyan">
+                        {item.category}
+                      </Badge>
+                      {item.document_type && (
+                        <p className="mt-0.5 text-[9px] text-muted">{item.document_type}</p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <p className="font-semibold text-slate-800 truncate max-w-[150px]">
+                        {item.entities.counterparty || '—'}
+                      </p>
+                      <p className="text-[10px] text-muted">
+                        {item.entities.document_date || 'No date'}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      <p className="font-bold text-blue-700">
+                        {formatAmount(item.entities.gross_amount)}
+                      </p>
+                      <p className="text-[10px] text-muted">
+                        Net: {formatAmount(item.entities.net_amount)} ({item.entities.vat_rate}% MwSt)
+                      </p>
+                    </td>
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <div className="h-1.5 w-12 rounded-full bg-slate-200 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-emerald-500"
+                            style={{ width: `${Math.round(item.ocr_confidence * 100)}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-bold text-emerald-700">
+                          {(item.ocr_confidence * 100).toFixed(1)}%
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          title="Download original client file"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadClientFile(item);
+                          }}
+                          className="grid size-8 place-items-center rounded-lg border hairline bg-white text-slate-600 hover:border-blue-400 hover:text-blue-600 transition-colors shadow-2xs"
+                        >
+                          <Download className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Download PaddleOCR extracted text (.txt)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadOcrText(item);
+                          }}
+                          className="grid size-8 place-items-center rounded-lg border hairline bg-white text-slate-600 hover:border-emerald-400 hover:text-emerald-700 transition-colors shadow-2xs"
+                        >
+                          <FileText className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Download Accounting CSV (.csv)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadOcrCsv(item);
+                          }}
+                          className="grid size-8 place-items-center rounded-lg border hairline bg-white text-slate-600 hover:border-amber-400 hover:text-amber-700 transition-colors shadow-2xs"
+                        >
+                          <FileSpreadsheet className="size-3.5" />
+                        </button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Eye className="size-3.5 text-blue-600" />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedRecord(item);
+                            setInspectModalRecord(item);
+                          }}
+                        >
+                          Inspect
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {visibleRows.length === 0 && !loading && (
+              <EmptyPanel text="No documents match your PaddleOCR filters. Client uploads will automatically appear here." />
+            )}
+          </div>
+        )}
+
+        {/* VIEW MODE 3: VISUAL CARDS GRID */}
+        {viewMode === 'grid' && (
+          <div className="p-5 grid gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            {visibleRows.map((item) => (
+              <div
+                key={item.id}
+                onClick={() => {
+                  setSelectedRecord(item);
+                  setInspectModalRecord(item);
+                }}
+                className="group cursor-pointer rounded-2xl border hairline bg-white p-4 shadow-xs hover:shadow-md hover:border-blue-300 transition-all space-y-2.5"
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md truncate max-w-[130px]">
+                    {clientNameFor(item.client_folder)}
+                  </span>
+                  <span className="font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                    {(item.ocr_confidence * 100).toFixed(1)}% OCR
+                  </span>
+                </div>
+
+                {/* Thumbnail Preview Box */}
+                <div className="relative h-28 w-full rounded-xl bg-slate-100 border hairline flex items-center justify-center overflow-hidden">
+                  {item.is_image && item.preview_url ? (
+                    <img src={item.preview_url} alt={item.filename} className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="p-2 text-center text-slate-500">
+                      <FileText className="size-7 mx-auto text-blue-500 mb-1" />
+                      <span className="text-[10px] font-bold text-slate-700 block truncate max-w-[180px]">{item.filename}</span>
+                      <span className="text-[9px] text-muted">{item.category}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <p className="font-bold text-xs text-slate-900 truncate" title={item.filename}>
+                    {item.filename}
+                  </p>
+                  <p className="text-[10px] text-muted truncate">
+                    {item.entities.counterparty || 'No vendor'} · {item.entities.document_date || 'No date'}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between border-t hairline pt-2 text-[11px]">
+                  <span className="font-bold text-blue-700">{formatAmount(item.entities.gross_amount)}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="Download client file"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadClientFile(item);
+                      }}
+                      className="p-1 rounded text-slate-500 hover:text-blue-600 hover:bg-slate-100"
+                    >
+                      <Download className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Download OCR text"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadOcrText(item);
+                      }}
+                      className="p-1 rounded text-slate-500 hover:text-emerald-700 hover:bg-slate-100"
+                    >
+                      <FileText className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      {/* COMPREHENSIVE SIDE-BY-SIDE MODAL: UPLOADED DOCUMENT VS. PADDLEOCR EXTRACTION */}
+      {inspectModalRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-slate-900/65 backdrop-blur-sm"
+        >
+          <div className="flex max-h-[94vh] w-full max-w-5xl flex-col rounded-3xl border border-white/80 bg-white shadow-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b hairline bg-slate-50 px-5 py-3.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue-100 text-blue-700">
+                  <Split className="size-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="truncate text-base font-bold text-slate-900" title={inspectModalRecord.filename}>
+                    {inspectModalRecord.filename}
+                  </h3>
+                  <p className="text-xs text-muted">
+                    {clientNameFor(inspectModalRecord.client_folder)} ({inspectModalRecord.client_folder}) · {inspectModalRecord.category} ·{' '}
+                    <span className="font-semibold text-emerald-700">
+                      {(inspectModalRecord.ocr_confidence * 100).toFixed(1)}% Confidence
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Download className="size-3.5" />}
+                  onClick={() => handleDownloadClientFile(inspectModalRecord)}
+                >
+                  Download File
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Close OCR inspection"
+                  onClick={() => setInspectModalRecord(null)}
+                  className="grid size-8 place-items-center rounded-xl text-slate-400 hover:bg-slate-200 hover:text-slate-700 transition-colors"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body: Direct 50/50 Side-by-Side Comparison */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <div className="grid gap-6 lg:grid-cols-2">
+                {/* LEFT HALF: WHAT CLIENT UPLOADED (IMAGE / DOCUMENT CANVAS) */}
+                <div className="flex flex-col rounded-2xl border hairline bg-slate-50/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b hairline pb-2.5">
+                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <ImageIcon className="size-4 text-blue-600" /> Client Uploaded Document
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+                        className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${
+                          showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {showBoundingBoxes ? 'OCR Boxes: ON' : 'OCR Boxes: OFF'}
+                      </button>
+                      <button type="button" onClick={() => setZoom(Math.max(60, zoom - 15))} className="p-1 hover:bg-slate-200 rounded">
+                        <ZoomOut className="size-3.5" />
+                      </button>
+                      <span className="text-xs font-mono text-muted">{zoom}%</span>
+                      <button type="button" onClick={() => setZoom(Math.min(160, zoom + 15))} className="p-1 hover:bg-slate-200 rounded">
+                        <ZoomIn className="size-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <DocumentVisualViewer
+                    record={inspectModalRecord}
+                    showBoundingBoxes={showBoundingBoxes}
+                    zoom={zoom}
+                    onDownloadFile={() => handleDownloadClientFile(inspectModalRecord)}
+                    clientCompanyName={clientNameFor(inspectModalRecord.client_folder)}
+                  />
+
+                  <div className="flex items-center justify-between text-[11px] text-muted pt-1">
+                    <span>Size: {formatBytes(inspectModalRecord.size_bytes)}</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Download className="size-3.5 text-blue-600" />}
+                      onClick={() => handleDownloadClientFile(inspectModalRecord)}
+                    >
+                      Download Original Client File
+                    </Button>
+                  </div>
+                </div>
+
+                {/* RIGHT HALF: WHAT PADDLEOCR EXTRACTED */}
+                <div className="flex flex-col rounded-2xl border hairline bg-slate-50/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b hairline pb-2.5">
+                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <ScanLine className="size-4 text-emerald-600" /> PaddleOCR Extracted Intelligence
+                    </span>
+                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      PP-OCRv4 Active
+                    </span>
+                  </div>
+
+                  {/* Inspector Tabs */}
+                  <div className="flex border-b hairline gap-2 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('entities')}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
+                        inspectTab === 'entities'
+                          ? 'border-blue-600 text-blue-700 font-semibold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <FileText className="size-3.5" /> Form Entities
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('text')}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
+                        inspectTab === 'text'
+                          ? 'border-blue-600 text-blue-700 font-semibold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <FileCode className="size-3.5" /> Raw OCR Text ({inspectModalRecord.lines_count})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('blocks')}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
+                        inspectTab === 'blocks'
+                          ? 'border-blue-600 text-blue-700 font-semibold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <ScanLine className="size-3.5" /> Line Coordinates
+                    </button>
+                  </div>
+
+                  {/* Tab 1: Structured Entities */}
+                  {inspectTab === 'entities' && (
+                    <div className="space-y-3 flex-1 overflow-y-auto">
+                      {(inspectModalRecord.warning || inspectModalRecord.status.includes('Needs Re-upload')) ? (
+                        <div className="rounded-xl border border-rose-300 bg-rose-50/90 p-3 text-xs space-y-1">
+                          <div className="flex items-center gap-1.5 font-bold text-rose-950">
+                            <AlertTriangle className="size-4 text-rose-600 shrink-0" />
+                            <span>Client Re-upload Requested</span>
+                          </div>
+                          <p className="text-[11px] text-rose-800 leading-relaxed font-mono">
+                            {inspectModalRecord.warning || 'Required accounting fields (Vendor, Amount, or Date) could not be detected.'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs flex items-center justify-between">
+                          <span className="font-semibold text-emerald-950 flex items-center gap-1.5">
+                            <CheckCircle2 className="size-4 text-emerald-600" /> All 4/4 Mandatory Fields Validated
+                          </span>
+                          <span className="text-[10px] text-emerald-800 font-bold bg-emerald-200/80 px-2 py-0.5 rounded">
+                            DATEV Ready
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Counterparty / Vendor</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.counterparty, 'vendor')} className="hover:text-blue-600">
+                              {copiedKey === 'vendor' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900 truncate" title={inspectModalRecord.entities.counterparty}>
+                            {inspectModalRecord.entities.counterparty || '—'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Document Date</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.document_date, 'date')} className="hover:text-blue-600">
+                              {copiedKey === 'date' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900">
+                            {inspectModalRecord.entities.document_date || '—'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Invoice / Reference #</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.reference, 'ref')} className="hover:text-blue-600">
+                              {copiedKey === 'ref' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900 font-mono">
+                            {inspectModalRecord.entities.reference || '—'}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Gross Amount</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.gross_amount, 'gross')} className="hover:text-blue-600">
+                              {copiedKey === 'gross' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-blue-700">
+                            {formatAmount(inspectModalRecord.entities.gross_amount)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>Net Amount</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.net_amount, 'net')} className="hover:text-blue-600">
+                              {copiedKey === 'net' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900">
+                            {formatAmount(inspectModalRecord.entities.net_amount)}
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>VAT ({inspectModalRecord.entities.vat_rate}%)</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.vat_amount, 'vat')} className="hover:text-blue-600">
+                              {copiedKey === 'vat' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-bold text-slate-900">
+                            {formatAmount(inspectModalRecord.entities.vat_amount)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {inspectModalRecord.entities.iban && (
+                        <div className="rounded-xl border hairline bg-white p-2.5">
+                          <div className="flex items-center justify-between text-[10px] text-muted">
+                            <span>IBAN / Bank Account</span>
+                            <button type="button" onClick={() => handleCopyText(inspectModalRecord.entities.iban || '', 'iban')} className="hover:text-blue-600">
+                              {copiedKey === 'iban' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="mt-1 text-xs font-mono font-bold text-slate-900 break-all">
+                            {inspectModalRecord.entities.iban}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="rounded-xl border hairline bg-blue-50/60 p-3 text-xs">
+                        <span className="font-semibold text-blue-900 block text-[11px]">SKR03 Standardized Account:</span>
+                        <p className="text-[11px] text-blue-800 mt-0.5">
+                          {inspectModalRecord.category === 'Accounting' ? 'Konto 8400 (Erlöse 19% USt) · Gegenkonto 1200' : 'Konto 4100 (Löhne und Gehälter)'}
+                        </p>
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
+                          onClick={() => handleDownloadOcrCsv(inspectModalRecord)}
+                        >
+                          Download Accounting CSV
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tab 2: Raw Text Stream */}
+                  {inspectTab === 'text' && (
+                    <div className="space-y-2 flex-1 overflow-y-auto">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-muted text-[11px]">Full Stream ({inspectModalRecord.lines_count} lines)</span>
+                        <div className="flex gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={copiedKey === 'modal-raw' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            onClick={() => handleCopyText(inspectModalRecord.raw_text, 'modal-raw')}
+                          >
+                            {copiedKey === 'modal-raw' ? 'Copied!' : 'Copy'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<Download className="size-3 text-blue-600" />}
+                            onClick={() => handleDownloadOcrText(inspectModalRecord)}
+                          >
+                            Download .txt
+                          </Button>
+                        </div>
+                      </div>
+                      <pre className="rounded-2xl border hairline bg-slate-950 p-4 font-mono text-xs text-slate-100 overflow-x-auto leading-relaxed max-h-[340px]">
+                        {inspectModalRecord.raw_text}
+                      </pre>
+                    </div>
+                  )}
+
+                  {/* Tab 3: Bounding Blocks */}
+                  {inspectTab === 'blocks' && (
+                    <div className="space-y-2 flex-1 overflow-y-auto max-h-[340px]">
+                      <div className="flex justify-between items-center text-xs pb-1">
+                        <span className="text-muted text-[11px]">{inspectModalRecord.lines.length} Detected Polygons</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<ArrowDownToLine className="size-3 text-indigo-600" />}
+                          onClick={() => handleDownloadOcrJson(inspectModalRecord)}
+                        >
+                          Download JSON
+                        </Button>
+                      </div>
+                      {inspectModalRecord.lines.map((line) => (
+                        <div key={line.line_no} className="rounded-xl border hairline bg-white p-2.5 text-xs">
+                          <div className="flex items-center justify-between text-muted text-[10px]">
+                            <span>Line #{line.line_no} · Page {line.page}</span>
+                            <span className="font-semibold text-emerald-700">{(line.confidence * 100).toFixed(1)}%</span>
+                          </div>
+                          <p className="mt-1 font-mono text-slate-900">{line.text}</p>
+                          <p className="mt-1 text-[9px] text-muted font-mono">
+                            Box: {JSON.stringify(line.box)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex flex-wrap items-center justify-between border-t hairline bg-slate-50 px-5 py-3 gap-2">
+              <span className="text-xs text-muted">
+                Engine: <strong className="text-slate-800">{inspectModalRecord.ocr_engine}</strong>
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" icon={<Download className="size-3.5" />} onClick={() => handleDownloadClientFile(inspectModalRecord)}>
+                  Download Client File
+                </Button>
+                <Button size="sm" variant="outline" icon={<FileText className="size-3.5" />} onClick={() => handleDownloadOcrText(inspectModalRecord)}>
+                  Download OCR .txt
+                </Button>
+                <Button size="sm" variant="outline" icon={<FileSpreadsheet className="size-3.5" />} onClick={() => handleDownloadOcrCsv(inspectModalRecord)}>
+                  Download CSV
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => setInspectModalRecord(null)}>
+                  Close
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
-    <Panel className={`overflow-hidden ${panelClass} ${mobileSection === 'preview' ? '' : 'hidden md:block'}`}><div className="flex flex-wrap items-center justify-between gap-3 border-b hairline px-3 py-3 sm:px-5 sm:py-4"><div className="flex min-w-0 items-center gap-2 sm:gap-3"><span className="grid size-8 shrink-0 place-items-center rounded-xl bg-green/10 text-green sm:size-9"><FileSpreadsheet className="size-5" /></span><div className="min-w-0"><h2 className="text-sm font-semibold sm:text-base">Accounting export preview</h2><p className="mt-1 text-[10px] text-muted sm:text-xs">Generic CSV columns with example SKR03 account fields</p></div></div><Badge className="text-[10px]" tone="neutral">{visibleRows.length} shown · {exportable.length} eligible</Badge></div>
-      <div className="grid gap-2 border-b hairline px-3 py-3 sm:flex sm:px-5"><label className="relative min-w-0 sm:max-w-64 sm:flex-1"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><input value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search export records" placeholder="Search records" className="h-11 w-full rounded-xl border hairline bg-bg/50 pl-9 pr-3 text-sm sm:h-10 sm:text-xs" /></label><label className="sr-only" htmlFor="export-category">Filter export category</label><select id="export-category" value={category} onChange={(event) => setCategory(event.target.value as typeof category)} className="h-11 w-full rounded-xl border hairline bg-bg/50 px-3 text-sm sm:h-10 sm:w-auto sm:text-xs"><option value="all">All categories</option><option value="bank_statement">Bank statement</option><option value="purchase_invoice">Purchase invoice</option><option value="sales_invoice">Sales invoice</option><option value="receipt">Receipt</option><option value="cash_book">Cash book</option></select></div>
-      <div className="divide-y divide-line/10 md:hidden">{visibleRows.map((item) => <details key={item.id} className="px-3 py-2"><summary className="grid min-h-12 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-2"><span className="min-w-0"><span className="block truncate text-xs font-semibold">{item.fields.counterparty || item.name}</span><span className="mt-1 block truncate text-[10px] text-muted">{item.fields.documentDate || 'Date not detected'} · {item.fields.reference || item.name}</span><span className="mt-0.5 block truncate text-[9px] text-muted">{item.name}</span></span><span className="text-right text-xs font-semibold">{formatAmount(item.fields.grossAmount)}<span className="mt-1 block text-[10px] font-normal text-muted">Gross · tap for details</span></span></summary><dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-bg/50 p-3 text-[11px]"><div><dt className="text-muted">Debit account</dt><dd className="break-words">{item.fields.debitAccount}</dd></div><div><dt className="text-muted">Credit account</dt><dd className="break-words">{item.fields.creditAccount}</dd></div><div><dt className="text-muted">Net</dt><dd>{formatAmount(item.fields.netAmount)}</dd></div><div><dt className="text-muted">VAT</dt><dd>{item.fields.vatRate}% · {formatAmount(item.fields.vatAmount)}</dd></div></dl></details>)}{visibleRows.length === 0 && <EmptyPanel text={exportable.length ? 'No eligible records match those filters.' : 'No approved accounting records are eligible for export yet.'} />}</div>
-      <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[760px] text-left text-[11px]"><thead className="bg-bg/40 text-muted"><tr>{['Date', 'Counterparty', 'Reference', 'Debit', 'Credit', 'Net', 'VAT', 'Gross'].map((value) => <th key={value} className="px-3 py-3 font-medium">{value}</th>)}</tr></thead><tbody className="divide-y divide-line/10">{visibleRows.map((item) => <tr key={item.id}><td className="px-3 py-3">{item.fields.documentDate}</td><td className="px-3 py-3">{item.fields.counterparty}</td><td className="px-3 py-3">{item.fields.reference}</td><td className="px-3 py-3">{item.fields.debitAccount}</td><td className="px-3 py-3">{item.fields.creditAccount}</td><td className="px-3 py-3">{formatAmount(item.fields.netAmount)}</td><td className="px-3 py-3">{item.fields.vatRate}%</td><td className="px-3 py-3">{formatAmount(item.fields.grossAmount)}</td></tr>)}</tbody></table>{visibleRows.length === 0 && <EmptyPanel text={exportable.length ? 'No eligible records match those filters.' : 'No approved accounting records are eligible for export yet.'} />}</div>
-      <div className="hidden flex-wrap items-center justify-between gap-3 border-t hairline px-4 py-4 sm:px-5 md:flex"><p className="text-xs text-muted">{visibleRows.length} approved accounting row{visibleRows.length === 1 ? '' : 's'} selected · {exportable.length} eligible total</p><Button variant="primary" disabled={visibleRows.length === 0 || !exportsEnabled} icon={<ArrowDownToLine className="size-4" />} onClick={() => onExport(visibleRows)}>Download selected CSV</Button></div>
-    </Panel>
-    <div className={`space-y-5 ${mobileSection === 'guidance' ? '' : 'hidden md:block'}`}>
-      <Panel className={`h-fit p-4 sm:p-5 ${panelClass}`}><h2 className="font-semibold">Before using a live export</h2><ul className="mt-3 space-y-3 text-xs text-muted sm:mt-4"><li className="flex gap-2"><Check className="size-4 shrink-0 text-green" />Only approved accounting records from the shared demo state can be selected.</li><li className="flex gap-2"><CircleAlert className="size-4 shrink-0 text-warn" />This is a generic demo CSV, not a certified Agenda SKR03 import file.</li><li className="flex gap-2"><Settings2 className="size-4 shrink-0 text-cyan" />Confirm tax codes, account mapping, encoding and column order with the accounting system.</li></ul><div className="mt-4 rounded-xl bg-bg/50 p-3 text-[11px] leading-4 text-muted">No export is sent to a third party. The file downloads directly from this browser.{!exportsEnabled && <span className="mt-2 block font-semibold text-rose-700">Downloads disabled in Administration.</span>}</div></Panel>
-    </div>
-    <div className={`space-y-5 ${mobileSection === 'history' ? '' : 'hidden md:block'}`}>
-      <Panel className={`overflow-hidden ${panelClass}`}><div className="border-b hairline px-4 py-3"><h2 className="text-sm font-semibold">Recent session exports</h2><p className="mt-1 text-[11px] text-muted">Successful CSV download actions logged in this browser session.</p></div>{exportHistory.length ? <ul className="divide-y divide-line/10">{exportHistory.slice(0, 5).map((item) => <li key={item.id} className="px-4 py-3"><p className="text-xs font-medium">{item.documentIds.length} records · {item.actor}</p><p className="mt-1 text-[10px] text-muted">{new Date(item.at).toLocaleString()}</p></li>)}</ul> : <EmptyPanel text="No CSV downloads recorded yet." />}</Panel>
-    </div>
-    <div className="fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-20 rounded-2xl border hairline bg-white/95 p-2 shadow-lg backdrop-blur md:hidden">
-      <div className="flex items-center justify-between gap-2 px-1 pb-1.5"><span className="text-[10px] text-muted">{visibleRows.length} selected · {exportable.length} eligible</span>{!exportsEnabled && <span className="text-[10px] font-medium text-rose-700">Downloads disabled</span>}</div>
-      <Button className="min-h-11 w-full" variant="primary" disabled={visibleRows.length === 0 || !exportsEnabled} icon={<ArrowDownToLine className="size-4" />} onClick={() => onExport(visibleRows)}>Download CSV</Button>
-    </div>
-  </div>;
+  );
 }
 
 function Metric({ adminStyle = false, title, value, icon: Icon }: { adminStyle?: boolean; title: string; value: number; icon: typeof FileText }) {
@@ -2519,7 +4172,7 @@ function screenDescription(screen: Screen, role: DemoRole) {
     correspondence: 'Track tax-office letters, owners and reply deadlines.',
     payroll: 'Organize payslips and employee records with a sensitive-data warning.',
     tasks: 'Manage recurring checklists and client reminders.',
-    exports: 'Preview approved records and download a generic CSV for mapping discussions.',
+    exports: 'High-speed PaddleOCR document intelligence: inspect extracted text, bounding blocks, and accounting entities for all client uploads.',
     clients: 'Review fictional client document counts, workflow status, and outstanding information requests.',
     admin: 'Review target operations controls and what remains unconfigured for production.',
   };

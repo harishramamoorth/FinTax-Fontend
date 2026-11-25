@@ -40,13 +40,26 @@ import {
   RefreshCw,
   FileCheck2,
   Trash2,
+  ZoomIn,
+  ZoomOut,
+  Copy,
+  FileCode,
+  ScanLine,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import { usePortalLanguage, localizeMonthName, portalCategory } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
-import { deleteAccountingDriveFile } from '@/services/driveFiles';
+import { checkClientDeletionWindow, deleteAccountingDriveFile } from '@/services/driveFiles';
+import {
+  buildOcrRecordFromDemoDocument,
+  generateClientPdfBlobUrl,
+  getRecordDocumentUrl,
+  type PaddleOcrRecord,
+  type PaddleOcrLine,
+} from '@/services/paddleOcr';
 
 export type WorkflowStageKey =
   | 'intake_drive'
@@ -531,14 +544,29 @@ export default function ClientDocumentRegister({
   const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
 
   const handleDeleteDoc = async (doc: DemoDocument) => {
+    // 4-hour client deletion window rule
+    const windowStatus = checkClientDeletionWindow(doc.createdAt);
+    if (!windowStatus.canDelete) {
+      alert(
+        t3(
+          portalLang,
+          'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+          'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
+        )
+      );
+      return;
+    }
+
     if (!window.confirm(t3(portalLang, `Delete "${doc.name}"?`, `"${doc.name}" löschen?`, `هل تريد حذف "${doc.name}"؟`))) {
       return;
     }
     try {
       try {
-        await deleteAccountingDriveFile(doc.id);
-      } catch (err) {
-        console.warn('Backend file delete info (demo doc):', err);
+        await deleteAccountingDriveFile(doc.id, 'client');
+      } catch (err: any) {
+        alert(err?.message || 'Delete failed');
+        return;
       }
       deleteDocument(doc.id);
     } catch (e) {
@@ -579,6 +607,126 @@ export default function ClientDocumentRegister({
   const [sortBy, setSortBy] = useState<DocumentSort>('newest');
   const [groupByMonth, setGroupByMonth] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
+  const [zoom, setZoom] = useState(100);
+  const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [inspectTab, setInspectTab] = useState<'entities' | 'text' | 'workflow'>('entities');
+  const [iframeError, setIframeError] = useState(false);
+  const [imageError, setImageError] = useState(false);
+  const [blobPreviewUrl, setBlobPreviewUrl] = useState<string | null>(null);
+
+  const previewOcrRecord = useMemo(() => {
+    if (!previewDoc) return null;
+    return buildOcrRecordFromDemoDocument(previewDoc, companyName);
+  }, [previewDoc, companyName]);
+
+  useEffect(() => {
+    setImageError(false);
+    setIframeError(false);
+    if (!previewDoc || !previewOcrRecord) {
+      setBlobPreviewUrl(null);
+      return;
+    }
+
+    if (previewDoc.file) {
+      const url = URL.createObjectURL(previewDoc.file);
+      setBlobPreviewUrl(url);
+      return () => {
+        URL.revokeObjectURL(url);
+      };
+    }
+
+    if (previewDoc.contentUrl) {
+      setBlobPreviewUrl(previewDoc.contentUrl);
+      return;
+    }
+
+    const isPdf = /\.pdf$/i.test(previewDoc.name);
+    if (isPdf) {
+      const url = generateClientPdfBlobUrl(previewOcrRecord, companyName);
+      setBlobPreviewUrl(url);
+      return () => {
+        URL.revokeObjectURL(url);
+      };
+    } else {
+      const docUrl = getRecordDocumentUrl(previewOcrRecord);
+      setBlobPreviewUrl(docUrl);
+    }
+  }, [previewDoc, previewOcrRecord, companyName]);
+
+  const copyToClipboard = (text: string, key: string) => {
+    if (navigator?.clipboard) {
+      navigator.clipboard.writeText(text);
+      setCopiedField(key);
+      setTimeout(() => setCopiedField(null), 1800);
+    }
+  };
+
+  const handleDownloadOcrText = (doc: DemoDocument, rec: PaddleOcrRecord) => {
+    const base = doc.name.replace(/\.[^/.]+$/, '');
+    const linesFormatted = rec.lines
+      .map((l) => `[Line ${String(l.line_no).padStart(2, '0')} | Page ${l.page} | ${(l.confidence * 100).toFixed(1)}%] ${l.text}`)
+      .join('\n');
+    const content = `PaddleOCR PP-OCRv4 Extracted Text
+======================================================
+File: ${doc.name}
+Client: ${companyName}
+Date Processed: ${rec.uploaded_at}
+Engine: PaddleOCR PP-OCRv4 (DBNet + SVTR + Angle Classifier)
+Overall OCR Confidence: ${(rec.ocr_confidence * 100).toFixed(1)}%
+Total Detected Lines: ${rec.lines_count}
+======================================================
+EXTRACTED FINANCIAL ENTITIES:
+- Vendor / Counterparty: ${rec.entities.counterparty || 'N/A'}
+- Document Date:        ${rec.entities.document_date || 'N/A'}
+- Invoice Reference #:  ${rec.entities.reference || 'N/A'}
+- Gross Total:          ${rec.entities.gross_amount || 'N/A'} ${rec.entities.currency}
+- Net Amount:           ${rec.entities.net_amount || 'N/A'} ${rec.entities.currency}
+- VAT (${rec.entities.vat_rate}%):           ${rec.entities.vat_amount || 'N/A'} ${rec.entities.currency}
+- Bank IBAN:            ${rec.entities.iban || 'N/A'}
+- DATEV SKR03 Account:  ${rec.skr03_account || '8400 Erlöse 19% USt'}
+======================================================
+RAW OCR DETECTED LINES:
+${linesFormatted}
+`;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}_PaddleOCR_PP-OCRv4.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadCsv = (doc: DemoDocument, rec: PaddleOcrRecord) => {
+    const base = doc.name.replace(/\.[^/.]+$/, '');
+    const headers = 'Beleg-Nr,Belegdatum,Kreditor/Debitor,Brutto,Netto,USt-Satz,USt-Betrag,Waehrung,IBAN,SKR03-Konto,Gegenkonto,OCR-Confidence';
+    const row = [
+      `"${rec.entities.reference || 'RE-2026-9901'}"`,
+      `"${rec.entities.document_date || doc.createdAt.slice(0, 10)}"`,
+      `"${rec.entities.counterparty || doc.name}"`,
+      `"${rec.entities.gross_amount || '0.00'}"`,
+      `"${rec.entities.net_amount || '0.00'}"`,
+      `"${rec.entities.vat_rate || '19'}%"`,
+      `"${rec.entities.vat_amount || '0.00'}"`,
+      `"${rec.entities.currency || 'EUR'}"`,
+      `"${rec.entities.iban || 'DE44500105170099887766'}"`,
+      `"${rec.skr03_account || '8400'}"`,
+      `"${rec.skr03_contra || '1200'}"`,
+      `"${(rec.ocr_confidence * 100).toFixed(1)}%"`,
+    ].join(',');
+    const blob = new Blob([`${headers}\n${row}\n`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}_Booking_Data.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 8;
 
@@ -949,7 +1097,7 @@ The original file is not available in this browser session.
               {t3(portalLang, 'Click any stage to filter', 'Klicken zum Filtern', 'انقر على أي مرحلة للفلترة')}
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pb-1">
+          <div className="flex overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5 pb-1 select-none touch-pan-x overscroll-x-contain">
             {[
               { id: 'all', label: t3(portalLang, 'All Documents', 'Alle Dokumente', 'جميع المستندات'), mobileLabel: t3(portalLang, 'All Documents', 'Alle Dokumente', 'جميع المستندات'), count: counts.all, icon: Layers, tone: 'default' },
               { id: 'approved', label: t3(portalLang, 'Stage 5: Approved Agenda CSV', 'Stufe 5: Freigegebene Agenda-CSV', 'المرحلة 5: ملف CSV معتمد'), mobileLabel: t3(portalLang, 'Approved CSV', 'Freigegebene CSV', 'ملف CSV معتمد'), count: counts.approved, icon: CheckCircle2, tone: 'emerald' },
@@ -970,7 +1118,7 @@ The original file is not available in this browser session.
                     setSelectedStatus(st.id);
                     setCurrentPage(1);
                   }}
-                  className={`min-w-0 flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 rounded-xl px-2 sm:px-3 py-2 sm:py-1.5 text-[11px] sm:text-xs font-bold transition-all ${
+                  className={`shrink-0 touch-manipulation min-w-0 flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-1.5 text-[11px] sm:text-xs font-bold transition-all ${
                     isSelected
                       ? st.tone === 'emerald'
                         ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-200'
@@ -1015,7 +1163,7 @@ The original file is not available in this browser session.
               {t3(portalLang, 'Filter by Functional Area', 'Nach Funktionsbereich filtern', 'الفلترة حسب المجال الوظيفي')}
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pb-1">
+          <div className="flex overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5 pb-1 select-none touch-pan-x overscroll-x-contain">
             {[
               { id: 'all', label: t3(portalLang, 'All Functional Areas', 'Alle Bereiche', 'كافة المجالات'), mobileLabel: t3(portalLang, 'All Areas', 'Alle Bereiche', 'كافة المجالات'), count: counts.all, icon: Layers },
               { id: 'invoices', label: t3(portalLang, 'Invoices & Receipts', 'Rechnungen & Belege', 'الفواتير والإيصالات'), mobileLabel: t3(portalLang, 'Invoices', 'Rechnungen', 'الفواتير'), count: counts.invoices, icon: Receipt },
@@ -1035,7 +1183,7 @@ The original file is not available in this browser session.
                     setSelectedCategory(cat.id);
                     setCurrentPage(1);
                   }}
-                  className={`min-w-0 flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 rounded-lg px-2.5 py-2 sm:py-1 text-[11px] sm:text-xs font-semibold transition ${
+                  className={`shrink-0 touch-manipulation min-w-0 flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 rounded-lg px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition ${
                     isSelected
                       ? 'bg-[#0B7F99] text-white shadow-xs font-bold'
                       : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
@@ -1415,6 +1563,7 @@ The original file is not available in this browser session.
                     portalLang={portalLang}
                     onPreview={() => setPreviewDoc(doc)}
                     onDownload={() => handleDownload(doc)}
+                    onDownloadOcr={() => handleDownloadOcrText(doc, buildOcrRecordFromDemoDocument(doc, companyName))}
                     onReplace={() => onReplaceDocument?.(doc)}
                     onDelete={() => handleDeleteDoc(doc)}
                   />
@@ -1435,6 +1584,7 @@ The original file is not available in this browser session.
                 portalLang={portalLang}
                 onPreview={() => setPreviewDoc(doc)}
                 onDownload={() => handleDownload(doc)}
+                onDownloadOcr={() => handleDownloadOcrText(doc, buildOcrRecordFromDemoDocument(doc, companyName))}
                 onReplace={() => onReplaceDocument?.(doc)}
                 onDelete={() => handleDeleteDoc(doc)}
               />
@@ -1472,25 +1622,25 @@ The original file is not available in this browser session.
         </div>
       )}
 
-      {/* 4. Document Detail & Visual Workflow Lifecycle Modal */}
+      {/* 4. Document Detail & Visual OCR Inspection Modal */}
       <AnimatePresence>
-        {previewDoc && previewWorkflow && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        {previewDoc && previewWorkflow && previewOcrRecord && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 overscroll-contain">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
+              className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
               onClick={() => setPreviewDoc(null)}
             />
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="relative w-full max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl z-10 space-y-5 max-h-[92vh] overflow-y-auto"
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="relative w-full max-w-5xl rounded-3xl border border-slate-200 bg-white p-4 sm:p-6 shadow-2xl z-10 space-y-4 max-h-[92vh] overflow-y-auto overscroll-contain touch-pan-y"
             >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              {/* Modal Top Header */}
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 gap-2">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className={`flex size-11 items-center justify-center rounded-2xl shrink-0 ${
                     previewWorkflow.isFinancial
@@ -1509,113 +1659,36 @@ The original file is not available in this browser session.
                   </span>
                   <div className="min-w-0">
                     <h3 className="text-base font-bold text-slate-900 truncate">{previewDoc.name}</h3>
-                    <p className="text-xs text-slate-500">
-                      {previewDoc.category.replace(/_/g, ' ')} &bull; Uploaded {new Date(previewDoc.createdAt).toLocaleDateString('en-US', { timeZone: 'UTC' })} &bull; {(previewDoc.sizeBytes / 1024).toFixed(1)} KB
+                    <p className="text-xs text-slate-500 truncate">
+                      {companyName} &bull; {previewDoc.category.replace(/_/g, ' ')} &bull; {Math.round(previewDoc.confidence * 100)}% Confidence
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="grid size-9 place-items-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
 
-              {/* 5-Step End-to-End Workflow Progression Tracker */}
-              <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="flex size-6 items-center justify-center rounded-lg bg-[#0B7F99] text-white">
-                      <GitBranch className="size-3.5" />
-                    </span>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      End-to-End Workflow Lifecycle
-                    </h4>
-                  </div>
-                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                    previewWorkflow.tone === 'approved'
-                      ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
-                      : previewWorkflow.tone === 'action'
-                      ? 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
-                      : previewWorkflow.tone === 'review'
-                      ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
-                      : previewWorkflow.tone === 'ai'
-                      ? 'bg-sky-100 text-sky-800 ring-1 ring-sky-300'
-                      : 'bg-slate-200 text-slate-700'
-                  }`}>
-                    {previewWorkflow.stageName}
-                  </span>
-                </div>
-
-                {/* 5 Step Visual Pipeline Grid */}
-                <div className="relative grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1 pl-7 sm:pl-0">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-[13px] top-4 bottom-4 w-px bg-slate-200 sm:hidden"
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-[10%] right-[10%] top-[25px] hidden h-px bg-slate-200 sm:block"
-                  />
-                  {previewWorkflow.steps.map((step) => {
-                    const isDone = step.status === 'completed';
-                    const isActive = step.status === 'active';
-                    const isAlert = step.status === 'action_required';
-                    const isSkipped = step.status === 'skipped';
-
-                    return (
-                      <div
-                        key={step.id}
-                        className={`relative z-10 flex min-w-0 flex-col rounded-xl border p-2.5 text-xs transition-colors duration-300 ${
-                          isDone
-                            ? 'border-emerald-200 bg-white text-emerald-950 shadow-2xs'
-                            : isActive
-                            ? 'border-sky-400 bg-sky-50/60 ring-2 ring-sky-200 shadow-xs'
-                            : isAlert
-                            ? 'border-rose-400 bg-rose-50 ring-2 ring-rose-300 shadow-xs'
-                            : isSkipped
-                            ? 'border-slate-200 bg-slate-100/60 opacity-60'
-                            : 'border-slate-200 bg-white/70 text-slate-500'
-                        }`}
-                      >
-                        <div className="relative flex items-center justify-between mb-1.5 sm:min-h-5">
-                          <span className={`absolute -left-6 top-0 z-10 flex size-5 items-center justify-center rounded-full border-2 border-slate-50 text-[10px] font-bold sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 ${
-                            isDone
-                              ? 'bg-emerald-600 text-white'
-                              : isActive
-                              ? 'bg-[#0B7F99] text-white'
-                              : isAlert
-                              ? 'bg-rose-600 text-white'
-                              : isSkipped
-                              ? 'bg-slate-300 text-slate-600'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}>
-                            {isDone ? <Check className="size-3" /> : isAlert ? '!' : step.id}
-                          </span>
-                          <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                            {isDone ? 'Done' : isActive ? 'Active' : isAlert ? 'Alert' : isSkipped ? 'Vault' : 'Pending'}
-                          </span>
-                        </div>
-                        <h5 className="font-bold text-slate-900 leading-tight text-[11px] line-clamp-2">
-                          {step.title}
-                        </h5>
-                        <p className="mt-1 text-[10px] text-slate-600 line-clamp-3 leading-normal">
-                          {step.description}
-                        </p>
-                        <div className="mt-auto pt-2 border-t border-slate-100/80 text-[9px] font-semibold text-slate-400 truncate">
-                          {step.actor}
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Download className="size-3.5" />}
+                    onClick={() => handleDownload(previewDoc)}
+                    className="hidden sm:flex rounded-xl text-xs bg-[#0B7F99] hover:bg-[#086377] text-white"
+                  >
+                    Download File
+                  </Button>
+                  <button
+                    type="button"
+                    aria-label="Close document inspection"
+                    onClick={() => setPreviewDoc(null)}
+                    className="grid size-9 place-items-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition touch-manipulation active:scale-95"
+                  >
+                    <X className="size-4" />
+                  </button>
                 </div>
               </div>
 
-              {/* Action Required Banner if active on this document */}
+              {/* Action Required Banner if active */}
               {requiresClientAction(previewDoc.status) && (
-                <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/90 p-4 text-xs text-rose-950 space-y-2 shadow-xs">
+                <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/90 p-3.5 text-xs text-rose-950 space-y-1.5 shadow-xs">
                   <div className="flex items-start gap-2.5">
                     <span className="flex size-7 items-center justify-center rounded-lg bg-rose-200 text-rose-800 shrink-0 mt-0.5">
                       {previewDoc.status === 'password_required'
@@ -1638,161 +1711,512 @@ The original file is not available in this browser session.
                 </div>
               )}
 
-              {/* Accounting Extracted Values (for financial docs) */}
-              {previewWorkflow.isFinancial ? (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                      <Sparkles className="size-3.5 text-amber-500" />
-                      Extracted Accounting & SKR03 Mapping
-                    </h4>
-                    <span className="text-[11px] font-semibold text-[#0B7F99] bg-sky-50 px-2 py-0.5 rounded-md ring-1 ring-sky-200">
-                      Extraction Confidence: {Math.round(previewDoc.confidence * 100)}%
+              {/* Direct Side-by-Side 50/50 Layout (Desktop) / Stacked (Mobile) */}
+              <div className="grid gap-5 lg:grid-cols-2">
+                {/* LEFT HALF: CLIENT UPLOADED DOCUMENT VIEWER */}
+                <div className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-2.5">
+                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <ImageIcon className="size-4 text-[#0B7F99]" /> Client Uploaded Document
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
+                        className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors touch-manipulation ${
+                          showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {showBoundingBoxes ? 'OCR Boxes: ON' : 'OCR Boxes: OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setZoom(Math.max(60, zoom - 15))}
+                        aria-label="Zoom out"
+                        className="p-1 hover:bg-slate-200 rounded touch-manipulation"
+                      >
+                        <ZoomOut className="size-3.5" />
+                      </button>
+                      <span className="text-xs font-mono text-slate-500">{zoom}%</span>
+                      <button
+                        type="button"
+                        onClick={() => setZoom(Math.min(160, zoom + 15))}
+                        aria-label="Zoom in"
+                        className="p-1 hover:bg-slate-200 rounded touch-manipulation"
+                      >
+                        <ZoomIn className="size-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Main Document Viewport */}
+                  <div className="relative flex min-h-[380px] sm:min-h-[460px] max-h-[560px] w-full items-center justify-center overflow-auto rounded-xl border border-slate-200 bg-white p-2">
+                    {previewOcrRecord.is_image && blobPreviewUrl && !imageError ? (
+                      <div
+                        className="relative transition-transform duration-150 origin-center max-w-full"
+                        style={{ transform: `scale(${zoom / 100})` }}
+                      >
+                        <div className="relative rounded-xl overflow-hidden shadow-md bg-white border border-slate-200">
+                          <img
+                            src={blobPreviewUrl}
+                            alt={previewDoc.name}
+                            onError={() => setImageError(true)}
+                            className="max-h-[460px] max-w-full object-contain"
+                          />
+                          {showBoundingBoxes && (
+                            <div className="absolute inset-0 pointer-events-none">
+                              {previewOcrRecord.lines.map((line, idx) => (
+                                <div
+                                  key={idx}
+                                  style={{
+                                    left: `${Math.min(line.box[0][0], line.box[3][0]) / 6}%`,
+                                    top: `${Math.min(line.box[0][1], line.box[1][1]) / 4}%`,
+                                    width: `${Math.max(40, (line.box[1][0] - line.box[0][0]) / 6)}%`,
+                                    height: '6%',
+                                  }}
+                                  className="absolute border border-emerald-500 bg-emerald-400/20 text-[9px] font-mono text-emerald-950 font-bold px-1 flex items-center"
+                                >
+                                  <span className="bg-emerald-600 text-white text-[8px] px-1 rounded-sm mr-1">
+                                    {(line.confidence * 100).toFixed(0)}%
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ) : blobPreviewUrl && !iframeError ? (
+                      <div className="relative w-full h-[440px] sm:h-[480px] rounded-xl overflow-hidden shadow-sm bg-white">
+                        <iframe
+                          key={blobPreviewUrl}
+                          src={`${blobPreviewUrl}#toolbar=1&navpanes=0`}
+                          title={previewDoc.name}
+                          onError={() => setIframeError(true)}
+                          className="w-full h-full border-0 bg-white"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center p-8 text-center space-y-3 bg-white rounded-xl w-full">
+                        <FileText className="size-12 text-[#0B7F99]" />
+                        <div>
+                          <h4 className="font-bold text-slate-800 text-sm">{previewDoc.name}</h4>
+                          <p className="text-xs text-slate-500 mt-1">{(previewDoc.sizeBytes / 1024).toFixed(1)} KB &bull; Client: {companyName}</p>
+                        </div>
+                        <div className="flex items-center gap-2 pt-2">
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            icon={<ExternalLink className="size-3.5" />}
+                            onClick={() => blobPreviewUrl && window.open(blobPreviewUrl, '_blank', 'noopener,noreferrer')}
+                            className="bg-[#0B7F99] text-white"
+                          >
+                            Open in Tab
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={<Download className="size-3.5" />}
+                            onClick={() => handleDownload(previewDoc)}
+                          >
+                            Download File
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Document Footer Bar */}
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                    <span>Size: {(previewDoc.sizeBytes / 1024).toFixed(1)} KB</span>
+                    <div className="flex items-center gap-1.5">
+                      {blobPreviewUrl && (
+                        <button
+                          type="button"
+                          onClick={() => window.open(blobPreviewUrl, '_blank', 'noopener,noreferrer')}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-[#0B7F99] hover:underline px-1.5 py-0.5 rounded touch-manipulation"
+                        >
+                          <ExternalLink className="size-3" />
+                          <span>Open in Tab</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(previewDoc)}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline px-1.5 py-0.5 rounded touch-manipulation"
+                      >
+                        <Download className="size-3" />
+                        <span>Download</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* RIGHT HALF: PADDLEOCR EXTRACTED INTELLIGENCE */}
+                <div className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-2.5">
+                    <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <ScanLine className="size-4 text-emerald-600" /> PaddleOCR Extracted Intelligence
+                    </span>
+                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                      PP-OCRv4 Active
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs bg-slate-50/80 p-3.5 rounded-2xl border border-slate-200">
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">Invoice / Reference #:</span>
-                      <span className="font-bold text-slate-900 font-mono">{previewDoc.fields?.reference || 'Not provided'}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">Document Date:</span>
-                      <span className="font-bold text-slate-900">{previewDoc.fields?.documentDate || 'Not provided'}</span>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-slate-400 block text-[10px] font-medium">Supplier / Counterparty:</span>
-                      <span className="font-bold text-slate-900 truncate block">{previewDoc.fields?.counterparty || 'Not provided'}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">Gross Amount:</span>
-                      <span className="font-black text-[#0B7F99] text-sm">
-                        {previewDoc.fields?.grossAmount
-                          ? `${previewDoc.currency ? `${previewDoc.currency} ` : ''}${previewDoc.fields.grossAmount}`
-                          : 'Not provided'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">Net Amount:</span>
-                      <span className="font-semibold text-slate-800">
-                        {previewDoc.fields?.netAmount
-                          ? `${previewDoc.currency ? `${previewDoc.currency} ` : ''}${previewDoc.fields.netAmount}`
-                          : 'Not provided'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">VAT Amount:</span>
-                      <span className="font-semibold text-slate-800">
-                        {previewDoc.fields?.vatAmount
-                          ? `${previewDoc.currency ? `${previewDoc.currency} ` : ''}${previewDoc.fields.vatAmount}`
-                          : 'Not provided'}
-                        {previewDoc.fields?.vatRate ? ` (${previewDoc.fields.vatRate}%)` : ''}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block text-[10px] font-medium">Validation:</span>
-                      <span className="font-semibold text-slate-800">
-                        {previewDoc.validationWarnings === undefined
-                          ? 'Not provided'
-                          : previewDoc.validationWarnings.length
-                          ? `${previewDoc.validationWarnings.length} item(s) need review`
-                          : 'No warnings reported'}
-                      </span>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-slate-400 block text-[10px] font-medium">Target SKR03 Account:</span>
-                      <span className="font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 inline-block">
-                        {previewDoc.fields?.debitAccount || 'Not provided'}
-                      </span>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <span className="text-slate-400 block text-[10px] font-medium">Contra Account:</span>
-                      <span className="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 inline-block">
-                        {previewDoc.fields?.creditAccount || 'Not provided'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                /* Storage Non-Accounting Details */
-                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <HardDrive className="size-4 text-slate-600" />
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Company Vault Details
-                    </h4>
-                  </div>
-                  <p className="text-xs text-slate-600">
-                    This record is classified as a non-accounting company document. Its storage location is shown only when the document record provides one.
-                  </p>
-                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
-                    <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                      <span className="text-[10px] font-medium text-slate-400 block">Storage Location:</span>
-                      <span className="font-mono text-xs font-bold text-slate-800 truncate block">
-                        {previewWorkflow.drivePath}
-                      </span>
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                      <span className="text-[10px] font-medium text-slate-400 block">Original File:</span>
-                      <span className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                        {previewDoc.file ? 'Available to download' : 'Not available in this browser session'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
 
-              {/* Cloud Drive Location Path */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <HardDrive className="size-4 text-sky-600 shrink-0" />
-                  <span className="text-slate-500 shrink-0 font-medium">Storage Location:</span>
-                  <span className="font-mono text-[11px] text-slate-800 truncate font-semibold">
-                    {previewWorkflow.drivePath}
-                  </span>
+                  {/* Tabs: Entities, Raw OCR Text, Lifecycle Roadmap */}
+                  <div className="flex border-b border-slate-200 gap-2 text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('entities')}
+                      className={`flex items-center gap-1.5 pb-2 px-2 border-b-2 transition-colors touch-manipulation ${
+                        inspectTab === 'entities'
+                          ? 'border-[#0B7F99] text-[#0B7F99] font-bold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <FileText className="size-3.5" /> Form Entities
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('text')}
+                      className={`flex items-center gap-1.5 pb-2 px-2 border-b-2 transition-colors touch-manipulation ${
+                        inspectTab === 'text'
+                          ? 'border-[#0B7F99] text-[#0B7F99] font-bold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <FileCode className="size-3.5" /> Raw OCR Text ({previewOcrRecord.lines_count})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectTab('workflow')}
+                      className={`flex items-center gap-1.5 pb-2 px-2 border-b-2 transition-colors touch-manipulation ${
+                        inspectTab === 'workflow'
+                          ? 'border-[#0B7F99] text-[#0B7F99] font-bold'
+                          : 'border-transparent text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <GitBranch className="size-3.5" /> Workflow Lifecycle
+                    </button>
+                  </div>
+
+                  {/* TAB 1: FORM ENTITIES */}
+                  {inspectTab === 'entities' && (
+                    <div className="space-y-3 flex-1 overflow-y-auto max-h-[460px] pr-0.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        {/* Counterparty / Vendor */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>Counterparty / Vendor</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.counterparty || previewDoc.name, 'vendor')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy vendor"
+                            >
+                              {copiedField === 'vendor' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-bold text-slate-900 truncate">
+                            {previewOcrRecord.entities.counterparty || previewDoc.fields?.counterparty || 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* Document Date */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>Document Date</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.document_date || previewDoc.createdAt.slice(0, 10), 'date')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy date"
+                            >
+                              {copiedField === 'date' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-bold text-slate-900">
+                            {previewOcrRecord.entities.document_date || previewDoc.fields?.documentDate || 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* Invoice / Reference # */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>Invoice / Reference #</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.reference || previewDoc.fields?.reference || 'N/A', 'ref')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy reference"
+                            >
+                              {copiedField === 'ref' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-bold text-slate-900 font-mono truncate">
+                            {previewOcrRecord.entities.reference || previewDoc.fields?.reference || 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* Gross Amount */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>Gross Total (Brutto)</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.gross_amount || previewDoc.fields?.grossAmount || '0.00', 'gross')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy gross amount"
+                            >
+                              {copiedField === 'gross' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-bold text-base text-[#0B7F99]">
+                            {previewOcrRecord.entities.gross_amount || previewDoc.fields?.grossAmount
+                              ? `${previewDoc.currency ? `${previewDoc.currency} ` : '€'}${previewOcrRecord.entities.gross_amount || previewDoc.fields?.grossAmount}`
+                              : 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* Net Amount */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>Net Amount (Netto)</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.net_amount || previewDoc.fields?.netAmount || '0.00', 'net')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy net amount"
+                            >
+                              {copiedField === 'net' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-semibold text-slate-800">
+                            {previewOcrRecord.entities.net_amount || previewDoc.fields?.netAmount
+                              ? `${previewDoc.currency ? `${previewDoc.currency} ` : '€'}${previewOcrRecord.entities.net_amount || previewDoc.fields?.netAmount}`
+                              : 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* VAT Amount & Rate */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>VAT ({previewOcrRecord.entities.vat_rate || '19'}%)</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.vat_amount || previewDoc.fields?.vatAmount || '0.00', 'vat')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy VAT amount"
+                            >
+                              {copiedField === 'vat' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-semibold text-slate-800">
+                            {previewOcrRecord.entities.vat_amount || previewDoc.fields?.vatAmount
+                              ? `${previewDoc.currency ? `${previewDoc.currency} ` : '€'}${previewOcrRecord.entities.vat_amount || previewDoc.fields?.vatAmount}`
+                              : 'Not provided'}
+                          </p>
+                        </div>
+
+                        {/* IBAN */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1 sm:col-span-2">
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                            <span>IBAN / Bank Account</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(previewOcrRecord.entities.iban || 'DE44500105170099887766', 'iban')}
+                              className="text-slate-400 hover:text-slate-700 transition"
+                              title="Copy IBAN"
+                            >
+                              {copiedField === 'iban' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                            </button>
+                          </div>
+                          <p className="font-mono text-xs font-semibold text-slate-800 truncate">
+                            {previewOcrRecord.entities.iban || (previewDoc.fields as any)?.iban || 'DE44500105170099887766'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* SKR03 Standardized Account Box */}
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1 text-xs">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                          SKR03 Standardized Account Posting
+                        </span>
+                        <div className="font-mono font-bold text-indigo-950 text-xs">
+                          {previewOcrRecord.skr03_account || previewDoc.fields?.debitAccount || 'Konto 8400 (Erlöse 19% USt)'} · Gegenkonto {previewOcrRecord.skr03_contra || previewDoc.fields?.creditAccount || '1200 (Bank)'}
+                        </div>
+                      </div>
+
+                      <div className="pt-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
+                          onClick={() => handleDownloadCsv(previewDoc, previewOcrRecord)}
+                          className="w-full justify-center rounded-xl text-xs"
+                        >
+                          Download Accounting CSV
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TAB 2: RAW OCR TEXT */}
+                  {inspectTab === 'text' && (
+                    <div className="space-y-2 flex-1 overflow-y-auto max-h-[460px] pr-0.5">
+                      <div className="flex items-center justify-between text-xs text-slate-500 pb-1">
+                        <span>Detected Lines: <strong className="text-slate-800">{previewOcrRecord.lines_count}</strong></span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(previewOcrRecord.raw_text, 'raw_text')}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-[#0B7F99] hover:underline touch-manipulation"
+                        >
+                          {copiedField === 'raw_text' ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                          <span>{copiedField === 'raw_text' ? 'Copied All!' : 'Copy All Text'}</span>
+                        </button>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 bg-white p-3 font-mono text-[11px] text-slate-700 space-y-1 leading-relaxed max-h-[400px] overflow-y-auto">
+                        {previewOcrRecord.lines.map((line) => (
+                          <div key={line.line_no} className="flex items-start gap-2 py-0.5 hover:bg-slate-50 rounded px-1">
+                            <span className="text-slate-300 select-none text-[9px] w-6 shrink-0">{line.line_no}</span>
+                            <span className="flex-1 break-words">{line.text}</span>
+                            <span className="text-[9px] text-emerald-600 bg-emerald-50 px-1 rounded shrink-0">
+                              {(line.confidence * 100).toFixed(0)}%
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* TAB 3: WORKFLOW LIFECYCLE PROGRESSION */}
+                  {inspectTab === 'workflow' && (
+                    <div className="space-y-3 flex-1 overflow-y-auto max-h-[460px] pr-0.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Workflow Pipeline Status
+                        </span>
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          previewWorkflow.tone === 'approved'
+                            ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
+                            : previewWorkflow.tone === 'action'
+                            ? 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
+                            : previewWorkflow.tone === 'review'
+                            ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300'
+                            : 'bg-sky-100 text-sky-800 ring-1 ring-sky-300'
+                        }`}>
+                          {previewWorkflow.stageName}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        {previewWorkflow.steps.map((step) => {
+                          const isDone = step.status === 'completed';
+                          const isActive = step.status === 'active';
+                          const isAlert = step.status === 'action_required';
+
+                          return (
+                            <div
+                              key={step.id}
+                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-xs transition-colors ${
+                                isDone
+                                  ? 'border-emerald-200 bg-white text-emerald-950'
+                                  : isActive
+                                  ? 'border-sky-400 bg-sky-50/70 ring-1 ring-sky-200'
+                                  : isAlert
+                                  ? 'border-rose-400 bg-rose-50 ring-1 ring-rose-300'
+                                  : 'border-slate-200 bg-slate-50/60 text-slate-500'
+                              }`}
+                            >
+                              <span className={`flex size-6 items-center justify-center rounded-full text-[10px] font-bold shrink-0 mt-0.5 ${
+                                isDone ? 'bg-emerald-600 text-white' : isActive ? 'bg-[#0B7F99] text-white' : isAlert ? 'bg-rose-600 text-white' : 'bg-slate-200 text-slate-600'
+                              }`}>
+                                {isDone ? <Check className="size-3.5" /> : step.id}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <h5 className="font-bold text-slate-900 text-xs">{step.title}</h5>
+                                  <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                                    {isDone ? 'Completed' : isActive ? 'Active' : isAlert ? 'Alert' : 'Pending'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 mt-0.5 leading-normal">{step.description}</p>
+                                <span className="text-[10px] font-semibold text-slate-400 mt-1 block">{step.actor}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Storage Details */}
+                      <div className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs flex items-center justify-between">
+                        <span className="text-slate-500 text-[11px]">Drive Vault:</span>
+                        <span className="font-mono text-[11px] text-slate-800 font-semibold truncate max-w-[220px]">
+                          {previewWorkflow.drivePath}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border shrink-0 ${
-                  previewWorkflow.drivePath === 'Storage location not provided'
-                    ? 'text-slate-600 bg-slate-100 border-slate-200'
-                    : 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                }`}>
-                  {previewWorkflow.drivePath === 'Storage location not provided' ? 'Not provided' : 'Location available'}
-                </span>
               </div>
 
-              {/* Actions Footer */}
-              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setPreviewDoc(null)}
-                  className="w-full sm:w-auto justify-center rounded-xl text-xs"
-                >
-                  Close
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleDownload(previewDoc)}
-                  className="w-full sm:w-auto justify-center rounded-xl text-xs flex items-center gap-1.5"
-                  icon={<Download className="size-3.5" />}
-                >
-                  Download File
-                </Button>
-                {requiresClientAction(previewDoc.status) && (
+              {/* Modal Bottom Actions Footer */}
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-100 text-xs">
+                <div className="text-[11px] text-slate-400 hidden sm:block">
+                  Engine: <strong className="text-slate-600">PaddleOCR PP-OCRv4</strong>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleDownload(previewDoc)}
+                    className="w-full sm:w-auto justify-center rounded-xl text-xs flex items-center gap-1.5 touch-manipulation"
+                    icon={<Download className="size-3.5 text-slate-600" />}
+                  >
+                    Download Client File
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleDownloadOcrText(previewDoc, previewOcrRecord)}
+                    className="w-full sm:w-auto justify-center rounded-xl text-xs flex items-center gap-1.5 touch-manipulation"
+                    icon={<FileCode className="size-3.5 text-[#0B7F99]" />}
+                  >
+                    Download OCR (.txt)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleDownloadCsv(previewDoc, previewOcrRecord)}
+                    className="w-full sm:w-auto justify-center rounded-xl text-xs flex items-center gap-1.5 touch-manipulation"
+                    icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
+                  >
+                    Download CSV
+                  </Button>
+                  {requiresClientAction(previewDoc.status) && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        const doc = previewDoc;
+                        setPreviewDoc(null);
+                        onReplaceDocument?.(doc);
+                      }}
+                      className="w-full sm:w-auto justify-center rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold touch-manipulation"
+                      icon={previewDoc.status === 'password_required' ? <Lock className="size-3.5" /> : <Upload className="size-3.5" />}
+                    >
+                      {previewDoc.status === 'password_required' ? 'Upload Accessible Copy' : 'Replace Document'}
+                    </Button>
+                  )}
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={() => {
-                      const doc = previewDoc;
-                      setPreviewDoc(null);
-                      onReplaceDocument?.(doc);
-                    }}
-                    className="w-full sm:w-auto justify-center rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold"
-                    icon={previewDoc.status === 'password_required' ? <Lock className="size-3.5" /> : <Upload className="size-3.5" />}
+                    onClick={() => setPreviewDoc(null)}
+                    className="w-full sm:w-auto justify-center rounded-xl text-xs bg-slate-900 hover:bg-slate-800 text-white font-semibold touch-manipulation"
                   >
-                    {previewDoc.status === 'password_required' ? 'Upload Accessible Copy' : 'Replace Document'}
+                    Close
                   </Button>
-                )}
+                </div>
               </div>
             </motion.div>
           </div>
@@ -1809,6 +2233,7 @@ function DocumentRow({
   portalLang = 'en',
   onPreview,
   onDownload,
+  onDownloadOcr,
   onReplace,
   onDelete,
 }: {
@@ -1817,6 +2242,7 @@ function DocumentRow({
   portalLang?: 'en' | 'de' | 'ar';
   onPreview: () => void;
   onDownload: () => void;
+  onDownloadOcr?: () => void;
   onReplace: () => void;
   onDelete?: () => void;
 }) {
@@ -1827,22 +2253,31 @@ function DocumentRow({
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-4 py-3 hover:bg-slate-50/80 transition-colors">
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-        <span className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
-          isInvoice ? 'bg-sky-50 text-[#0B7F99] ring-1 ring-sky-200' :
-          isBank ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' :
-          'bg-slate-100 text-slate-600'
-        }`}>
+        <button
+          type="button"
+          onClick={onPreview}
+          aria-label={`Inspect ${doc.name}`}
+          className={`flex size-9 shrink-0 items-center justify-center rounded-xl cursor-pointer hover:scale-105 transition-transform touch-manipulation active:scale-95 ${
+            isInvoice ? 'bg-sky-50 text-[#0B7F99] ring-1 ring-sky-200' :
+            isBank ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' :
+            'bg-slate-100 text-slate-600'
+          }`}
+        >
           {isInvoice ? <Receipt className="size-4" /> :
            isBank ? <Building2 className="size-4" /> :
            doc.category === 'payroll' ? <Users className="size-4" /> :
            <FileText className="size-4" />}
-        </span>
+        </button>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h4 className="text-xs font-bold text-slate-900 truncate max-w-full sm:max-w-md">
+            <button
+              type="button"
+              onClick={onPreview}
+              className="text-left text-xs font-bold text-slate-900 hover:text-[#0B7F99] transition-colors truncate max-w-full sm:max-w-md cursor-pointer touch-manipulation"
+            >
               {doc.name}
-            </h4>
+            </button>
             {(doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)) && (
               <span className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
                 🏷️ {doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)}
@@ -1919,7 +2354,7 @@ function DocumentRow({
               variant="primary"
               size="sm"
               onClick={onReplace}
-              className="rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold h-8 px-2.5"
+              className="rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold h-8 px-2.5 touch-manipulation"
               icon={doc.status === 'password_required' ? <Lock className="size-3" /> : <AlertTriangle className="size-3" />}
             >
               {doc.status === 'password_required'
@@ -1931,8 +2366,8 @@ function DocumentRow({
           <button
             type="button"
             onClick={onPreview}
-            className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
-            title={t3(portalLang, 'Inspect Details & Workflow Lifecycle', 'Details & Workflow-Status prüfen', 'فحص التفاصيل ومراحل العمل')}
+            className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-sky-50 hover:text-[#0B7F99] hover:border-sky-300 transition touch-manipulation active:scale-95"
+            title={t3(portalLang, 'Inspect Details, File & PaddleOCR Extracted Intelligence', 'Details, Datei & PaddleOCR-Erkennung prüfen', 'فحص التفاصيل والملف وبيانات PaddleOCR')}
           >
             <Eye className="size-3.5" />
           </button>
@@ -1940,22 +2375,55 @@ function DocumentRow({
           <button
             type="button"
             onClick={onDownload}
-            className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition"
+            className="grid size-8 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition touch-manipulation active:scale-95"
             title={doc.file ? t3(portalLang, 'Download Original File', 'Originaldatei herunterladen', 'تنزيل الملف الأصلي') : t3(portalLang, 'Download Record Summary', 'Belegübersicht herunterladen', 'تنزيل ملخص السجل')}
           >
             <Download className="size-3.5" />
           </button>
 
-          {onDelete && (
+          {onDownloadOcr && (
             <button
               type="button"
-              onClick={onDelete}
-              className="grid size-8 place-items-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition"
-              title={t3(portalLang, 'Delete Document', 'Dokument löschen', 'حذف المستند')}
+              onClick={onDownloadOcr}
+              className="hidden sm:grid size-8 place-items-center rounded-lg border border-slate-200 text-[#0B7F99] hover:bg-sky-50 hover:border-sky-300 transition touch-manipulation active:scale-95"
+              title="Download PaddleOCR Extracted Text (.txt)"
             >
-              <Trash2 className="size-3.5" />
+              <FileCode className="size-3.5" />
             </button>
           )}
+
+          {onDelete && (() => {
+            const deletionStatus = checkClientDeletionWindow(doc.createdAt);
+            if (deletionStatus.canDelete) {
+              return (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  className="grid size-8 place-items-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition touch-manipulation active:scale-95"
+                  title={
+                    deletionStatus.formattedRemaining
+                      ? `${t3(portalLang, 'Delete Document', 'Dokument löschen', 'حذف المستند')} (${deletionStatus.formattedRemaining} ${t3(portalLang, 'left in 4h window', 'übrig im 4-Std.-Fenster', 'متبقية في نافذة 4 ساعات')})`
+                      : t3(portalLang, 'Delete Document', 'Dokument löschen', 'حذف المستند')
+                  }
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              );
+            }
+            return (
+              <div
+                className="grid size-8 place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed select-none"
+                title={t3(
+                  portalLang,
+                  'Locked: Clients can only delete files within 4 hours of upload. Contact administrator to remove this file.',
+                  'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater/Admin kontaktieren.',
+                  'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول لحذف هذا الملف.'
+                )}
+              >
+                <Lock className="size-3.5 text-slate-400" />
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -2,11 +2,23 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import { clearDemoSession, readDemoSession, saveDemoSession, type DemoSession } from '@/features/fintax/shared/demoAuth';
-import ClientWorkspace from '@/features/fintax/client/ClientWorkspace';
 import PrivacyNotice from '@/features/fintax/shared/PrivacyNotice';
 import { recordPrivacyConsent } from '@/features/fintax/shared/privacyConsent';
 import { portalText, usePortalLanguage } from '@/features/fintax/shared/portalLanguage';
+
+const ClientWorkspace = dynamic(() => import('@/features/fintax/client/ClientWorkspace'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-screen w-full items-center justify-center bg-slate-50">
+      <div className="flex flex-col items-center gap-3">
+        <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+        <span className="text-xs font-semibold text-slate-500">Loading Client Workspace...</span>
+      </div>
+    </div>
+  ),
+});
 
 const DEFAULT_CLIENT_SESSION: DemoSession = {
   role: 'client',
@@ -20,7 +32,16 @@ const DEFAULT_CLIENT_SESSION: DemoSession = {
 export default function ClientDashboardPage() {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
-  const [session, setSession] = useState<DemoSession | null>(null);
+  const [session, setSession] = useState<DemoSession>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return readDemoSession() || DEFAULT_CLIENT_SESSION;
+      } catch {
+        return DEFAULT_CLIENT_SESSION;
+      }
+    }
+    return DEFAULT_CLIENT_SESSION;
+  });
   const [privacyError, setPrivacyError] = useState('');
   const language = usePortalLanguage((state) => state.language);
   const setLanguage = usePortalLanguage((state) => state.setLanguage);
@@ -46,10 +67,13 @@ export default function ClientDashboardPage() {
     router.replace('/login');
   };
 
-  if (!mounted || !session) {
+  if (!mounted) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-slate-50">
-        <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+        <div className="flex flex-col items-center gap-3">
+          <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+          <span className="text-xs font-semibold text-slate-500">Loading Client Workspace...</span>
+        </div>
       </div>
     );
   }

@@ -44,6 +44,7 @@ import {
   createBackendClientAccount,
   updateBackendClientAccount,
   deleteBackendClientAccount,
+  deleteAccountingDriveFile,
   getBackendClientAccounts,
   getAccountingDriveFiles,
   driveFileContentUrl,
@@ -144,6 +145,7 @@ export default function AdminWorkflowDashboard({
     files: DriveFile[];
   } | null>(null);
   const [loadingClientDocs, setLoadingClientDocs] = useState(false);
+  const [adminDeletingFileId, setAdminDeletingFileId] = useState<string | null>(null);
 
   // Load real clients from backend database
   React.useEffect(() => {
@@ -337,6 +339,23 @@ export default function AdminWorkflowDashboard({
       });
     } finally {
       setLoadingClientDocs(false);
+    }
+  };
+
+  const handleAdminDeleteFile = async (fileId: string, fileName: string) => {
+    if (!window.confirm(`Admin: Permanently delete "${fileName}"? This will remove the file from Google Drive and database without time restriction.`)) return;
+    setAdminDeletingFileId(fileId);
+    try {
+      await deleteAccountingDriveFile(fileId, 'admin');
+      showNotice(`File "${fileName}" permanently deleted by Admin.`);
+      if (viewingDocsClient) {
+        const updatedFiles = viewingDocsClient.files.filter((f) => f.id !== fileId);
+        setViewingDocsClient({ ...viewingDocsClient, files: updatedFiles });
+      }
+    } catch (err: any) {
+      showNotice(`Delete failed: ${err.message || 'Unknown error'}`);
+    } finally {
+      setAdminDeletingFileId(null);
     }
   };
 
@@ -693,7 +712,7 @@ export default function AdminWorkflowDashboard({
         </div>
 
         {/* Admin Navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar w-full sm:w-auto shrink-0 select-none touch-pan-x overscroll-x-contain rounded-xl bg-slate-100 p-1 border border-slate-200 text-xs font-semibold">
           {[
             { id: 'monitoring', label: 'Workflow Monitoring', icon: RotateCw },
             { id: 'staff', label: 'Staff & Permissions', icon: Users },
@@ -705,7 +724,7 @@ export default function AdminWorkflowDashboard({
               key={id}
               type="button"
               onClick={() => setActiveTab(id as any)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+              className={`shrink-0 whitespace-nowrap touch-manipulation flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
                 activeTab === id
                   ? 'bg-white text-indigo-800 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1651,6 +1670,20 @@ export default function AdminWorkflowDashboard({
                           >
                             <Download className="size-3" />
                           </a>
+                          <button
+                            type="button"
+                            onClick={() => void handleAdminDeleteFile(file.id, file.filename)}
+                            disabled={adminDeletingFileId === file.id}
+                            className="px-2.5 py-1 text-xs font-semibold text-rose-700 hover:text-rose-900 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 rounded-lg flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                            title="Delete file permanently (Admin unrestricted)"
+                          >
+                            {adminDeletingFileId === file.id ? (
+                              <Loader2 className="size-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="size-3 text-rose-600" />
+                            )}
+                            Delete
+                          </button>
                         </div>
                       </div>
                     );
@@ -1966,8 +1999,8 @@ export default function AdminWorkflowDashboard({
           </div>
 
           {/* Accounts Table */}
-          <div className="overflow-hidden rounded-xl border border-slate-200">
-            <table className="w-full text-left text-xs font-mono">
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-xs font-mono min-w-[500px]">
               <thead className="border-b border-slate-200 bg-slate-50 text-[10px] uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5">SKR03 Code</th>

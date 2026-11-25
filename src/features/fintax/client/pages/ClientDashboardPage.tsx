@@ -35,7 +35,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import { deleteAccountingDriveFile, getAccountingDriveFiles, type DriveFile } from '@/services/driveFiles';
+import { checkClientDeletionWindow, deleteAccountingDriveFile, getAccountingDriveFiles, getBackendBaseUrl, type DriveFile } from '@/services/driveFiles';
 import type { AssistantLanguage } from '../clientAssistant';
 import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
@@ -46,6 +46,7 @@ import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
 import ClientUploadInterface, { type UploadAreaId } from '../components/ClientUploadInterface';
 import ClientDocumentRegister from '../components/ClientDocumentRegister';
 import ClientCorrectionModal from '../components/ClientCorrectionModal';
+import ClientSettingsView from '../components/ClientSettingsView';
 import AccountingDriveFilesPanel, { type CategoryCounts, inferDocumentType } from '../components/AccountingDriveFilesPanel';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '../../shared/demoAuth';
@@ -53,7 +54,7 @@ import safeStorage from '@/lib/safeStorage';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
 export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondence';
-export type ClientDashboardTab = 'months' | 'upload' | 'documents' | 'tasks';
+export type ClientDashboardTab = 'months' | 'upload' | 'documents' | 'tasks' | 'settings';
 
 const ACCOUNTING_DRIVE_CLIENT_FOLDER = process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
 
@@ -117,6 +118,10 @@ interface ClientDashboardPageProps {
   onUploadReplacement?: (document: DemoDocument) => void;
   onUploadForRequest?: (document: DemoDocument) => void;
   clientFolder?: string;
+  darkMode?: boolean;
+  onToggleTheme?: () => void;
+  onLanguageChange?: (lang: 'en' | 'de' | 'ar') => void;
+  onOpenHelp?: () => void;
 }
 
 export default function ClientDashboardPage({
@@ -134,6 +139,10 @@ export default function ClientDashboardPage({
   greeting,
   activeTab: activeTabProp,
   onTabChange: onTabChangeProp,
+  darkMode,
+  onToggleTheme,
+  onLanguageChange,
+  onOpenHelp,
 }: ClientDashboardPageProps) {
   const session = typeof window !== 'undefined' ? readDemoSession() : null;
   const resolvedClientFolder = useMemo(() => {
@@ -176,6 +185,23 @@ export default function ClientDashboardPage({
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
 
   const handleDeleteDoc = async (docId: string, docName: string) => {
+    // 4-hour client deletion window rule
+    const existingDoc = clientDocs.find((d) => d.id === docId);
+    if (existingDoc) {
+      const windowStatus = checkClientDeletionWindow(existingDoc.createdAt);
+      if (!windowStatus.canDelete) {
+        alert(
+          t3(
+            portalLang,
+            'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+            'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+            'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
+          )
+        );
+        return;
+      }
+    }
+
     const confirmed = window.confirm(
       t3(portalLang, `Delete "${docName}"?`, `"${docName}" löschen?`, `هل تريد حذف "${docName}"؟`)
     );
@@ -184,9 +210,10 @@ export default function ClientDashboardPage({
     setDeletingDocId(docId);
     try {
       try {
-        await deleteAccountingDriveFile(docId);
-      } catch (e) {
-        console.warn('Backend delete info (demo/fallback doc):', e);
+        await deleteAccountingDriveFile(docId, 'client');
+      } catch (e: any) {
+        alert(e?.message || 'Delete failed');
+        return;
       }
       deleteDocument(docId);
     } catch (err) {
@@ -347,6 +374,7 @@ export default function ClientDashboardPage({
           sample: false,
           confidence: 95,
           note: file.warning ? `Mismatch notice: ${file.warning}` : docType,
+          contentUrl: file.content_url || (file.id ? `${getBackendBaseUrl()}/api/files/${file.id}/content` : undefined),
           fields: {
             documentDate: `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
             reference: file.id.startsWith('doc_') ? `#${file.id.slice(4, 12)}` : `#${file.id.slice(0, 8)}`,
@@ -380,7 +408,7 @@ export default function ClientDashboardPage({
   const correspondenceDocs = syncedClientDocs.filter((d) => d.area === 'correspondence' || ['correspondence', 'other_correspondence', 'other'].includes(d.category));
 
   // Vault explorer state
-  const [vaultSelectedArea, setVaultSelectedArea] = useState<UploadAreaId | 'all'>('all');
+  const [vaultSelectedArea, setVaultSelectedArea] = useState<UploadAreaId | 'all' | 'action'>('all');
   const [vaultSelectedType, setVaultSelectedType] = useState<string>('all');
   const [vaultSearch, setVaultSearch] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
@@ -390,6 +418,9 @@ export default function ClientDashboardPage({
   const vaultFilteredDocs = useMemo(() => {
     return syncedClientDocs.filter((doc) => {
       if (vaultSelectedArea !== 'all') {
+        if (vaultSelectedArea === 'action') {
+          return ['action_required', 'needs_information', 'rejected', 'password_required'].includes(doc.status);
+        }
         if (vaultSelectedArea === 'formation') {
           const matches = doc.area === 'formation' || ['company_formation', 'commercial_register', 'identity_document'].includes(doc.category);
           if (!matches) return false;
@@ -574,7 +605,17 @@ export default function ClientDashboardPage({
               {/* Top Stat Bar - Files, Review, Action, Done */}
               <div className="flex items-center justify-between rounded-2xl border border-slate-200/90 bg-white p-2.5 sm:p-3 shadow-xs">
                 {/* 1. Files */}
-                <div className="flex-1 flex flex-col items-center justify-center rounded-xl bg-[#FDF6E9] py-2 px-1 text-center border border-[#F6E9D5]/70">
+                <div
+                  onClick={() => {
+                    setVaultSelectedArea('all');
+                    setVaultSelectedType('all');
+                  }}
+                  className={`flex-1 flex flex-col items-center justify-center rounded-xl py-2 px-1 text-center transition cursor-pointer ${
+                    vaultSelectedArea === 'all'
+                      ? 'bg-[#FDF6E9] border-2 border-[#C98A2C] shadow-xs'
+                      : 'border border-[#F6E9D5]/70 hover:bg-[#FDF6E9]/60'
+                  }`}
+                >
                   <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-sm sm:text-base">
                     <ListChecks className="size-4 text-[#C98A2C]" />
                     <span>{syncedClientDocs.length}</span>
@@ -592,12 +633,31 @@ export default function ClientDashboardPage({
                 </div>
 
                 {/* 3. Action */}
-                <div className="flex-1 flex flex-col items-center justify-center py-2 px-1 text-center">
-                  <div className="flex items-center gap-1 font-bold text-slate-800 text-sm sm:text-base">
-                    <AlertCircle className="size-3.5 sm:size-4 text-slate-600" />
+                <div
+                  onClick={() => {
+                    if (attention.length > 0) {
+                      setVaultSelectedArea('action' as any);
+                      setVaultSelectedType('all');
+                      const el = document.getElementById('vault-documents-explorer');
+                      if (el) el.scrollIntoView({ behavior: 'smooth' });
+                    }
+                  }}
+                  className={`flex-1 flex flex-col items-center justify-center py-2 px-1 text-center rounded-xl transition cursor-pointer ${
+                    vaultSelectedArea === 'action'
+                      ? 'bg-rose-100 border-2 border-rose-400 ring-2 ring-rose-200 text-rose-900 shadow-xs'
+                      : attention.length > 0
+                      ? 'bg-rose-50 border-2 border-rose-300 ring-2 ring-rose-200/60 shadow-xs hover:bg-rose-100'
+                      : 'hover:bg-slate-50'
+                  }`}
+                  title={attention.length > 0 ? `${attention.length} documents require your action or re-upload` : 'No actions required'}
+                >
+                  <div className={`flex items-center gap-1 font-bold text-sm sm:text-base ${attention.length > 0 ? 'text-rose-700' : 'text-slate-800'}`}>
+                    <AlertCircle className={`size-3.5 sm:size-4 ${attention.length > 0 ? 'text-rose-600 animate-pulse' : 'text-slate-600'}`} />
                     <span>{attention.length}</span>
                   </div>
-                  <span className="text-[11px] font-medium text-slate-500 mt-0.5">Action</span>
+                  <span className={`text-[11px] font-bold mt-0.5 ${attention.length > 0 ? 'text-rose-800' : 'text-slate-500'}`}>
+                    Action {attention.length > 0 ? `(${attention.length})` : ''}
+                  </span>
                 </div>
 
                 {/* 4. Done */}
@@ -750,17 +810,19 @@ export default function ClientDashboardPage({
               </div>
 
               {/* Vault Documents Explorer Section */}
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 sm:p-5 shadow-xs space-y-4">
+              <div id="vault-documents-explorer" className="rounded-2xl border border-slate-200/90 bg-white p-3.5 sm:p-5 shadow-xs space-y-4">
                 {/* Header: Title, Category Filter Pills, Search Bar */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-2.5">
-                    <span className="flex size-8 items-center justify-center rounded-xl bg-slate-100 text-[#0B7F99] font-bold">
-                      <FolderOpen className="size-4" />
+                    <span className={`flex size-8 items-center justify-center rounded-xl font-bold ${vaultSelectedArea === 'action' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-[#0B7F99]'}`}>
+                      {vaultSelectedArea === 'action' ? <AlertTriangle className="size-4" /> : <FolderOpen className="size-4" />}
                     </span>
                     <div>
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                          {vaultSelectedArea === 'formation'
+                          {vaultSelectedArea === 'action'
+                            ? t3(portalLang, 'Action Required Documents', 'Dokumente mit Handlungsbedarf', 'مستندات تتطلب اتخاذ إجراء')
+                            : vaultSelectedArea === 'formation'
                             ? t3(portalLang, 'Formation', 'Gründungsunterlagen', 'مستندات التأسيس')
                             : vaultSelectedArea === 'payroll'
                               ? t3(portalLang, 'Payroll', 'Lohnunterlagen', 'سجلات الرواتب')
@@ -770,15 +832,17 @@ export default function ClientDashboardPage({
                                   ? t3(portalLang, 'Correspondence', 'Korrespondenz', 'المراسلات')
                                   : t3(portalLang, 'All Vault Documents', 'Alle Archiv-Dokumente', 'جميع مستندات الخزينة')}
                         </h3>
-                        <Badge tone="ok">
-                          {driveCategoryCounts
+                        <Badge tone={vaultSelectedArea === 'action' ? 'bad' : 'ok'}>
+                          {vaultSelectedArea === 'action'
+                            ? `${attention.length} ${t3(portalLang, 'files require action', 'Dateien erfordern Aktion', 'ملفات تتطلب إجراء')}`
+                            : driveCategoryCounts
                             ? vaultSelectedArea === 'all'
                               ? driveCategoryCounts.all
                               : driveCategoryCounts[vaultSelectedArea as keyof typeof driveCategoryCounts] ?? 0
                             : vaultSelectedArea === 'accounting'
                               ? driveAccountingCount ?? '—'
                               : vaultFilteredDocs.length}{' '}
-                          {t3(portalLang, 'files', 'Dateien', 'ملفات')}
+                          {vaultSelectedArea !== 'action' ? t3(portalLang, 'files', 'Dateien', 'ملفات') : ''}
                         </Badge>
                       </div>
                       <p className="text-xs text-slate-500">
@@ -787,8 +851,8 @@ export default function ClientDashboardPage({
                     </div>
                   </div>
 
-                  {/* Quick Upload action for active area - only show when NOT in 'all' view */}
-                  {vaultSelectedArea !== 'all' && (
+                  {/* Quick Upload action for active area - only show when NOT in 'all' or 'action' view */}
+                  {vaultSelectedArea !== 'all' && vaultSelectedArea !== 'action' && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -847,6 +911,23 @@ export default function ClientDashboardPage({
                         {chip.label} ({chip.count})
                       </button>
                     ))}
+                    {attention.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVaultSelectedArea('action' as any);
+                          setVaultSelectedType('all');
+                        }}
+                        className={`rounded-xl px-2.5 py-1 text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                          vaultSelectedArea === 'action'
+                            ? 'bg-rose-600 text-white shadow-xs font-bold ring-2 ring-rose-200'
+                            : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-300 font-bold'
+                        }`}
+                      >
+                        <AlertTriangle className="size-3.5 text-rose-600" />
+                        <span>{t3(portalLang, 'Action Required', 'Handlungsbedarf', 'إجراء مطلوب')} ({attention.length})</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -861,6 +942,7 @@ export default function ClientDashboardPage({
                     onFilesChange={setLiveVaultFiles}
                     onSwitchCategory={(cat) => setVaultSelectedArea(cat)}
                     onOpenUploadWizard={(area) => handleOpenUploadForArea(area)}
+                    onReplaceDocument={(doc) => setCorrectionModalDoc(doc)}
                   />
                 </div>
               </div>
@@ -1011,6 +1093,23 @@ export default function ClientDashboardPage({
           onBack={() => handleTabChange('months')}
           onReplaceDocument={(doc) => setCorrectionModalDoc(doc)}
           onOpenUploadTab={() => handleTabChange('upload')}
+        />
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────
+          PAGE 5: READ-ONLY ACCOUNT & PROFILE SETTINGS
+         ───────────────────────────────────────────────────────────── */}
+      {activeTab === 'settings' && (
+        <ClientSettingsView
+          activeClient={activeClient}
+          activeClientEmail={activeClientEmail}
+          advisorFirm={advisorFirm}
+          advisorId={advisorId}
+          onBack={() => handleTabChange('months')}
+          onOpenHelp={onOpenHelp}
+          darkMode={darkMode}
+          onToggleTheme={onToggleTheme}
+          onLanguageChange={onLanguageChange}
         />
       )}
 

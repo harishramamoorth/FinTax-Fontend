@@ -50,50 +50,32 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
     const rawClientName = (credentials.clientName || credentials.username || '').trim();
     const password = credentials.password?.trim() || '';
 
-    // 1. First attempt: Authenticate against real backend database
-    try {
-      const backendRes = await backendClientLogin({
-        advisor_id: advId,
-        username: rawClientName,
-        password,
-      });
+    // FAST-PATH 1: Built-in demo accounts (instant 0ms - zero waiting)
+    const isBuiltIn = rawClientName.toLowerCase() === 'clientdemo' || rawClientName.toLowerCase() === 'haris';
+    if (isBuiltIn) {
+      const validAdvisor = advId === '7' || advId === '1';
+      const validPassword = password === 'client123';
+      if (!validAdvisor) throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
+      if (!validPassword) throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
 
-      if (backendRes?.user) {
-        const token = backendRes.token || (backendRes as any).access_token;
-        if (token) {
-          safeStorage.setItem('fintax_jwt_token', token);
-        }
-        return {
-          role: 'client',
-          userName: backendRes.user.company || backendRes.user.name || rawClientName,
-          email: backendRes.user.email,
-          advisorId: backendRes.user.advisorId || advId,
-          advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
-          clientFolder: backendRes.user.clientFolder,
-          token,
-          privacyAccepted: true,
-        };
-      }
-    } catch (backendErr: any) {
-      if (backendErr?.field) {
-        const fieldKey: LoginField =
-          backendErr.field === 'advisorId' ? 'advisorId'
-          : backendErr.field === 'password' ? 'password'
-          : 'clientName';
-        throw new DemoLoginError(fieldKey, backendErr.message || 'Authentication failed');
-      }
-      // If error message indicates wrong password / username / advisor, map directly
-      const msgLower = (backendErr?.message || '').toLowerCase();
-      if (msgLower.includes('password')) {
-        throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
-      } else if (msgLower.includes('advisor') || msgLower.includes('authorize')) {
-        throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this client.');
-      } else if (msgLower.includes('username') || msgLower.includes('name') || msgLower.includes('account found')) {
-        throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
-      }
+      const firm = ADVISOR_FIRMS[advId] ?? 'FinTax Consulting';
+      const session: DemoSession = {
+        role,
+        userName: 'Muster GmbH',
+        email: 'client@fintax.demo',
+        advisorId: advId,
+        advisorFirm: firm,
+        clientFolder: '07_002_haris',
+        token: 'token_clientdemo_07_002_haris',
+        privacyAccepted: true,
+      };
+
+      // Non-blocking background sync if backend is available
+      backendClientLogin({ advisor_id: advId, username: rawClientName, password }).catch(() => {});
+      return session;
     }
 
-    // 2. Second attempt: Check local admin client accounts storage
+    // FAST-PATH 2: Check local admin client accounts storage (instant 0ms)
     try {
       const saved = safeStorage.getItem('fintax-admin-clients');
       if (saved) {
@@ -136,7 +118,7 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
           const token = `token_client_${Date.now()}_${cleanUser}`;
           safeStorage.setItem('fintax_jwt_token', token);
 
-          return {
+          const session: DemoSession = {
             role: 'client',
             userName: matchedAdv.company || matchedAdv.name || rawClientName,
             email: matchedAdv.email || `${matchedAdv.username || 'client'}@fintax.client`,
@@ -146,34 +128,58 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
             token,
             privacyAccepted: true,
           };
-        } else if (rawClientName.toLowerCase() !== 'clientdemo' && rawClientName.toLowerCase() !== 'haris') {
-          throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
+
+          // Non-blocking background sync if backend is available
+          backendClientLogin({ advisor_id: advId, username: rawClientName, password }).catch(() => {});
+          return session;
         }
       }
     } catch (err) {
       if (err instanceof DemoLoginError) throw err;
-      // Ignore local storage parse error and continue to fallback
+      // Continue to backend
     }
 
-    // 3. Fallback for built-in clientdemo / haris
-    const isBuiltIn = rawClientName.toLowerCase() === 'clientdemo' || rawClientName.toLowerCase() === 'haris';
-    if (isBuiltIn) {
-      const validAdvisor = advId === '7' || advId === '1';
-      const validPassword = password === 'client123';
-      if (!validAdvisor) throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
-      if (!validPassword) throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
+    // PATH 3: Authenticate against backend database with quick timeout
+    try {
+      const backendRes = await backendClientLogin({
+        advisor_id: advId,
+        username: rawClientName,
+        password,
+      });
 
-      const firm = ADVISOR_FIRMS[advId] ?? 'FinTax Consulting';
-      return {
-        role,
-        userName: 'Muster GmbH',
-        email: 'client@fintax.demo',
-        advisorId: advId,
-        advisorFirm: firm,
-        clientFolder: '07_002_haris',
-        token: 'token_clientdemo_07_002_haris',
-        privacyAccepted: true,
-      };
+      if (backendRes?.user) {
+        const token = backendRes.token || (backendRes as any).access_token;
+        if (token) {
+          safeStorage.setItem('fintax_jwt_token', token);
+        }
+        return {
+          role: 'client',
+          userName: backendRes.user.company || backendRes.user.name || rawClientName,
+          email: backendRes.user.email,
+          advisorId: backendRes.user.advisorId || advId,
+          advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
+          clientFolder: backendRes.user.clientFolder,
+          token,
+          privacyAccepted: true,
+        };
+      }
+    } catch (backendErr: any) {
+      if (backendErr?.field) {
+        const fieldKey: LoginField =
+          backendErr.field === 'advisorId' ? 'advisorId'
+          : backendErr.field === 'password' ? 'password'
+          : 'clientName';
+        throw new DemoLoginError(fieldKey, backendErr.message || 'Authentication failed');
+      }
+      // If error message indicates wrong password / username / advisor, map directly
+      const msgLower = (backendErr?.message || '').toLowerCase();
+      if (msgLower.includes('password')) {
+        throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
+      } else if (msgLower.includes('advisor') || msgLower.includes('authorize')) {
+        throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this client.');
+      } else if (msgLower.includes('username') || msgLower.includes('name') || msgLower.includes('account found')) {
+        throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
+      }
     }
 
     throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');

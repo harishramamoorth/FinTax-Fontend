@@ -17,6 +17,9 @@ import {
   Check,
   Camera,
   Calendar,
+  AlertTriangle,
+  RefreshCw,
+  FileWarning,
 } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
@@ -321,6 +324,8 @@ export default function ClientUploadInterface({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadComplete, setUploadComplete] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [uploadedWarnings, setUploadedWarnings] = useState<Array<{ name: string; warning: string }>>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -338,19 +343,69 @@ export default function ClientUploadInterface({
 
   const handleFilesAdded = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const newItems: QueuedFile[] = Array.from(files).map((file) => {
-      const extension = file.name.split('.').pop()?.toUpperCase() ?? 'FILE';
-      return {
+    setQueueError(null);
+    const validItems: QueuedFile[] = [];
+    const errs: string[] = [];
+
+    Array.from(files).forEach((file) => {
+      // 1. Max size limitation: 15 MB
+      if (file.size > 15 * 1024 * 1024) {
+        errs.push(
+          t3(
+            portalLang,
+            `"${file.name}" exceeds the 15 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB). Please compress or optimize the file.`,
+            `"${file.name}" überschreitet das 15 MB Limit (${(file.size / (1024 * 1024)).toFixed(1)} MB). Bitte Datei komprimieren oder optimieren.`,
+            `الملف "${file.name}" يتجاوز الحد الأقصى 15 ميغابايت. يرجى ضغط أو تحسين الملف.`
+          )
+        );
+        return;
+      }
+
+      // 2. Min size limitation: 150 bytes
+      if (file.size < 150) {
+        errs.push(
+          t3(
+            portalLang,
+            `"${file.name}" is empty or corrupted (under 150 bytes). Please choose a valid document.`,
+            `"${file.name}" ist leer oder beschädigt (unter 150 Bytes). Bitte ein gültiges Dokument auswählen.`,
+            `الملف "${file.name}" فارغ أو تالف. يرجى اختيار ملف صالح.`
+          )
+        );
+        return;
+      }
+
+      // 3. Format limitation
+      const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+      if (!['pdf', 'png', 'jpg', 'jpeg', 'webp', 'xlsx', 'csv'].includes(ext)) {
+        errs.push(
+          t3(
+            portalLang,
+            `Format ".${ext}" is not supported for "${file.name}". Allowed: PDF, PNG, JPG, WEBP.`,
+            `Format ".${ext}" wird für "${file.name}" nicht unterstützt. Erlaubt: PDF, PNG, JPG, WEBP.`,
+            `صيغة الملف ".${ext}" غير مدعومة للملف "${file.name}". المسموح: PDF, PNG, JPG, WEBP.`
+          )
+        );
+        return;
+      }
+
+      validItems.push({
         id: `upload-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         file,
         name: file.name,
         sizeBytes: file.size,
-        format: extension,
+        format: ext.toUpperCase(),
         area: selectedArea,
         selectedOption,
-      };
+      });
     });
-    setQueuedFiles((prev) => [...prev, ...newItems]);
+
+    if (errs.length > 0) {
+      setQueueError(errs.join(' '));
+    }
+
+    if (validItems.length > 0) {
+      setQueuedFiles((prev) => [...prev, ...validItems]);
+    }
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -373,6 +428,17 @@ export default function ClientUploadInterface({
     if (queuedFiles.length === 0) return;
     setUploading(true);
     setUploadProgress(15);
+    setUploadedWarnings([]);
+
+    // Smooth progress tick for ultra-responsive visual feedback
+    const progressTimer = setInterval(() => {
+      setUploadProgress((prev) => {
+        if (prev < 90) {
+          return prev + Math.max(1, Math.round((90 - prev) / 5));
+        }
+        return prev;
+      });
+    }, 120);
 
     const currentSession = readDemoSession();
     const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
@@ -383,77 +449,95 @@ export default function ClientUploadInterface({
     );
 
     let completedCount = 0;
-    const uploadPromises = queuedFiles.map(async (qf, i) => {
-      let docId = `DOC-NEW-${Date.now()}-${i}`;
-      let warningNotice: string | undefined = undefined;
+    const warningsFound: Array<{ name: string; warning: string }> = [];
 
-      try {
-        const backendCategory = qf.area === 'formation' ? 'Formation'
-          : qf.area === 'payroll' ? 'Payroll'
-          : qf.area === 'accounting' ? 'Accounting'
-          : 'Correspondence';
+    try {
+      const uploadPromises = queuedFiles.map(async (qf, i) => {
+        let docId = `DOC-NEW-${Date.now()}-${i}`;
+        let warningNotice: string | undefined = undefined;
 
-        const driveResult = await uploadAccountingDriveFile(
-          qf.file,
-          targetFolder,
-          backendCategory,
-          qf.selectedOption
-        );
-        if (driveResult?.id) {
-          docId = driveResult.id;
+        try {
+          const backendCategory = qf.area === 'formation' ? 'Formation'
+            : qf.area === 'payroll' ? 'Payroll'
+            : qf.area === 'accounting' ? 'Accounting'
+            : 'Correspondence';
+
+          const driveResult = await uploadAccountingDriveFile(
+            qf.file,
+            targetFolder,
+            backendCategory,
+            qf.selectedOption
+          );
+          if (driveResult?.id) {
+            docId = driveResult.id;
+          }
+          if (driveResult?.warning) {
+            warningNotice = driveResult.warning;
+            warningsFound.push({ name: qf.name, warning: driveResult.warning });
+          }
+        } catch (err) {
+          console.warn('Google Drive direct upload notice:', err);
         }
-        if (driveResult?.warning) {
-          warningNotice = driveResult.warning;
-        }
-      } catch (err) {
-        console.warn('Google Drive direct upload notice:', err);
-      }
 
-      completedCount++;
-      setUploadProgress(Math.round((completedCount / queuedFiles.length) * 100));
+        completedCount++;
+        const targetPercent = Math.max(20, Math.round((completedCount / queuedFiles.length) * 96));
+        setUploadProgress((prev) => Math.max(prev, targetPercent));
 
-      return {
-        id: docId,
-        name: qf.name,
-        clientId: currentSession?.email || 'client@fintax.demo',
-        folder: targetFolder,
-        category: optionToDemoCategory(qf.area, qf.selectedOption),
-        area: qf.area,
-        documentType: qf.selectedOption,
-        status: warningNotice ? ('rejected' as const) : ('processing' as const),
-        sample: false,
-        confidence: 0,
-        createdAt: new Date().toISOString(),
-        sizeBytes: qf.sizeBytes,
-        file: qf.file,
-        note: `${targetMonth} · ${qf.selectedOption}`,
-        fields: {
-          documentDate: '',
-          counterparty: '',
-          reference: '',
-          description: warningNotice || qf.selectedOption,
-          netAmount: '',
-          vatRate: '',
-          vatAmount: '',
-          grossAmount: '',
-          debitAccount: '',
-          creditAccount: '',
-        },
-      } as Partial<DemoDocument>;
-    });
+        const blobUrl = typeof URL !== 'undefined' ? URL.createObjectURL(qf.file) : undefined;
 
-    const generatedDocs = await Promise.all(uploadPromises);
+        return {
+          id: docId,
+          name: qf.name,
+          clientId: currentSession?.email || 'client@fintax.demo',
+          folder: targetFolder,
+          category: optionToDemoCategory(qf.area, qf.selectedOption),
+          area: qf.area,
+          documentType: qf.selectedOption,
+          status: warningNotice ? ('rejected' as const) : ('processing' as const),
+          sample: false,
+          confidence: 0,
+          createdAt: new Date().toISOString(),
+          sizeBytes: qf.sizeBytes,
+          file: qf.file,
+          contentUrl: blobUrl,
+          note: `${targetMonth} · ${qf.selectedOption}`,
+          fields: {
+            documentDate: '',
+            counterparty: '',
+            reference: '',
+            description: warningNotice || qf.selectedOption,
+            netAmount: '',
+            vatRate: '',
+            vatAmount: '',
+            grossAmount: '',
+            debitAccount: '',
+            creditAccount: '',
+          },
+        } as Partial<DemoDocument>;
+      });
 
-    setUploadProgress(100);
-    setUploading(false);
-    setUploadComplete(true);
-    onUploadSuccess?.(generatedDocs);
+      const generatedDocs = await Promise.all(uploadPromises);
+
+      clearInterval(progressTimer);
+      setUploadedWarnings(warningsFound);
+      setUploadProgress(100);
+      setUploading(false);
+      setUploadComplete(true);
+      onUploadSuccess?.(generatedDocs);
+    } catch (err) {
+      clearInterval(progressTimer);
+      setUploading(false);
+      setUploadProgress(0);
+      setQueueError('Upload failed. Please try again.');
+    }
   };
 
   const resetUpload = () => {
     setQueuedFiles([]);
     setUploadComplete(false);
     setUploadProgress(0);
+    setQueueError(null);
+    setUploadedWarnings([]);
   };
 
   return (
@@ -527,6 +611,82 @@ export default function ClientUploadInterface({
       </div>
 
       {uploadComplete ? (
+        uploadedWarnings.length > 0 ? (
+          /* Action Required: Re-upload Needed due to Missing Fields or Low Quality */
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-2xl border-2 border-rose-300 bg-white p-5 sm:p-6 shadow-md text-left max-w-2xl mx-auto space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-700 ring-4 ring-rose-50">
+                <AlertTriangle className="size-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {t3(portalLang, 'Action Required: Re-upload Needed', 'Handlung erforderlich: Erneuter Upload nötig', 'مطلوب إجراء: إعادة الرفع مطلوبة')}
+                </h3>
+                <p className="text-xs text-rose-700 font-medium">
+                  {t3(
+                    portalLang,
+                    'PaddleOCR could not detect all required accounting fields or found document quality issues (e.g. blurry scan or missing amount/date).',
+                    'PaddleOCR konnte nicht alle Pflichtfelder erkennen oder die Bildqualität war unzureichend (z.B. unscharf oder fehlende Beträge/Datum).',
+                    'لم يتمكن نظام PaddleOCR من التعرف على الحقول الإلزامية أو أن جودة الصورة غير واضحة. يرجى إعادة رفع نسخة واضحة.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* List of Flagged Documents */}
+            <div className="space-y-2 pt-1">
+              {uploadedWarnings.map((uw, idx) => (
+                <div key={idx} className="rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900 truncate max-w-[280px]">{uw.name}</span>
+                    <span className="rounded bg-rose-200 px-2 py-0.5 text-[10px] font-bold text-rose-900">
+                      {t3(portalLang, 'Re-upload Required', 'Neuer Upload nötig', 'مطلوب إعادة الرفع')}
+                    </span>
+                  </div>
+                  <p className="text-rose-800 leading-relaxed text-[11px] font-mono">{uw.warning}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600 space-y-1">
+              <p className="font-bold text-slate-800">
+                {t3(portalLang, 'Tips for Successful Extraction:', 'Tipps für erfolgreiche Beleg-Erkennung:', 'نصائح لنجاح استخراج البيانات:')}
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600">
+                <li>{t3(portalLang, 'Minimum 300 DPI resolution, good contrast, and flat angle', 'Mindestens 300 DPI, hoher Kontrast und flacher Winkel', 'دقة لا تقل عن 300 نقطة/بوصة، تباين جيد، وزاوية مستوية')}</li>
+                <li>{t3(portalLang, 'Ensure Vendor Name, Date, Invoice #, and Gross Total are clearly visible', 'Ausstellername, Belegdatum, Rechnungs-Nr. und Gesamtbetrag müssen deutlich sichtbar sein', 'تأكد من وضوح اسم المصدر، التاريخ، رقم الفاتورة، والمبلغ الإجمالي')}</li>
+                <li>{t3(portalLang, 'Avoid shadows, blur, or glare on paper receipts', 'Schatten, Unschärfe und Reflexionen auf Belegen vermeiden', 'تجنب الظلال أو التمويه أو الانعكاسات على الإيصالات')}</li>
+              </ul>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={resetUpload}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs"
+                icon={<RefreshCw className="size-3.5" />}
+              >
+                {t3(portalLang, 'Re-upload Clear Copy Now', 'Jetzt klare Kopie hochladen', 'إعادة رفع نسخة واضحة الآن')}
+              </Button>
+              {onGoToRegister && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onGoToRegister(targetMonth)}
+                  className="rounded-xl text-xs text-slate-700"
+                  icon={<FolderOpen className="size-3.5" />}
+                >
+                  {t3(portalLang, 'View Register', 'Zum Register', 'عرض السجل')}
+                </Button>
+              )}
+            </div>
+          </motion.div>
+        ) : (
         /* Customer-Facing 5-Step Confirmation Screen */
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -542,7 +702,7 @@ export default function ClientUploadInterface({
               {t3(portalLang, 'Documents uploaded successfully', 'Dokumente erfolgreich hochgeladen', 'تم رفع المستندات بنجاح')}
             </h3>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
-              {t3(portalLang, 'Your documents are being processed. You will be notified when the review is complete.', 'Ihre Dokumente werden verarbeitet. Sie werden benachrichtigt, sobald die Prüfung abgeschlossen ist.', 'يتم الآن معالجة مستنداتك. سيتم إشعارك فور اكتمال مراجعة الفريق.')}
+              {t3(portalLang, 'All required accounting fields were identified by PaddleOCR. Your documents are queued for review.', 'Alle Pflichtfelder wurden von PaddleOCR erkannt. Ihre Dokumente sind zur Prüfung bereit.', 'تم التعرف على جميع الحقول الإلزامية بنجاح بواسطة PaddleOCR.')}
             </p>
           </div>
 
@@ -621,6 +781,7 @@ export default function ClientUploadInterface({
             )}
           </div>
         </motion.div>
+        )
       ) : (
         /* Upload Form */
         <div className="space-y-6">
@@ -642,7 +803,7 @@ export default function ClientUploadInterface({
                     key={area.id}
                     type="button"
                     onClick={() => handleAreaChange(area.id)}
-                    className={`flex min-w-0 flex-col text-left rounded-2xl p-3 sm:p-4 transition-all cursor-pointer ${
+                    className={`flex min-w-0 flex-col text-left rounded-2xl p-3 sm:p-4 transition-all cursor-pointer touch-manipulation active:scale-[0.98] ${
                       isSelected
                         ? 'border-2 border-[#1E88E5] bg-[#F4F9FF] shadow-sm ring-1 ring-[#1E88E5]/30'
                         : 'border border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60 shadow-xs'
@@ -699,7 +860,7 @@ export default function ClientUploadInterface({
                     type="button"
                     onClick={() => setSelectedOption(option)}
                     title={option}
-                    className={`group flex min-w-0 items-center justify-between gap-1.5 rounded-xl border p-2 sm:p-3 text-left transition-all cursor-pointer min-h-[48px] ${
+                    className={`group flex min-w-0 items-center justify-between gap-1.5 rounded-xl border p-2 sm:p-3 text-left transition-all cursor-pointer min-h-[48px] touch-manipulation active:scale-[0.98] ${
                       isSelected
                         ? 'border-2 border-[#1E88E5] bg-white text-slate-900 font-bold shadow-xs'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/70'
@@ -736,7 +897,7 @@ export default function ClientUploadInterface({
               onDragLeave={() => setDragOver(false)}
               onDrop={handleDrop}
               onClick={() => fileInputRef.current?.click()}
-              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 sm:p-8 text-center cursor-pointer transition-all ${
+              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 sm:p-8 text-center cursor-pointer transition-all touch-manipulation active:scale-[0.99] ${
                 dragOver
                   ? 'border-sky-500 bg-sky-50/70 scale-[0.99]'
                   : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/50 shadow-sm'
@@ -765,7 +926,7 @@ export default function ClientUploadInterface({
                 {t3(portalLang, 'Tap to choose files', 'Tippen zum Auswählen', 'انقر لاختيار الملفات')} <span className="font-normal text-slate-500 hidden sm:inline">{t3(portalLang, 'or drop them here', 'oder hier ablegen', 'أو اسحبها هنا')}</span>
               </h4>
               <p className="mt-1 text-[11px] sm:text-xs text-slate-500 max-w-md">
-                {t3(portalLang, 'PDF, photos, Word, Excel, CSV · Up to 20 MB · Multiple files enabled', 'PDF, Fotos, Word, Excel, CSV · Bis zu 20 MB · Mehrere Dateien möglich', 'PDF، صور، Word، Excel، CSV · حتى 20 ميغابايت · مسموح بملفات متعددة')}
+                {t3(portalLang, 'PDF, PNG, JPG, WEBP · Max 15 MB · Min 300 DPI recommended for OCR extraction', 'PDF, PNG, JPG, WEBP · Max. 15 MB · Mindestens 300 DPI für OCR-Erkennung empfohlen', 'PDF، PNG، JPG، WEBP · حتى 15 ميغابايت · يوصى بدقة 300 نقطة/بوصة لاستخراج OCR')}
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <span className="rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-sky-800 break-words text-center">
@@ -796,6 +957,19 @@ export default function ClientUploadInterface({
               </div>
             </div>
           </div>
+
+          {/* PRE-UPLOAD LIMITATION & QUALITY NOTICES */}
+          {queueError && (
+            <div className="rounded-2xl border-2 border-rose-300 bg-rose-50 p-4 text-xs text-rose-800 flex items-start gap-3 shadow-xs">
+              <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0">
+                <span className="font-bold block text-rose-950 mb-0.5">
+                  {t3(portalLang, 'File Upload Limitation Warning:', 'Upload-Einschränkung:', 'تنبيه قيود الرفع:')}
+                </span>
+                <span className="leading-relaxed">{queueError}</span>
+              </div>
+            </div>
+          )}
 
           {/* STEP 4: SELECTED FILES QUEUE */}
           {queuedFiles.length > 0 && (

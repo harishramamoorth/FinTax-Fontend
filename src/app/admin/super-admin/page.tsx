@@ -9,6 +9,10 @@ export default function SuperAdminLoginPage() {
   const router = useRouter();
 
   useEffect(() => {
+    router.prefetch('/admin/dashboard');
+    router.prefetch('/staff/dashboard');
+    router.prefetch('/client/dashboard');
+
     try {
       const s = readDemoSession();
       if (s) {

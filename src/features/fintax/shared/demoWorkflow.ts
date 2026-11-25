@@ -66,6 +66,7 @@ export interface DemoDocument {
   note?: string;
   clientNote?: string;
   file?: File;
+  contentUrl?: string;
   extractedText?: string;
   pageCount?: number;
   processingProgress?: number;

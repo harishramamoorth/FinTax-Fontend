@@ -9,6 +9,10 @@ export default function StaffLoginPage() {
   const router = useRouter();
 
   useEffect(() => {
+    router.prefetch('/staff/dashboard');
+    router.prefetch('/admin/dashboard');
+    router.prefetch('/client/dashboard');
+
     try {
       const s = readDemoSession();
       if (s) {

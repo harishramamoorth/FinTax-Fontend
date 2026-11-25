@@ -37,6 +37,7 @@ import {
   Cpu,
   UserCheck,
   Info,
+  Lock,
   Trash2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
@@ -49,7 +50,7 @@ import ClientCorrectionModal from './ClientCorrectionModal';
 import ClientDocumentRegister from './ClientDocumentRegister';
 import safeStorage from '@/lib/safeStorage';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
-import { deleteAccountingDriveFile } from '@/services/driveFiles';
+import { checkClientDeletionWindow, deleteAccountingDriveFile } from '@/services/driveFiles';
 
 export type ClientMonthStatus =
   | 'Not Uploaded'
@@ -234,14 +235,29 @@ export default function ClientMonthlyDashboard({
   const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
 
   const handleDeleteMonthlyDoc = async (doc: DemoDocument) => {
+    // 4-hour client deletion window rule
+    const windowStatus = checkClientDeletionWindow(doc.createdAt);
+    if (!windowStatus.canDelete) {
+      alert(
+        t3(
+          portalLang,
+          'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+          'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
+        )
+      );
+      return;
+    }
+
     if (!window.confirm(t3(portalLang, `Delete "${doc.name}"?`, `"${doc.name}" löschen?`, `هل تريد حذف "${doc.name}"؟`))) {
       return;
     }
     try {
       try {
-        await deleteAccountingDriveFile(doc.id);
-      } catch (err) {
-        console.warn('Backend file delete notice:', err);
+        await deleteAccountingDriveFile(doc.id, 'client');
+      } catch (err: any) {
+        alert(err?.message || 'Delete failed');
+        return;
       }
       deleteDocument(doc.id);
     } catch (e) {
@@ -808,7 +824,7 @@ export default function ClientMonthlyDashboard({
             {/* Horizontal Scrollable Strip of 12 Months */}
             <div
               ref={monthStripRef}
-              className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar scroll-smooth -mx-0.5 px-0.5 select-none"
+              className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar scroll-smooth -mx-0.5 px-0.5 select-none touch-pan-x overscroll-x-contain"
             >
               {monthCards.map((m) => {
                 const isSelected = selectedMonth === m.name;
@@ -1591,15 +1607,41 @@ export default function ClientMonthlyDashboard({
                             Inspect
                           </Button>
 
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="rounded-lg h-8 px-2 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
-                            onClick={() => void handleDeleteMonthlyDoc(doc)}
-                            icon={<Trash2 className="size-3.5 text-rose-600" />}
-                          >
-                            {t3(portalLang, 'Delete', 'Löschen', 'حذف')}
-                          </Button>
+                          {(() => {
+                            const deletionStatus = checkClientDeletionWindow(doc.createdAt);
+                            if (deletionStatus.canDelete) {
+                              return (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="rounded-lg h-8 px-2 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                                  onClick={() => void handleDeleteMonthlyDoc(doc)}
+                                  icon={<Trash2 className="size-3.5 text-rose-600" />}
+                                  title={
+                                    deletionStatus.formattedRemaining
+                                      ? `${t3(portalLang, 'Delete within 4h window', 'Löschen im 4h-Fenster', 'حذف خلال نافذة 4 ساعات')} (${deletionStatus.formattedRemaining} ${t3(portalLang, 'remaining', 'übrig', 'متبقية')})`
+                                      : undefined
+                                  }
+                                >
+                                  {t3(portalLang, 'Delete', 'Löschen', 'حذف')}
+                                </Button>
+                              );
+                            }
+                            return (
+                              <div
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-400 cursor-not-allowed select-none"
+                                title={t3(
+                                  portalLang,
+                                  'Locked: Clients can only delete files within 4 hours of upload. Contact administrator to remove this file.',
+                                  'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater kontaktieren.',
+                                  'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول.'
+                                )}
+                              >
+                                <Lock className="size-3 text-slate-400" />
+                                <span>{t3(portalLang, 'Locked (>4h)', 'Gesperrt (>4h)', 'مغلق (>4س)')}</span>
+                              </div>
+                            );
+                          })()}
 
                           {hasAction && (
                             <Button
