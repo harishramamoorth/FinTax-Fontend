@@ -33,6 +33,7 @@ import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 import safeStorage from '@/lib/safeStorage';
 import { getBackendClientAccounts, getAccountingDriveFiles, driveFileContentUrl, deleteAccountingDriveFile, type DriveFile } from '@/services/driveFiles';
 import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
+import { getISOWeekInfo, generateWeeksForYear, isDateInRecentPreset, type RecentPreset } from './dateFilterUtils';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
 
@@ -1647,7 +1648,12 @@ function ClientUploadsPanel({
   const requestedClientId = searchParams.get('uploadsClient') ?? 'all';
   const requestedSection = searchParams.get('uploadsCategory') ?? 'all';
   const requestedStatus = searchParams.get('uploadsStatus') ?? 'all';
+  const requestedYear = searchParams.get('uploadsYear') ?? 'all';
   const requestedMonth = searchParams.get('uploadsMonth') ?? 'all';
+  const requestedWeek = searchParams.get('uploadsWeek') ?? 'all';
+  const requestedRecent = (searchParams.get('uploadsRecent') ?? 'all') as RecentPreset;
+  const [timelineMode, setTimelineMode] = useState<'month' | 'week'>('month');
+  const [weeklyOnlyWithDocs, setWeeklyOnlyWithDocs] = useState(false);
   const sectionId: ClientDocumentSectionId | 'all' = CLIENT_DOCUMENT_SECTIONS.some((section) => section.id === requestedSection)
     ? requestedSection as ClientDocumentSectionId
     : 'all';
@@ -1665,13 +1671,22 @@ function ClientUploadsPanel({
   const clearFilters = () => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
-      ['uploadsQ', 'uploadsClient', 'uploadsCategory', 'uploadsStatus', 'uploadsMonth'].forEach((key) => next.delete(key));
+      ['uploadsQ', 'uploadsClient', 'uploadsCategory', 'uploadsStatus', 'uploadsYear', 'uploadsMonth', 'uploadsWeek', 'uploadsRecent'].forEach((key) => next.delete(key));
       return next;
     });
     setPage(0);
     setFilterSheetOpen(false);
   };
-  const hasActiveFilters = Boolean(query || requestedClientId !== 'all' || sectionId !== 'all' || statusFilter !== 'all' || requestedMonth !== 'all');
+  const hasActiveFilters = Boolean(
+    query
+    || requestedClientId !== 'all'
+    || sectionId !== 'all'
+    || statusFilter !== 'all'
+    || requestedYear !== 'all'
+    || requestedMonth !== 'all'
+    || requestedWeek !== 'all'
+    || requestedRecent !== 'all'
+  );
   const clients = new Map<string, { name: string; email: string }>();
   documents.forEach((document) => {
     if (!document.clientId) return;
@@ -1714,6 +1729,23 @@ function ClientUploadsPanel({
   const processingCount = reviewableDocuments.filter((item) => item.status === 'processing').length;
   const reviewCount = reviewableDocuments.filter((item) => ['review', 'needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status)).length;
   const completedCount = trackedDocuments.filter((item) => item.status === 'approved').length;
+
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    documents.forEach((doc) => {
+      const raw = doc.fields?.documentDate || doc.createdAt;
+      const d = new Date(raw);
+      if (!isNaN(d.getTime())) years.add(String(d.getFullYear()));
+    });
+    years.add('2026');
+    years.add('2025');
+    return Array.from(years).sort().reverse();
+  }, [documents]);
+
+  const activeCalendarYear = requestedYear !== 'all' && !isNaN(Number(requestedYear))
+    ? Number(requestedYear)
+    : 2026;
+
   const bySection = (section: ClientDocumentSectionId | 'all') => section === 'all'
     ? trackedDocuments
     : documentsInClientSection(trackedDocuments, section);
@@ -1734,9 +1766,15 @@ function ClientUploadsPanel({
     const mNum = !isNaN(dt.getTime()) ? dt.getMonth() + 1 : 11;
     const yNum = !isNaN(dt.getTime()) ? dt.getFullYear() : 2026;
     const itemMonthKey = `${yNum}-${String(mNum).padStart(2, '0')}`;
+
+    const matchesYear = requestedYear === 'all' || String(yNum) === requestedYear;
     const matchesMonth = requestedMonth === 'all' || requestedMonth === itemMonthKey;
 
-    return matchesQuery && matchesStatus && matchesMonth;
+    const weekInfo = getISOWeekInfo(item.fields?.documentDate || item.createdAt);
+    const matchesWeek = requestedWeek === 'all' || (weekInfo && weekInfo.weekKey === requestedWeek);
+    const matchesRecent = isDateInRecentPreset(item.createdAt, requestedRecent);
+
+    return matchesQuery && matchesStatus && matchesYear && matchesMonth && matchesWeek && matchesRecent;
   });
   const priority = (status: DemoDocument['status']) => status === 'rejected'
     ? 0
@@ -1793,6 +1831,17 @@ function ClientUploadsPanel({
     };
   };
 
+  const getDocWeekLabel = (doc: DemoDocument) => {
+    const info = getISOWeekInfo(doc.fields?.documentDate || doc.createdAt);
+    if (!info) return { label: 'CW 48', range: 'Nov 23 – Nov 29', key: '2026-W48', full: 'CW 48 (Nov 23 – Nov 29)' };
+    return {
+      label: info.weekLabel,
+      range: info.dateRangeLabel,
+      key: info.weekKey,
+      full: info.fullLabel,
+    };
+  };
+
   const handleDeleteClientDoc = async (doc: DemoDocument) => {
     if (!window.confirm(`Delete document "${doc.name}"? This removes it permanently from both the portal and Google Drive storage.`)) {
       return;
@@ -1834,16 +1883,15 @@ function ClientUploadsPanel({
 
   const CALENDAR_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const CALENDAR_MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  const currentCalendarYear = 2026;
 
   const monthlyTimeline = CALENDAR_MONTH_NAMES.map((mShort, idx) => {
     const mNum = idx + 1;
-    const mKey = `${currentCalendarYear}-${String(mNum).padStart(2, '0')}`;
-    const mLabel = `${mShort} ${currentCalendarYear}`;
+    const mKey = `${activeCalendarYear}-${String(mNum).padStart(2, '0')}`;
+    const mLabel = `${mShort} ${activeCalendarYear}`;
     const mDocs = clientDocs.filter((d) => {
       const raw = d.fields?.documentDate || d.createdAt;
       const dt = new Date(raw);
-      return !isNaN(dt.getTime()) && dt.getFullYear() === currentCalendarYear && (dt.getMonth() + 1) === mNum;
+      return !isNaN(dt.getTime()) && dt.getFullYear() === activeCalendarYear && (dt.getMonth() + 1) === mNum;
     });
     const mActions = mDocs.filter((d) => d.status !== 'approved').length;
     const mApproved = mDocs.filter((d) => d.status === 'approved').length;
@@ -1861,9 +1909,51 @@ function ClientUploadsPanel({
     };
   });
 
+  const allWeeksInYear = useMemo(() => generateWeeksForYear(activeCalendarYear), [activeCalendarYear]);
+  const weeklyTimeline = useMemo(() => {
+    return allWeeksInYear.map((w) => {
+      const wDocs = clientDocs.filter((d) => {
+        const info = getISOWeekInfo(d.fields?.documentDate || d.createdAt);
+        return info && info.weekKey === w.weekKey;
+      });
+      const wActions = wDocs.filter((d) => d.status !== 'approved').length;
+      const wApproved = wDocs.filter((d) => d.status === 'approved').length;
+      return {
+        ...w,
+        docs: wDocs,
+        count: wDocs.length,
+        actionsCount: wActions,
+        approvedCount: wApproved,
+        latestUpload: wDocs.reduce<DemoDocument | undefined>((latest, d) => (!latest || d.createdAt > latest.createdAt ? d : latest), undefined),
+      };
+    });
+  }, [allWeeksInYear, clientDocs]);
+
+  const displayedWeeklyTimeline = useMemo(() => {
+    if (!weeklyOnlyWithDocs) return weeklyTimeline;
+    const withDocs = weeklyTimeline.filter((w) => w.count > 0);
+    return withDocs.length > 0 ? withDocs : weeklyTimeline;
+  }, [weeklyTimeline, weeklyOnlyWithDocs]);
+
+  const availableWeeksList = useMemo(() => {
+    const weekMap = new Map<string, string>();
+    trackedDocuments.forEach((doc) => {
+      const info = getISOWeekInfo(doc.fields?.documentDate || doc.createdAt);
+      if (info && !weekMap.has(info.weekKey)) {
+        weekMap.set(info.weekKey, info.fullLabel);
+      }
+    });
+    weeklyTimeline.filter((w) => w.count > 0).forEach((w) => {
+      if (!weekMap.has(w.weekKey)) {
+        weekMap.set(w.weekKey, `${w.weekLabel} (${w.dateRangeLabel})`);
+      }
+    });
+    return Array.from(weekMap.entries()).map(([key, label]) => ({ key, label }));
+  }, [trackedDocuments, weeklyTimeline]);
+
   useEffect(() => {
     setPage(0);
-  }, [query, selectedClientId, sectionId, statusFilter, requestedMonth]);
+  }, [query, selectedClientId, sectionId, statusFilter, requestedYear, requestedMonth, requestedWeek, requestedRecent]);
 
   useEffect(() => {
     if (!filterSheetOpen) return;
@@ -2024,92 +2114,263 @@ function ClientUploadsPanel({
         </div>
       </div>
 
-      {/* 2. MONTHLY TIMELINE MATRIX ("When are the documents given monthly date") */}
+      {/* 2. TIMELINE MATRIX: Monthly Accounting Periods OR Weekly Batches (CW / KW) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
               <CalendarDays className="size-4 text-[#0B7F99]" />
-              <span>Documents Given by Monthly Accounting Period ({currentCalendarYear})</span>
+              <span>
+                {timelineMode === 'month'
+                  ? `Documents Given by Monthly Accounting Period (${activeCalendarYear})`
+                  : `Documents Given by Weekly Intake Batches (${activeCalendarYear})`}
+              </span>
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Timeline of client submissions across the financial year. Click any month to filter documents.
+              {timelineMode === 'month'
+                ? 'Timeline across the 12 calendar months. Click any month card to filter document register.'
+                : 'Timeline grouped week-wise (CW / KW). Click any weekly batch card to isolate document submissions.'}
             </p>
           </div>
-          {requestedMonth !== 'all' && (
-            <button
-              type="button"
-              onClick={() => updateUploadParam('uploadsMonth', 'all')}
-              className="inline-flex items-center gap-1 text-xs font-bold text-[#0B7F99] hover:underline"
-            >
-              <X className="size-3" /> Show All Months
-            </button>
-          )}
-        </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
-          <button
-            type="button"
-            onClick={() => updateUploadParam('uploadsMonth', 'all')}
-            className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[110px] transition-all cursor-pointer ${
-              requestedMonth === 'all'
-                ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                : 'border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <span className="block text-[11px] font-bold text-slate-800">All Months</span>
-            <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
-            <span className="block text-[10px] text-slate-500 mt-0.5">
-              {actionItems.length > 0 ? `${actionItems.length} need action` : 'All approved'}
-            </span>
-          </button>
-
-          {monthlyTimeline.map((m) => {
-            const isSelected = requestedMonth === m.monthKey;
-            return (
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* View Mode Toggle: Monthly vs Weekly */}
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200/80">
               <button
-                key={m.monthKey}
                 type="button"
-                onClick={() => updateUploadParam('uploadsMonth', isSelected ? 'all' : m.monthKey)}
-                className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[125px] transition-all cursor-pointer ${
-                  isSelected
-                    ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                    : m.actionsCount > 0
-                    ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
-                    : m.count > 0
-                    ? 'border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50'
-                    : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                onClick={() => {
+                  setTimelineMode('month');
+                  updateUploadParam('uploadsWeek', 'all');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
+                  timelineMode === 'month'
+                    ? 'bg-white text-[#0B7F99] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[11px] font-bold text-slate-900">{m.monthLabel}</span>
-                  {m.actionsCount > 0 ? (
-                    <span className="size-2 rounded-full bg-rose-500 animate-pulse" />
-                  ) : m.count > 0 ? (
-                    <span className="size-2 rounded-full bg-emerald-500" />
-                  ) : null}
-                </div>
-                <span className="block text-sm font-black text-slate-900 mt-0.5">
-                  {m.count} {m.count === 1 ? 'file' : 'files'}
-                </span>
-                <span className="block text-[10px] mt-0.5 font-medium truncate">
-                  {m.actionsCount > 0 ? (
-                    <span className="text-rose-700 font-bold">{m.actionsCount} need action</span>
-                  ) : m.count > 0 ? (
-                    <span className="text-emerald-700">✓ All approved</span>
-                  ) : (
-                    <span className="text-slate-400">No uploads</span>
-                  )}
-                </span>
-                {m.latestUpload && (
-                  <span className="block text-[9px] text-slate-500 mt-1 truncate border-t border-slate-200/50 pt-1">
-                    Given: {formatExactDate(m.latestUpload.createdAt).split(',')[0]}
-                  </span>
-                )}
+                <Calendar className="size-3.5" />
+                <span>Monthly (12 Mo)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTimelineMode('week');
+                  updateUploadParam('uploadsMonth', 'all');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
+                  timelineMode === 'week'
+                    ? 'bg-white text-[#0B7F99] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Clock3 className="size-3.5" />
+                <span>Weekly (CW / KW)</span>
+              </button>
+            </div>
+
+            {/* Year Selector */}
+            <select
+              aria-label="Filter timeline year"
+              value={requestedYear}
+              onChange={(e) => updateUploadParam('uploadsYear', e.target.value)}
+              className="h-8 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#0B7F99]"
+            >
+              <option value="all">All Years</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+
+            {timelineMode === 'week' && (
+              <button
+                type="button"
+                onClick={() => setWeeklyOnlyWithDocs((prev) => !prev)}
+                className={`h-8 px-2.5 rounded-xl border text-xs font-bold transition ${
+                  weeklyOnlyWithDocs
+                    ? 'border-[#0B7F99] bg-sky-50 text-[#0B7F99]'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {weeklyOnlyWithDocs ? 'Active Weeks Only' : 'All 52 Weeks'}
+              </button>
+            )}
+
+            {(requestedMonth !== 'all' || requestedWeek !== 'all' || requestedYear !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  updateUploadParam('uploadsMonth', 'all');
+                  updateUploadParam('uploadsWeek', 'all');
+                  updateUploadParam('uploadsYear', 'all');
+                }}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0B7F99] hover:underline"
+              >
+                <X className="size-3" /> Reset Timeline
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Recently Uploaded Quick Filter Chips */}
+        <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-100">
+          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mr-1">
+            Recently Uploaded:
+          </span>
+          {[
+            { id: 'all', label: 'All Time' },
+            { id: '24h', label: '⚡ Last 24 Hours' },
+            { id: '7d', label: '🔥 Last 7 Days' },
+            { id: '30d', label: '🗓️ Last 30 Days' },
+          ].map((chip) => {
+            const isSelected = requestedRecent === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => updateUploadParam('uploadsRecent', isSelected && chip.id !== 'all' ? 'all' : chip.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#0B7F99] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 border border-slate-200/60'
+                }`}
+              >
+                {chip.label}
               </button>
             );
           })}
         </div>
+
+        {/* Horizontal Scroll Timeline Cards */}
+        {timelineMode === 'month' ? (
+          <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin snap-x touch-pan-x">
+            <button
+              type="button"
+              onClick={() => updateUploadParam('uploadsMonth', 'all')}
+              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[110px] snap-start transition-all cursor-pointer ${
+                requestedMonth === 'all'
+                  ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                  : 'border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span className="block text-[11px] font-bold text-slate-800">All Months</span>
+              <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
+              <span className="block text-[10px] text-slate-500 mt-0.5">
+                {actionItems.length > 0 ? `${actionItems.length} need action` : 'All approved'}
+              </span>
+            </button>
+
+            {monthlyTimeline.map((m) => {
+              const isSelected = requestedMonth === m.monthKey;
+              return (
+                <button
+                  key={m.monthKey}
+                  type="button"
+                  onClick={() => updateUploadParam('uploadsMonth', isSelected ? 'all' : m.monthKey)}
+                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[125px] snap-start transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                      : m.actionsCount > 0
+                      ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
+                      : m.count > 0
+                      ? 'border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50'
+                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold text-slate-900">{m.monthLabel}</span>
+                    {m.actionsCount > 0 ? (
+                      <span className="size-2 rounded-full bg-rose-500 animate-pulse" />
+                    ) : m.count > 0 ? (
+                      <span className="size-2 rounded-full bg-emerald-500" />
+                    ) : null}
+                  </div>
+                  <span className="block text-sm font-black text-slate-900 mt-0.5">
+                    {m.count} {m.count === 1 ? 'file' : 'files'}
+                  </span>
+                  <span className="block text-[10px] mt-0.5 font-medium truncate">
+                    {m.actionsCount > 0 ? (
+                      <span className="text-rose-700 font-bold">{m.actionsCount} need action</span>
+                    ) : m.count > 0 ? (
+                      <span className="text-emerald-700">✓ All approved</span>
+                    ) : (
+                      <span className="text-slate-400">No uploads</span>
+                    )}
+                  </span>
+                  {m.latestUpload && (
+                    <span className="block text-[9px] text-slate-500 mt-1 truncate border-t border-slate-200/50 pt-1">
+                      Given: {formatExactDate(m.latestUpload.createdAt).split(',')[0]}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin snap-x touch-pan-x">
+            <button
+              type="button"
+              onClick={() => updateUploadParam('uploadsWeek', 'all')}
+              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[120px] snap-start transition-all cursor-pointer ${
+                requestedWeek === 'all'
+                  ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                  : 'border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span className="block text-[11px] font-bold text-slate-800">All Weeks</span>
+              <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
+              <span className="block text-[10px] text-slate-500 mt-0.5">
+                {actionItems.length > 0 ? `${actionItems.length} need action` : 'All approved'}
+              </span>
+            </button>
+
+            {displayedWeeklyTimeline.map((w) => {
+              const isSelected = requestedWeek === w.weekKey;
+              return (
+                <button
+                  key={w.weekKey}
+                  type="button"
+                  onClick={() => updateUploadParam('uploadsWeek', isSelected ? 'all' : w.weekKey)}
+                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[145px] snap-start transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                      : w.actionsCount > 0
+                      ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
+                      : w.count > 0
+                      ? 'border-indigo-200 bg-indigo-50/30 hover:bg-indigo-50'
+                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold text-slate-900">{w.weekLabel}</span>
+                    {w.actionsCount > 0 ? (
+                      <span className="size-2 rounded-full bg-rose-500 animate-pulse" />
+                    ) : w.count > 0 ? (
+                      <span className="size-2 rounded-full bg-indigo-500" />
+                    ) : null}
+                  </div>
+                  <span className="block text-[10px] text-slate-500 font-medium">{w.dateRangeLabel}</span>
+                  <span className="block text-sm font-black text-slate-900 mt-1">
+                    {w.count} {w.count === 1 ? 'file' : 'files'}
+                  </span>
+                  <span className="block text-[10px] mt-0.5 font-medium truncate">
+                    {w.actionsCount > 0 ? (
+                      <span className="text-rose-700 font-bold">{w.actionsCount} need action</span>
+                    ) : w.count > 0 ? (
+                      <span className="text-indigo-700">✓ All approved</span>
+                    ) : (
+                      <span className="text-slate-400">No uploads</span>
+                    )}
+                  </span>
+                  {w.latestUpload && (
+                    <span className="block text-[9px] text-slate-500 mt-1 truncate border-t border-slate-200/50 pt-1">
+                      Given: {formatExactDate(w.latestUpload.createdAt).split(',')[0]}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 3. HIGH PRIORITY ACTION CENTER ("Show every this action what are the need") */}
@@ -2302,14 +2563,44 @@ function ClientUploadsPanel({
           <select id="client-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
             <option value="all">All statuses</option><option value="pending">Awaiting next step</option><option value="processing">Processing</option><option value="review">Ready for review</option><option value="attention">Needs attention</option><option value="completed">Completed</option>
           </select>
+
+          {/* Year Filter */}
+          <label className="sr-only" htmlFor="client-upload-year-filter">Filter uploads by year</label>
+          <select id="client-upload-year-filter" value={requestedYear} onChange={(event) => updateUploadParam('uploadsYear', event.target.value)} className="hidden h-11 min-w-28 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+            <option value="all">All years</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>{yr}</option>
+            ))}
+          </select>
+
+          {/* Month Filter */}
           <label className="sr-only" htmlFor="client-upload-month-filter">Filter uploads by month</label>
-          <select id="client-upload-month-filter" value={requestedMonth} onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select id="client-upload-month-filter" value={requestedMonth} onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)} className="hidden h-11 min-w-32 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
             <option value="all">All months</option>
             {CALENDAR_MONTH_NAMES.map((mShort, idx) => {
-              const mKey = `${currentCalendarYear}-${String(idx + 1).padStart(2, '0')}`;
-              return <option key={mKey} value={mKey}>{mShort} {currentCalendarYear}</option>;
+              const mKey = `${activeCalendarYear}-${String(idx + 1).padStart(2, '0')}`;
+              return <option key={mKey} value={mKey}>{mShort} {activeCalendarYear}</option>;
             })}
           </select>
+
+          {/* Week Filter */}
+          <label className="sr-only" htmlFor="client-upload-week-filter">Filter uploads by week</label>
+          <select id="client-upload-week-filter" value={requestedWeek} onChange={(event) => updateUploadParam('uploadsWeek', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+            <option value="all">All weeks</option>
+            {availableWeeksList.map((w) => (
+              <option key={w.key} value={w.key}>{w.label}</option>
+            ))}
+          </select>
+
+          {/* Recently Uploaded Preset */}
+          <label className="sr-only" htmlFor="client-upload-recent-filter">Filter recently uploaded</label>
+          <select id="client-upload-recent-filter" value={requestedRecent} onChange={(event) => updateUploadParam('uploadsRecent', event.target.value)} className="hidden h-11 min-w-32 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+            <option value="all">Any upload time</option>
+            <option value="24h">⚡ Last 24 Hours</option>
+            <option value="7d">🔥 Last 7 Days</option>
+            <option value="30d">🗓️ Last 30 Days</option>
+          </select>
+
           <button ref={filterTriggerRef} type="button" onClick={() => setFilterSheetOpen(true)} aria-label={`Open upload filters${hasActiveFilters ? ', filters active' : ''}`} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border hairline bg-bg2 px-3 text-sm font-medium text-ink/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:hidden">
             <Filter className="size-4" /><span className="hidden min-[360px]:inline">Filters</span><span className="min-[360px]:hidden">Filter</span>{hasActiveFilters ? <span className="size-2 rounded-full bg-cyan" /> : null}
           </button>
@@ -2324,15 +2615,106 @@ function ClientUploadsPanel({
         </div>
         {sectionId !== 'all' && <p className="mt-2 text-xs leading-5 text-muted">{CLIENT_DOCUMENT_SECTIONS.find((section) => section.id === sectionId)?.description}</p>}
         {filterSheetOpen && typeof document !== 'undefined' && createPortal(<div className="fixed inset-0 z-[80] flex items-end bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setFilterSheetOpen(false)}>
-          <section ref={filterDialogRef} role="dialog" aria-modal="true" aria-labelledby="upload-filter-heading" className="w-full rounded-t-2xl bg-bg2 p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] text-ink shadow-2xl" onClick={(event) => event.stopPropagation()}>
-            <div className="flex items-center justify-between"><h3 id="upload-filter-heading" className="text-base font-semibold">Filters</h3><button ref={filterCloseRef} type="button" aria-label="Close filters" onClick={() => setFilterSheetOpen(false)} className="grid size-11 place-items-center rounded-lg text-muted hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-cyan"><X className="size-5" /></button></div>
-            <label className="mt-3 block text-sm font-medium text-ink/80" htmlFor="mobile-upload-status-filter">Status</label>
-            <select id="mobile-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="mt-1 h-11 w-full rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
-              <option value="all">All statuses</option><option value="pending">Awaiting next step</option><option value="processing">Processing</option><option value="review">Ready for review</option><option value="attention">Needs attention</option><option value="completed">Completed</option>
-            </select>
-            <div className="mt-3 flex gap-2">
-              <Button className="min-h-11 flex-1" variant="primary" onClick={() => setFilterSheetOpen(false)}>Show {visibleDocuments.length} uploads</Button>
-              {hasActiveFilters && <Button className="min-h-11" onClick={clearFilters}>Clear</Button>}
+          <section ref={filterDialogRef} role="dialog" aria-modal="true" aria-labelledby="upload-filter-heading" className="w-full max-h-[85vh] flex flex-col rounded-t-3xl bg-bg2 p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] text-ink shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-center justify-between border-b hairline pb-3">
+              <div className="flex items-center gap-2">
+                <Filter className="size-4 text-[#0B7F99]" />
+                <h3 id="upload-filter-heading" className="text-base font-bold">Filter Client Uploads</h3>
+                {hasActiveFilters && (
+                  <span className="rounded-full bg-cyan/15 text-cyan text-[10px] font-black px-2 py-0.5">
+                    Active
+                  </span>
+                )}
+              </div>
+              <button ref={filterCloseRef} type="button" aria-label="Close filters" onClick={() => setFilterSheetOpen(false)} className="grid size-10 place-items-center rounded-xl text-muted hover:bg-ink/5 focus-visible:outline-2 focus-visible:outline-cyan">
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 mt-3 overflow-y-auto pr-1 flex-1">
+              {/* Recently Uploaded Presets */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted">Recently Uploaded</label>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                  {[
+                    { id: 'all', label: 'All Time' },
+                    { id: '24h', label: '⚡ Last 24 Hours' },
+                    { id: '7d', label: '🔥 Last 7 Days' },
+                    { id: '30d', label: '🗓️ Last 30 Days' },
+                  ].map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => updateUploadParam('uploadsRecent', chip.id)}
+                      className={`h-9 px-2.5 rounded-xl border text-xs font-bold transition ${
+                        requestedRecent === chip.id
+                          ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Status */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted" htmlFor="mobile-upload-status-filter">Workflow Status</label>
+                <select id="mobile-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="mt-1 h-11 w-full rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                  <option value="all">All statuses</option>
+                  <option value="pending">Awaiting next step</option>
+                  <option value="processing">Processing</option>
+                  <option value="review">Ready for review</option>
+                  <option value="attention">Needs attention</option>
+                  <option value="completed">Completed</option>
+                </select>
+              </div>
+
+              {/* Year */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted" htmlFor="mobile-upload-year-filter">Accounting Year</label>
+                <select id="mobile-upload-year-filter" value={requestedYear} onChange={(event) => updateUploadParam('uploadsYear', event.target.value)} className="mt-1 h-11 w-full rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                  <option value="all">All years</option>
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Month */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted" htmlFor="mobile-upload-month-filter">Accounting Month</label>
+                <select id="mobile-upload-month-filter" value={requestedMonth} onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)} className="mt-1 h-11 w-full rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                  <option value="all">All months</option>
+                  {CALENDAR_MONTH_NAMES.map((mShort, idx) => {
+                    const mKey = `${activeCalendarYear}-${String(idx + 1).padStart(2, '0')}`;
+                    return <option key={mKey} value={mKey}>{mShort} {activeCalendarYear}</option>;
+                  })}
+                </select>
+              </div>
+
+              {/* Week */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-muted" htmlFor="mobile-upload-week-filter">Calendar Week (CW / KW)</label>
+                <select id="mobile-upload-week-filter" value={requestedWeek} onChange={(event) => updateUploadParam('uploadsWeek', event.target.value)} className="mt-1 h-11 w-full rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                  <option value="all">All calendar weeks</option>
+                  {availableWeeksList.map((w) => (
+                    <option key={w.key} value={w.key}>{w.label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 flex gap-2 pt-2 border-t hairline">
+              <Button className="min-h-11 flex-1 font-bold text-sm bg-[#0B7F99] text-white" variant="primary" onClick={() => setFilterSheetOpen(false)}>
+                Show {visibleDocuments.length} uploads
+              </Button>
+              {hasActiveFilters && (
+                <Button className="min-h-11 px-4 font-bold text-sm" onClick={clearFilters}>
+                  Clear all
+                </Button>
+              )}
             </div>
           </section>
         </div>, document.body)}
@@ -2364,8 +2746,16 @@ function ClientUploadsPanel({
             <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-2 py-0.5 text-[10px]">
-                  📅 Period: {period.full} ({period.label})
+                  📅 {period.full} ({period.label})
                 </span>
+                <span className="inline-flex items-center gap-1 rounded bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 text-[10px]">
+                  📆 {getDocWeekLabel(item).label}
+                </span>
+                {isDateInRecentPreset(item.createdAt, '24h') && (
+                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 text-amber-900 font-black px-1.5 py-0.5 text-[9px]">
+                    ⚡ 24h
+                  </span>
+                )}
                 <span className="text-[10px] text-muted">Given: {formatExactDate(item.createdAt)}</span>
               </div>
               <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
@@ -2450,11 +2840,23 @@ function ClientUploadsPanel({
                     <p className="mt-1 truncate text-xs text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
                   </td>
                   <td className="hidden px-3 py-3.5 text-xs lg:table-cell">
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
-                      <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-1.5 py-0.5 text-[10px]">
-                        🏷️ {period.full} ({period.label})
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
+                        {isDateInRecentPreset(item.createdAt, '24h') && (
+                          <span className="rounded bg-amber-100 text-amber-900 px-1.5 py-0.2 text-[9px] font-black">
+                            ⚡ 24h
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-1.5 py-0.5 text-[10px]">
+                          🏷️ {period.full} ({period.label})
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded bg-indigo-100 text-indigo-800 font-bold px-1.5 py-0.5 text-[10px]">
+                          📆 {getDocWeekLabel(item).label}
+                        </span>
+                      </div>
                     </div>
                   </td>
                   <td className="hidden px-3 py-3.5 text-sm text-ink/80 lg:table-cell font-medium">{labelFor(item.category)}</td>

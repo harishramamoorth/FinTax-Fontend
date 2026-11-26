@@ -53,6 +53,7 @@ import { usePortalLanguage, localizeMonthName, portalCategory } from '../../shar
 import { t3 } from '../clientPageUtils';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { checkClientDeletionWindow, deleteAccountingDriveFile } from '@/services/driveFiles';
+import { getISOWeekInfo, isDateInRecentPreset, type RecentPreset } from '../../shared/dateFilterUtils';
 import {
   buildOcrRecordFromDemoDocument,
   generateClientPdfBlobUrl,
@@ -604,9 +605,19 @@ export default function ClientDocumentRegister({
   const [selectedYear, setSelectedYear] = useState<string>(initialPeriod?.[2] ?? 'all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
+  const [selectedWeek, setSelectedWeek] = useState<string>('all');
+  const [recentPreset, setRecentPreset] = useState<RecentPreset>('all');
   const [amountFilter, setAmountFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<DocumentSort>('newest');
-  const [groupByMonth, setGroupByMonth] = useState(false);
+  const [groupingMode, setGroupingMode] = useState<'none' | 'month' | 'week'>('none');
+  const groupByMonth = groupingMode === 'month';
+  const setGroupByMonth = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setGroupingMode((prev) => {
+      const current = prev === 'month';
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      return next ? 'month' : 'none';
+    });
+  };
   const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
   const [zoom, setZoom] = useState(100);
   const [showBoundingBoxes, setShowBoundingBoxes] = useState(true);
@@ -750,6 +761,17 @@ ${linesFormatted}
     return [...years].sort((a, b) => Number(b) - Number(a));
   }, [documents]);
 
+  const availableWeeks = useMemo(() => {
+    const weekMap = new Map<string, string>();
+    documents.forEach((doc) => {
+      const info = getISOWeekInfo(doc.fields?.documentDate || doc.createdAt);
+      if (info && !weekMap.has(info.weekKey)) {
+        weekMap.set(info.weekKey, info.fullLabel);
+      }
+    });
+    return Array.from(weekMap.entries()).map(([key, label]) => ({ key, label }));
+  }, [documents]);
+
   // Filtered and sorted documents
   const filteredDocuments = useMemo(() => {
     return documents.filter((doc) => {
@@ -827,6 +849,17 @@ ${linesFormatted}
         } else if (amountFilter === 'zero') {
           if (gross !== 0) return false;
         }
+      }
+
+      // 7. Calendar Week Filter
+      if (selectedWeek !== 'all') {
+        const info = getISOWeekInfo(doc.fields?.documentDate || doc.createdAt);
+        if (!info || info.weekKey !== selectedWeek) return false;
+      }
+
+      // 8. Recently Uploaded Filter
+      if (recentPreset !== 'all') {
+        if (!isDateInRecentPreset(doc.createdAt, recentPreset)) return false;
       }
 
       return true;
@@ -933,6 +966,8 @@ ${linesFormatted}
     searchQuery.trim() !== '' ||
     selectedMonth !== 'all' ||
     selectedYear !== 'all' ||
+    selectedWeek !== 'all' ||
+    recentPreset !== 'all' ||
     selectedCategory !== 'all' ||
     selectedStatus !== 'all' ||
     amountFilter !== 'all';
@@ -942,6 +977,8 @@ ${linesFormatted}
     setSearchQuery('');
     setSelectedMonth('all');
     setSelectedYear('all');
+    setSelectedWeek('all');
+    setRecentPreset('all');
     setSelectedCategory('all');
     setSelectedStatus('all');
     setAmountFilter('all');
@@ -952,10 +989,10 @@ ${linesFormatted}
   const totalPages = Math.ceil(filteredDocuments.length / pageSize) || 1;
   const safeCurrentPage = Math.min(currentPage, totalPages);
   const paginatedDocs = useMemo(() => {
-    if (groupByMonth) return filteredDocuments;
+    if (groupingMode !== 'none') return filteredDocuments;
     const start = (safeCurrentPage - 1) * pageSize;
     return filteredDocuments.slice(start, start + pageSize);
-  }, [filteredDocuments, safeCurrentPage, pageSize, groupByMonth]);
+  }, [filteredDocuments, safeCurrentPage, pageSize, groupingMode]);
 
   // Grouped by Month
   const groupedDocs = useMemo(() => {
@@ -965,6 +1002,18 @@ ${linesFormatted}
       const label = monthKey
         ? `${MONTH_NAMES[Number(monthKey.slice(5)) - 1]} ${monthKey.slice(0, 4)}`
         : 'Date unavailable';
+      if (!groups[label]) groups[label] = [];
+      groups[label].push(doc);
+    });
+    return groups;
+  }, [filteredDocuments]);
+
+  // Grouped by Week (Week-wise)
+  const groupedByWeekDocs = useMemo(() => {
+    const groups: Record<string, DemoDocument[]> = {};
+    filteredDocuments.forEach((doc) => {
+      const info = getISOWeekInfo(doc.fields?.documentDate || doc.createdAt);
+      const label = info ? `${info.weekLabel} (${info.dateRangeLabel})` : 'Date unavailable';
       if (!groups[label]) groups[label] = [];
       groups[label].push(doc);
     });
@@ -1056,20 +1105,34 @@ The original file is not available in this browser session.
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-          {/* Group by Month Toggle */}
-          <button
-            type="button"
-            onClick={() => setGroupByMonth((prev) => !prev)}
-            className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 rounded-xl border px-3 h-9 text-xs font-semibold transition ${
-              groupByMonth
-                ? 'border-[#0B7F99] bg-sky-50 text-[#0B7F99]'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <Layers className="size-3.5" />
-            <span>{t3(portalLang, 'Group by Month', 'Nach Monat gruppieren', 'تجميع حسب الشهر')}</span>
-          </button>
+        <div className="flex items-center gap-2 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 flex-wrap">
+          {/* Group by Month / Week Toggle */}
+          <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setGroupingMode((prev) => (prev === 'month' ? 'none' : 'month'))}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 h-8 text-xs font-bold transition ${
+                groupingMode === 'month'
+                  ? 'border border-[#0B7F99] bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calendar className="size-3" />
+              <span>{t3(portalLang, 'By Month', 'Nach Monat', 'حسب الشهر')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupingMode((prev) => (prev === 'week' ? 'none' : 'week'))}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 h-8 text-xs font-bold transition ${
+                groupingMode === 'week'
+                  ? 'border border-[#0B7F99] bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="size-3" />
+              <span>{t3(portalLang, 'Week-wise', 'Nach Woche', 'أسبوعياً')}</span>
+            </button>
+          </div>
 
           {onOpenUploadTab && (
             <Button
@@ -1275,7 +1338,25 @@ The original file is not available in this browser session.
             </select>
           </div>
 
-          {/* 4. Amount Filter */}
+          {/* 4. Week Selector */}
+          <div>
+            <select
+              value={selectedWeek}
+              onChange={(e) => {
+                setSelectedWeek(e.target.value);
+                setCurrentPage(1);
+              }}
+              aria-label="Filter by week"
+              className="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-800 focus:border-[#0B7F99] focus:outline-none cursor-pointer"
+            >
+              <option value="all">{t3(portalLang, 'All Weeks', 'Alle Wochen', 'جميع الأسابيع')}</option>
+              {availableWeeks.map((w) => (
+                <option key={w.key} value={w.key}>{w.label}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* 5. Amount Filter */}
           <div>
             <div className="relative">
               <select
@@ -1296,8 +1377,8 @@ The original file is not available in this browser session.
             </div>
           </div>
 
-          {/* 5. Sort Selector (Takes 2 cols on lg) */}
-          <div className="col-span-2 lg:col-span-2">
+          {/* 6. Sort Selector */}
+          <div className="col-span-2 sm:col-span-1 lg:col-span-1">
             <div className="relative">
               <select
                 value={sortBy}
@@ -1322,6 +1403,38 @@ The original file is not available in this browser session.
               </select>
             </div>
           </div>
+        </div>
+
+        {/* Tier 3.5: Recently Uploaded Filter Quick Chips */}
+        <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-slate-100">
+          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mr-1">
+            {t3(portalLang, 'Recently Uploaded:', 'Kürzlich hochgeladen:', 'رُفعت مؤخراً:')}
+          </span>
+          {[
+            { id: 'all', label: t3(portalLang, 'All Time', 'Gesamte Zeit', 'كافة الأوقات') },
+            { id: '24h', label: t3(portalLang, '⚡ Last 24 Hours', '⚡ Letzte 24 Stunden', '⚡ آخر 24 ساعة') },
+            { id: '7d', label: t3(portalLang, '🔥 Last 7 Days', '🔥 Letzte 7 Tage', '🔥 آخر 7 أيام') },
+            { id: '30d', label: t3(portalLang, '🗓️ Last 30 Days', '🗓️ Letzte 30 Tage', '🗓️ آخر 30 يوماً') },
+          ].map((chip) => {
+            const isSelected = recentPreset === chip.id;
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => {
+                  setRecentPreset(chip.id as RecentPreset);
+                  setCurrentPage(1);
+                }}
+                className={`rounded-xl px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#0B7F99] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 border border-slate-200/60'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Tier 4: Active Filter Chips & Live KPI Summary Strip */}
@@ -1438,6 +1551,48 @@ The original file is not available in this browser session.
               </span>
             )}
 
+            {/* Active Tag: Week */}
+            {selectedWeek !== 'all' && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-800 border border-indigo-200">
+                <span>{t3(portalLang, 'Week:', 'Woche:', 'الأسبوع:')} {availableWeeks.find((w) => w.key === selectedWeek)?.label || selectedWeek}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedWeek('all');
+                    setCurrentPage(1);
+                  }}
+                  className="rounded hover:bg-indigo-100 p-0.5"
+                  aria-label="Clear week filter"
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            )}
+
+            {/* Active Tag: Recently Uploaded */}
+            {recentPreset !== 'all' && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 border border-amber-200">
+                <span>
+                  {recentPreset === '24h'
+                    ? t3(portalLang, '⚡ Last 24 Hours', '⚡ Letzte 24 Stunden', '⚡ آخر 24 ساعة')
+                    : recentPreset === '7d'
+                    ? t3(portalLang, '🔥 Last 7 Days', '🔥 Letzte 7 Tage', '🔥 آخر 7 أيام')
+                    : t3(portalLang, '🗓️ Last 30 Days', '🗓️ Letzte 30 Tage', '🗓️ آخر 30 يوماً')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecentPreset('all');
+                    setCurrentPage(1);
+                  }}
+                  className="rounded hover:bg-amber-100 p-0.5"
+                  aria-label="Clear recency filter"
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            )}
+
             {/* Active Tag: Amount */}
             {amountFilter !== 'all' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800 border border-slate-200">
@@ -1538,7 +1693,7 @@ The original file is not available in this browser session.
             )}
           </div>
         </div>
-      ) : groupByMonth ? (
+      ) : groupingMode === 'month' ? (
         /* Grouped by Month View */
         <div className="space-y-4">
           {Object.entries(groupedDocs).map(([monthName, docs]) => (
@@ -1547,6 +1702,41 @@ The original file is not available in this browser session.
                 <div className="flex items-center gap-2">
                   <Calendar className="size-4 text-[#0B7F99]" />
                   <h3 className="text-sm font-bold text-slate-900">{monthName}</h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-500">
+                    {docs.length} {docs.length === 1 ? 'file' : 'files'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {docs.map((doc) => (
+                  <DocumentRow
+                    key={doc.id}
+                    doc={doc}
+                    companyName={companyName}
+                    portalLang={portalLang}
+                    onPreview={() => setPreviewDoc(doc)}
+                    onDownload={() => handleDownload(doc)}
+                    onDownloadOcr={() => handleDownloadOcrText(doc, buildOcrRecordFromDemoDocument(doc, companyName))}
+                    onReplace={() => onReplaceDocument?.(doc)}
+                    onDelete={() => handleDeleteDoc(doc)}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : groupingMode === 'week' ? (
+        /* Grouped by Week (Week-wise) View */
+        <div className="space-y-4">
+          {Object.entries(groupedByWeekDocs).map(([weekLabel, docs]) => (
+            <div key={weekLabel} className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Clock className="size-4 text-[#0B7F99]" />
+                  <h3 className="text-sm font-bold text-slate-900">{weekLabel}</h3>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-slate-500">
