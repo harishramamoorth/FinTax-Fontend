@@ -50,7 +50,9 @@ import ClientCorrectionModal from './ClientCorrectionModal';
 import ClientDocumentRegister from './ClientDocumentRegister';
 import safeStorage from '@/lib/safeStorage';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
-import { checkClientDeletionWindow, deleteAccountingDriveFile } from '@/services/driveFiles';
+import { checkClientDeletionWindow, deleteAccountingDriveFile, uploadAccountingDriveFile } from '@/services/driveFiles';
+import { readDemoSession } from '@/features/fintax/shared/demoAuth';
+import { parseWarningIssues } from '@/services/paddleOcr';
 
 export type ClientMonthStatus =
   | 'Not Uploaded'
@@ -511,14 +513,20 @@ export default function ClientMonthlyDashboard({
   }, [monthCards, monthStatusFilter, specificMonthFilter]);
 
   // Handle document replacement from correction modal
-  const handleReplaceDocument = (docId: string, newFile: File, clientNote?: string) => {
+  const handleReplaceDocument = async (docId: string, newFile: File, clientNote?: string) => {
+    const document = clientDocuments.find((item) => item.id === docId);
+    const session = readDemoSession();
+    const folder = session?.clientFolder || currentClientEmail || 'default';
+    const category = document?.category === 'company_formation' ? 'Formation' : document?.category === 'payroll' ? 'Payroll' : document?.category === 'correspondence' ? 'Correspondence' : 'Accounting';
+
     if (onUpdateDocument) {
-      const document = clientDocuments.find((item) => item.id === docId);
       onUpdateDocument(docId, {
         name: newFile.name,
         sizeBytes: newFile.size,
         status: 'processing',
         workflowStage: 'validation',
+        validationWarnings: [],
+        clientRequest: undefined,
         note: clientNote ? `Client uploaded corrected file: ${clientNote}` : 'Client uploaded a replacement document.',
         reviewHistory: [
           ...(document?.reviewHistory ?? []),
@@ -529,7 +537,23 @@ export default function ClientMonthlyDashboard({
           },
         ],
       });
-      setSubmissionNotice(`Replacement uploaded for ${newFile.name}. Its status will update when it is reviewed.`);
+      setSubmissionNotice(`✅ Replacement uploaded for ${newFile.name}. Sent for verification.`);
+      setCorrectionModalDoc(null);
+    }
+
+    // Upload to Drive / backend storage asynchronously and remove old file
+    try {
+      await uploadAccountingDriveFile(newFile, folder, category);
+      if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
+        await deleteAccountingDriveFile(docId, 'client').catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
+          detail: { clientFolder: folder, action: 'upload' }
+        }));
+      }
+    } catch (err) {
+      console.warn('Drive upload error on replacement:', err);
     }
   };
 
@@ -1573,6 +1597,33 @@ export default function ClientMonthlyDashboard({
                                 </>
                               )}
                             </div>
+
+                            {/* Missing Requirement Badges */}
+                            {hasAction && (() => {
+                              const rawWarn = doc.clientRequest?.reason || doc.validationWarnings?.[0] || doc.note;
+                              const parsed = parseWarningIssues(rawWarn);
+                              return parsed.missingFields.length > 0 || parsed.isLowQuality ? (
+                                <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                                  <span className="text-[9px] font-bold uppercase tracking-wider text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
+                                    Required:
+                                  </span>
+                                  {parsed.missingFields.map((f, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="inline-flex items-center gap-1 rounded bg-rose-100 text-rose-800 text-[9px] font-bold px-1.5 py-0.5 border border-rose-200 shadow-2xs"
+                                    >
+                                      <span className="size-1 rounded-full bg-rose-600 animate-pulse" />
+                                      Missing: {f}
+                                    </span>
+                                  ))}
+                                  {parsed.isLowQuality && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-amber-100 text-amber-900 text-[9px] font-bold px-1.5 py-0.5 border border-amber-200">
+                                      Low Resolution (&lt;300 DPI)
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
 
@@ -1647,11 +1698,12 @@ export default function ClientMonthlyDashboard({
                             <Button
                               variant="primary"
                               size="sm"
-                              className="rounded-lg h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                              className="rounded-lg h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
                               onClick={() => setCorrectionModalDoc(doc)}
                               icon={<UploadCloud className="size-3" />}
+                              title="View required fields and upload corrected file"
                             >
-                              Replace
+                              Replace &amp; Fix
                             </Button>
                           )}
                         </div>

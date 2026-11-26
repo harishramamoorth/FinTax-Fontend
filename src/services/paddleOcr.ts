@@ -99,6 +99,145 @@ export function validateRequiredFields(
   };
 }
 
+export interface ParsedDocumentIssue {
+  missingFields: string[];
+  isLowQuality: boolean;
+  isMismatch: boolean;
+  isCorrupt: boolean;
+  isVatMismatch: boolean;
+  cleanMessage: string;
+  fieldGuidance: Array<{
+    field: string;
+    label: string;
+    whereToFind: string;
+    requirement: string;
+    icon?: string;
+  }>;
+}
+
+export function parseWarningIssues(warningText?: string | null): ParsedDocumentIssue {
+  if (!warningText) {
+    return {
+      missingFields: [],
+      isLowQuality: false,
+      isMismatch: false,
+      isCorrupt: false,
+      isVatMismatch: false,
+      cleanMessage: '',
+      fieldGuidance: [],
+    };
+  }
+
+  const text = warningText.trim();
+  const lower = text.toLowerCase();
+
+  const missingFields: string[] = [];
+  const fieldGuidance: ParsedDocumentIssue['fieldGuidance'] = [];
+
+  const isLowQuality = lower.includes('low') || lower.includes('resolution') || lower.includes('blurry') || lower.includes('dark');
+  const isMismatch = lower.includes('mismatch') || lower.includes('belongs in') || lower.includes('unrelated');
+  const isCorrupt = lower.includes('corrupted') || lower.includes('empty') || lower.includes('could not parse');
+  const isVatMismatch = lower.includes('vat') && (lower.includes('discrepancy') || lower.includes('differ') || lower.includes('match'));
+
+  // Extract explicit field labels from "Missing required field(s): ..."
+  const missingMatch = text.match(/missing required field\(s\):\s*([^.]+)/i);
+  if (missingMatch && missingMatch[1]) {
+    const rawItems = missingMatch[1].split(/,\s*/);
+    for (const item of rawItems) {
+      const trimmed = item.trim();
+      if (trimmed && !missingFields.includes(trimmed)) {
+        missingFields.push(trimmed);
+      }
+    }
+  }
+
+  // Also check individual keywords if not explicitly listed in match
+  if (missingFields.length === 0) {
+    if (lower.includes('date') || lower.includes('belegdatum') || lower.includes('datum')) {
+      missingFields.push('Document Date / Belegdatum');
+    }
+    if (lower.includes('vendor') || lower.includes('aussteller') || lower.includes('supplier')) {
+      missingFields.push('Vendor / Aussteller');
+    }
+    if (lower.includes('gross') || lower.includes('brutto') || (lower.includes('amount') && !isVatMismatch) || lower.includes('betrag')) {
+      missingFields.push('Total Amount (Brutto) / Rechnungsbetrag');
+    }
+    if (lower.includes('invoice #') || lower.includes('rechnungsnummer') || lower.includes('rechnungs-nr')) {
+      missingFields.push('Invoice # / Rechnungsnummer');
+    }
+    if (isVatMismatch) {
+      missingFields.push('VAT Calculation / MwSt-Abstimmung');
+    }
+  }
+
+  // Populate field guidance with exact "where to find" information
+  for (const field of missingFields) {
+    const fLower = field.toLowerCase();
+    if (fLower.includes('date') || fLower.includes('datum')) {
+      fieldGuidance.push({
+        field: 'document_date',
+        label: 'Document Date / Belegdatum',
+        whereToFind: 'Top-right header or upper block next to "Datum", "Rechnungsdatum", or "Date".',
+        requirement: 'Must show full day, month, and year (e.g. 15.02.2026 or 2026-02-15). Ensure it is not cropped.',
+      });
+    } else if (fLower.includes('vendor') || fLower.includes('aussteller') || fLower.includes('supplier')) {
+      fieldGuidance.push({
+        field: 'counterparty',
+        label: 'Vendor / Aussteller / Supplier',
+        whereToFind: 'Top letterhead, logo, or vendor company details block in the upper third of the document.',
+        requirement: 'Must display the official registered company name and business address of the seller.',
+      });
+    } else if (fLower.includes('amount') || fLower.includes('brutto') || fLower.includes('gross') || fLower.includes('betrag')) {
+      fieldGuidance.push({
+        field: 'gross_amount',
+        label: 'Gross Total (Brutto) / Rechnungsbetrag',
+        whereToFind: 'Bottom totals table under "Gesamtbetrag (Brutto)", "Endbetrag EUR", or "Total Amount".',
+        requirement: 'Must show the final payable amount including all currency symbols and tax.',
+      });
+    } else if (fLower.includes('invoice') || fLower.includes('rechnung') || fLower.includes('ref')) {
+      fieldGuidance.push({
+        field: 'reference',
+        label: 'Invoice # / Rechnungsnummer',
+        whereToFind: 'Document header under "Rechnungs-Nr.", "Invoice #", or "Belegnummer".',
+        requirement: 'Unique alphanumeric identifier issued by the vendor.',
+      });
+    } else if (fLower.includes('vat') || fLower.includes('mwst') || fLower.includes('tax')) {
+      fieldGuidance.push({
+        field: 'vat_amount',
+        label: 'VAT Rate & Tax Amount / Umsatzsteuer',
+        whereToFind: 'Tax breakdown table directly above the gross total (e.g. 19% USt or 7% USt).',
+        requirement: 'Stated VAT must match the percentage of the net amount.',
+      });
+    }
+  }
+
+  // If low quality, add scan guidance
+  if (isLowQuality) {
+    fieldGuidance.push({
+      field: 'quality',
+      label: 'Scan Resolution & Readability (< 300 DPI)',
+      whereToFind: 'Entire document page area.',
+      requirement: 'Document must be captured flat, in focus, without glares or cut-off corners. Minimum 300 DPI.',
+    });
+  }
+
+  // Clean message for display
+  let cleanMessage = text;
+  if (cleanMessage.startsWith('Please re-upload: ')) {
+    cleanMessage = cleanMessage.replace('Please re-upload: ', '');
+  }
+
+  return {
+    missingFields,
+    isLowQuality,
+    isMismatch,
+    isCorrupt,
+    isVatMismatch,
+    cleanMessage,
+    fieldGuidance,
+  };
+}
+
 export interface PaddleOcrRecord {
   id: string;
   filename: string;

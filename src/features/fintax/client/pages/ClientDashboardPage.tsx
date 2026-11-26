@@ -35,7 +35,14 @@ import {
   Loader2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
-import { checkClientDeletionWindow, deleteAccountingDriveFile, getAccountingDriveFiles, getBackendBaseUrl, type DriveFile } from '@/services/driveFiles';
+import {
+  checkClientDeletionWindow,
+  deleteAccountingDriveFile,
+  getAccountingDriveFiles,
+  uploadAccountingDriveFile,
+  getBackendBaseUrl,
+  type DriveFile,
+} from '@/services/driveFiles';
 import type { AssistantLanguage } from '../clientAssistant';
 import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
@@ -222,6 +229,7 @@ export default function ClientDashboardPage({
       setDeletingDocId(null);
     }
   };
+  const [replacementNotice, setReplacementNotice] = useState<string | null>(null);
   const portalLang = usePortalLanguage((state) => state.language) || (language as any) || 'en';
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
 
@@ -374,6 +382,8 @@ export default function ClientDashboardPage({
           sample: false,
           confidence: 95,
           note: file.warning ? `Mismatch notice: ${file.warning}` : docType,
+          validationWarnings: file.warning ? [file.warning] : [],
+          clientRequest: file.warning ? { reason: file.warning, createdAt: file.uploaded_at } : undefined,
           contentUrl: file.content_url || (file.id ? `${getBackendBaseUrl()}/api/files/${file.id}/content` : undefined),
           fields: {
             documentDate: `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
@@ -459,14 +469,23 @@ export default function ClientDashboardPage({
     handleTabChange('upload');
   };
 
-  const handleReplaceDocument = (docId: string, newFile: File, clientNote?: string) => {
+  const handleReplaceDocument = async (docId: string, newFile: File, clientNote?: string) => {
+    const existingDoc = clientDocs.find((d) => d.id === docId);
+    const category = existingDoc?.category || 'accounting';
+    const blobUrl = typeof URL !== 'undefined' ? URL.createObjectURL(newFile) : undefined;
+
+    // 1. Update store immediately with clean status and cleared warnings
     updateDocument(docId, {
       name: newFile.name,
       sizeBytes: newFile.size,
       status: 'processing',
       workflowStage: 'validation',
-      note: clientNote ? `Client uploaded corrected file: ${clientNote}` : 'Client replaced document. Re-checking arithmetic.',
+      contentUrl: blobUrl,
+      validationWarnings: [],
+      clientRequest: undefined,
+      note: clientNote ? `Client uploaded corrected file: ${clientNote}` : 'Corrected replacement uploaded. Verifying details.',
       reviewHistory: [
+        ...(existingDoc?.reviewHistory || []),
         {
           at: new Date().toISOString(),
           action: 'Document Replaced',
@@ -474,11 +493,40 @@ export default function ClientDashboardPage({
         },
       ],
     });
+
     setCorrectionModalDoc(null);
+    setReplacementNotice(`✅ Corrected document "${newFile.name}" submitted successfully! Sent for verification.`);
+    setTimeout(() => setReplacementNotice(null), 8000);
+
+    // 2. Upload to Drive / backend storage and clean up old file
+    try {
+      await uploadAccountingDriveFile(newFile, resolvedClientFolder, category);
+      if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
+        await deleteAccountingDriveFile(docId, 'client').catch(() => {});
+      }
+    } catch (err) {
+      console.warn('Drive upload error on replacement:', err);
+    }
   };
 
   return (
     <div className="space-y-5">
+      {/* Replacement Success Banner */}
+      {replacementNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-sm animate-fadeIn">
+          <div className="flex items-center gap-2">
+            <span className="flex size-6 items-center justify-center rounded-full bg-emerald-200 text-emerald-800">✓</span>
+            <span>{replacementNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReplacementNotice(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
       {/* ─────────────────────────────────────────────────────────────
           PAGE 1: MONTHS / OVERVIEW (Matching design mockup)
          ───────────────────────────────────────────────────────────── */}

@@ -57,6 +57,7 @@ import {
   buildOcrRecordFromDemoDocument,
   generateClientPdfBlobUrl,
   getRecordDocumentUrl,
+  parseWarningIssues,
   type PaddleOcrRecord,
   type PaddleOcrLine,
 } from '@/services/paddleOcr';
@@ -2304,6 +2305,33 @@ function DocumentRow({
               </>
             )}
           </div>
+
+          {/* Action Required: Prominent Missing Requirements Tags */}
+          {wf.tone === 'action' && (() => {
+            const rawWarn = doc.clientRequest?.reason || doc.validationWarnings?.[0] || doc.note;
+            const parsed = parseWarningIssues(rawWarn);
+            return parsed.missingFields.length > 0 || parsed.isLowQuality ? (
+              <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
+                  Required:
+                </span>
+                {parsed.missingFields.map((f, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 rounded bg-rose-100 text-rose-800 text-[9px] font-bold px-1.5 py-0.5 border border-rose-200 shadow-2xs"
+                  >
+                    <span className="size-1 rounded-full bg-rose-600 animate-pulse" />
+                    Missing: {f}
+                  </span>
+                ))}
+                {parsed.isLowQuality && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-100 text-amber-900 text-[9px] font-bold px-1.5 py-0.5 border border-amber-200">
+                    Low Resolution (&lt;300 DPI)
+                  </span>
+                )}
+              </div>
+            ) : null;
+          })()}
         </div>
       </div>
 
@@ -2354,12 +2382,13 @@ function DocumentRow({
               variant="primary"
               size="sm"
               onClick={onReplace}
-              className="rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold h-8 px-2.5 touch-manipulation"
+              className="rounded-xl text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold h-8 px-2.5 touch-manipulation cursor-pointer"
               icon={doc.status === 'password_required' ? <Lock className="size-3" /> : <AlertTriangle className="size-3" />}
+              title="View required fields and upload corrected file"
             >
               {doc.status === 'password_required'
                 ? t3(portalLang, 'Upload Copy', 'Kopie hochladen', 'رفع نسخة')
-                : t3(portalLang, 'Replace', 'Ersetzen', 'استبدال')}
+                : t3(portalLang, 'Replace & Fix', 'Ersetzen & Beheben', 'استبدال وتصحيح')}
             </Button>
           ) : null}
 

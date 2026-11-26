@@ -31,6 +31,7 @@ import {
 } from '@/services/driveFiles';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '@/features/fintax/shared/demoAuth';
+import { parseWarningIssues } from '@/services/paddleOcr';
 import safeStorage from '@/lib/safeStorage';
 
 export type PanelCategory = 'formation' | 'payroll' | 'accounting' | 'correspondence' | 'all' | 'action';
@@ -482,6 +483,8 @@ export default function AccountingDriveFilesPanel({
           clientId: (typeof window !== 'undefined' ? readDemoSession()?.email : null) || clientFolder,
           sample: false,
           note: res.warning ? `Mismatch notice: ${res.warning}` : docTypeToUpload,
+          validationWarnings: res.warning ? [res.warning] : [],
+          clientRequest: res.warning ? { reason: res.warning, createdAt: new Date().toISOString() } : undefined,
           fields: {
             documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
             description: docTypeToUpload,
@@ -545,7 +548,10 @@ export default function AccountingDriveFilesPanel({
             : 'bank_statement') as any,
           area: activeAreaKey,
           documentType: docTypeToUse,
-          status: 'approved' as any,
+          status: res.warning ? ('action_required' as any) : ('approved' as any),
+          validationWarnings: res.warning ? [res.warning] : [],
+          clientRequest: res.warning ? { reason: res.warning, createdAt: new Date().toISOString() } : undefined,
+          note: res.warning ? `Mismatch notice: ${res.warning}` : docTypeToUse,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           clientId: (typeof window !== 'undefined' ? readDemoSession()?.email : null) || clientFolder,
@@ -938,18 +944,46 @@ export default function AccountingDriveFilesPanel({
                       {file.filename}
                     </p>
 
-                    {/* Genuine Warning Notice Banner */}
-                    {hasIssue && (
-                      <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-900 leading-relaxed shadow-2xs">
-                        <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose-600" />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-semibold">{issueWarningText}</p>
-                          <p className="text-[11px] text-rose-700 mt-0.5 font-medium">
-                            Please use <strong>Replace / Re-upload</strong> to replace with the correct document, or <strong>Delete</strong> if uploaded by mistake.
+                    {/* Genuine Warning Notice Banner with Structured Missing Requirements */}
+                    {hasIssue && (() => {
+                      const parsed = parseWarningIssues(issueWarningText);
+                      return (
+                        <div className="mt-1.5 rounded-xl border border-rose-200 bg-rose-50/80 p-2.5 text-xs text-rose-900 leading-relaxed shadow-2xs space-y-1.5">
+                          <div className="flex items-start gap-1.5">
+                            <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-rose-600" />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-rose-950">{parsed.cleanMessage}</p>
+                            </div>
+                          </div>
+
+                          {/* Visual Badges of specific missing requirements */}
+                          {parsed.missingFields.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="text-[10px] font-bold text-rose-800 uppercase tracking-wide">Required:</span>
+                              {parsed.missingFields.map((field, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-1 rounded-md bg-white border border-rose-300 text-rose-700 px-2 py-0.5 text-[10px] font-bold shadow-2xs"
+                                >
+                                  <span className="size-1.5 rounded-full bg-rose-500 animate-pulse" />
+                                  {field}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {parsed.isLowQuality && (
+                            <div className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-300 text-amber-800 px-2 py-0.5 text-[10px] font-bold">
+                              <span>⚠️ Low Resolution: Please upload a sharp scan (&ge;300 DPI)</span>
+                            </div>
+                          )}
+
+                          <p className="text-[11px] text-rose-700 pt-0.5 font-medium">
+                            Click <strong>Replace / Re-upload</strong> to see where these required fields must be on your document and upload the corrected file.
                           </p>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     <p className="mt-1 text-xs text-slate-500">
                       {filePeriod(file)} <span className="px-1">·</span> {formatFileSize(file.size_bytes)}{' '}
@@ -965,8 +999,38 @@ export default function AccountingDriveFilesPanel({
                     <button
                       type="button"
                       onClick={() => {
-                        if (onReplaceDocument && matchingDemoDoc) {
-                          onReplaceDocument(matchingDemoDoc);
+                        const docForModal: any = matchingDemoDoc || {
+                          id: file.id,
+                          name: file.filename,
+                          category: file.category.toLowerCase() as any,
+                          area: file.category.toLowerCase() as any,
+                          documentType: docTypeLabel,
+                          status: 'rejected' as const,
+                          confidence: 0.95,
+                          createdAt: file.uploaded_at,
+                          sizeBytes: file.size_bytes,
+                          validationWarnings: [issueWarningText],
+                          clientRequest: {
+                            reason: issueWarningText,
+                            createdAt: file.uploaded_at,
+                          },
+                          note: issueWarningText,
+                          fields: {
+                            documentDate: '',
+                            counterparty: '',
+                            reference: '',
+                            description: issueWarningText,
+                            netAmount: '',
+                            vatRate: '',
+                            vatAmount: '',
+                            grossAmount: '',
+                            debitAccount: '',
+                            creditAccount: '',
+                          },
+                        };
+
+                        if (onReplaceDocument) {
+                          onReplaceDocument(docForModal);
                         } else {
                           setReuploadTargetFile(file);
                           reuploadInputRef.current?.click();
