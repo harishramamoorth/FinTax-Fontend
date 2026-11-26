@@ -31,7 +31,6 @@ const DEFAULT_CLIENT_SESSION: DemoSession = {
 
 export default function ClientDashboardPage() {
   const router = useRouter();
-  const [mounted, setMounted] = useState(false);
   const [session, setSession] = useState<DemoSession>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -47,7 +46,6 @@ export default function ClientDashboardPage() {
   const setLanguage = usePortalLanguage((state) => state.setLanguage);
 
   useEffect(() => {
-    setMounted(true);
     try {
       const s = readDemoSession() || DEFAULT_CLIENT_SESSION;
       if (s) {
@@ -66,17 +64,6 @@ export default function ClientDashboardPage() {
     clearDemoSession();
     router.replace('/login');
   };
-
-  if (!mounted) {
-    return (
-      <div className="flex h-screen w-full items-center justify-center bg-slate-50">
-        <div className="flex flex-col items-center gap-3">
-          <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
-          <span className="text-xs font-semibold text-slate-500">Loading Client Workspace...</span>
-        </div>
-      </div>
-    );
-  }
 
   if (!session.privacyAccepted) {
     return (

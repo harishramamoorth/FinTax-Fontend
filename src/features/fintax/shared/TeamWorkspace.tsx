@@ -2553,20 +2553,74 @@ function ClientUploadsPanel({
       <div className="border-b hairline px-4 py-3.5 sm:px-5">
         <h2 className="text-base font-semibold">Client uploads</h2><p className="mt-1 text-sm text-muted">New uploads appear as soon as received. Staff review starts after the client reviews and saves the document details.</p>
       </div>
-      <div className="sticky top-[60px] z-20 border-b hairline bg-bg2/95 px-3 py-3 backdrop-blur sm:px-4 lg:static lg:px-5">
-        <div className="flex items-center gap-2 lg:gap-3">
-          <label className="relative block min-w-0 flex-1 lg:max-w-64">
+      <div className="border-b hairline bg-bg2/95 px-3 py-3 backdrop-blur sm:px-4 lg:px-5 space-y-2.5">
+        {/* Row 1: Search bar, Status dropdown, Mobile Filter button, Clear filters & Category Chips */}
+        <div className="flex items-center gap-2 lg:gap-3 flex-wrap">
+          <label className="relative block flex-1 min-w-[160px] max-w-sm">
             <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-            <Input aria-label="Search client uploads" value={query} onChange={(event) => updateUploadParam('uploadsQ', event.target.value, true)} placeholder="Client, file, reference" className="h-11 ps-9 text-sm placeholder:text-muted focus-visible:ring-2 focus-visible:ring-cyan/30" />
+            <Input
+              aria-label="Search client uploads"
+              value={query}
+              onChange={(event) => updateUploadParam('uploadsQ', event.target.value, true)}
+              placeholder="Search client, file, reference..."
+              className="h-10 ps-9 text-xs placeholder:text-muted focus-visible:ring-2 focus-visible:ring-cyan/30"
+            />
           </label>
+
           <label className="sr-only" htmlFor="client-upload-status-filter">Filter uploads by status</label>
-          <select id="client-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
-            <option value="all">All statuses</option><option value="pending">Awaiting next step</option><option value="processing">Processing</option><option value="review">Ready for review</option><option value="attention">Needs attention</option><option value="completed">Completed</option>
+          <select
+            id="client-upload-status-filter"
+            value={statusFilter}
+            onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)}
+            className="hidden h-10 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-cyan sm:block"
+          >
+            <option value="all">All statuses</option>
+            <option value="pending">Awaiting next step</option>
+            <option value="processing">Processing</option>
+            <option value="review">Ready for review</option>
+            <option value="attention">Needs attention</option>
+            <option value="completed">Completed</option>
           </select>
 
+          <button
+            ref={filterTriggerRef}
+            type="button"
+            onClick={() => setFilterSheetOpen(true)}
+            aria-label={`Open upload filters${hasActiveFilters ? ', filters active' : ''}`}
+            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border hairline bg-bg2 px-3 text-xs font-bold text-ink focus-visible:outline-2 focus-visible:outline-cyan lg:hidden"
+          >
+            <Filter className="size-4" />
+            <span>Filters</span>
+            {hasActiveFilters && <span className="size-2 rounded-full bg-cyan" />}
+          </button>
+
+          {/* Desktop Category Chips */}
+          <div className="hidden min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:flex justify-end" role="tablist" aria-label="Filter uploads by client section">
+            <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="hidden h-10 shrink-0 rounded-xl px-2.5 text-xs font-bold text-rose-600 hover:bg-rose-50 transition lg:inline-flex lg:items-center"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        {/* Row 2 (Desktop): Year, Month, Week, Recency Dropdowns Ribbon */}
+        <div className="hidden lg:flex items-center gap-2 pt-1 border-t hairline/60">
+          <span className="text-[11px] font-bold text-muted uppercase tracking-wider mr-1 shrink-0">Intake period:</span>
+
           {/* Year Filter */}
-          <label className="sr-only" htmlFor="client-upload-year-filter">Filter uploads by year</label>
-          <select id="client-upload-year-filter" value={requestedYear} onChange={(event) => updateUploadParam('uploadsYear', event.target.value)} className="hidden h-11 min-w-28 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select
+            id="client-upload-year-filter"
+            value={requestedYear}
+            onChange={(event) => updateUploadParam('uploadsYear', event.target.value)}
+            className="h-8 rounded-lg border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-cyan"
+          >
             <option value="all">All years</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>{yr}</option>
@@ -2574,8 +2628,12 @@ function ClientUploadsPanel({
           </select>
 
           {/* Month Filter */}
-          <label className="sr-only" htmlFor="client-upload-month-filter">Filter uploads by month</label>
-          <select id="client-upload-month-filter" value={requestedMonth} onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)} className="hidden h-11 min-w-32 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select
+            id="client-upload-month-filter"
+            value={requestedMonth}
+            onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)}
+            className="h-8 rounded-lg border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-cyan"
+          >
             <option value="all">All months</option>
             {CALENDAR_MONTH_NAMES.map((mShort, idx) => {
               const mKey = `${activeCalendarYear}-${String(idx + 1).padStart(2, '0')}`;
@@ -2584,8 +2642,12 @@ function ClientUploadsPanel({
           </select>
 
           {/* Week Filter */}
-          <label className="sr-only" htmlFor="client-upload-week-filter">Filter uploads by week</label>
-          <select id="client-upload-week-filter" value={requestedWeek} onChange={(event) => updateUploadParam('uploadsWeek', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select
+            id="client-upload-week-filter"
+            value={requestedWeek}
+            onChange={(event) => updateUploadParam('uploadsWeek', event.target.value)}
+            className="h-8 rounded-lg border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-cyan max-w-[200px]"
+          >
             <option value="all">All weeks</option>
             {availableWeeksList.map((w) => (
               <option key={w.key} value={w.key}>{w.label}</option>
@@ -2593,25 +2655,33 @@ function ClientUploadsPanel({
           </select>
 
           {/* Recently Uploaded Preset */}
-          <label className="sr-only" htmlFor="client-upload-recent-filter">Filter recently uploaded</label>
-          <select id="client-upload-recent-filter" value={requestedRecent} onChange={(event) => updateUploadParam('uploadsRecent', event.target.value)} className="hidden h-11 min-w-32 rounded-xl border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select
+            id="client-upload-recent-filter"
+            value={requestedRecent}
+            onChange={(event) => updateUploadParam('uploadsRecent', event.target.value)}
+            className="h-8 rounded-lg border hairline bg-bg2 px-2.5 text-xs font-semibold text-ink focus-visible:outline-2 focus-visible:outline-cyan"
+          >
             <option value="all">Any upload time</option>
             <option value="24h">⚡ Last 24 Hours</option>
             <option value="7d">🔥 Last 7 Days</option>
             <option value="30d">🗓️ Last 30 Days</option>
           </select>
 
-          <button ref={filterTriggerRef} type="button" onClick={() => setFilterSheetOpen(true)} aria-label={`Open upload filters${hasActiveFilters ? ', filters active' : ''}`} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border hairline bg-bg2 px-3 text-sm font-medium text-ink/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:hidden">
-            <Filter className="size-4" /><span className="hidden min-[360px]:inline">Filters</span><span className="min-[360px]:hidden">Filter</span>{hasActiveFilters ? <span className="size-2 rounded-full bg-cyan" /> : null}
-          </button>
-          <div className="hidden min-w-0 flex-1 items-center gap-2 overflow-x-auto lg:flex" role="tablist" aria-label="Filter uploads by client section">
-            <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
-          </div>
-          {hasActiveFilters && <button type="button" onClick={clearFilters} className="hidden min-h-11 shrink-0 rounded-lg px-2 text-sm font-medium text-cyan hover:bg-cyan/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:inline-flex lg:items-center">Clear filters</button>}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-xs font-bold text-rose-600 hover:underline ml-auto"
+            >
+              Reset all
+            </button>
+          )}
         </div>
-        <div className="mt-2 flex gap-2 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="Filter uploads by client section">
+
+        {/* Mobile Category Chips */}
+        <div className="flex gap-2 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="Filter uploads by client section">
           <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
-          {hasActiveFilters && <button type="button" onClick={clearFilters} className="min-h-11 shrink-0 rounded-full px-3 text-xs font-medium text-cyan hover:bg-cyan/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan">Clear all</button>}
+          {hasActiveFilters && <button type="button" onClick={clearFilters} className="min-h-9 shrink-0 rounded-full px-3 text-xs font-bold text-rose-600 hover:bg-rose-50">Clear all</button>}
         </div>
         {sectionId !== 'all' && <p className="mt-2 text-xs leading-5 text-muted">{CLIENT_DOCUMENT_SECTIONS.find((section) => section.id === sectionId)?.description}</p>}
         {filterSheetOpen && typeof document !== 'undefined' && createPortal(<div className="fixed inset-0 z-[80] flex items-end bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setFilterSheetOpen(false)}>
@@ -2812,13 +2882,20 @@ function ClientUploadsPanel({
         })}
         </ul>
         <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[820px] table-fixed text-left text-sm lg:min-w-[980px]">
-            <colgroup><col className="w-[30%]" /><col className="hidden w-[15%] lg:table-column" /><col className="w-[16%]" /><col className="w-[19%]" /><col className="w-[20%]" /></colgroup>
-            <thead className="sticky top-[72px] z-10 bg-bg/95 text-xs font-semibold uppercase tracking-wide text-muted shadow-[0_1px_0_rgba(15,23,42,.08)]">
+          <table className="w-full min-w-[920px] table-fixed text-left text-sm">
+            <colgroup>
+              <col className="w-[26%] min-w-[210px]" />
+              <col className="w-[18%] min-w-[150px]" />
+              <col className="w-[12%] min-w-[110px]" />
+              <col className="w-[22%] min-w-[180px]" />
+              <col className="w-[10%] min-w-[120px]" />
+              <col className="w-[12%] min-w-[150px]" />
+            </colgroup>
+            <thead className="border-b hairline bg-bg2/90 text-xs font-semibold uppercase tracking-wider text-muted">
               <tr>
                 <th scope="col" className="px-4 py-3">File & Client</th>
-                <th scope="col" className="hidden px-3 py-3 lg:table-cell">Given Date & Period</th>
-                <th scope="col" className="hidden px-3 py-3 lg:table-cell">Category</th>
+                <th scope="col" className="px-3 py-3">Given Date & Period</th>
+                <th scope="col" className="px-3 py-3">Category</th>
                 <th scope="col" className="px-3 py-3">What is Needed / Status</th>
                 <th scope="col" className="px-3 py-3">Assigned to</th>
                 <th scope="col" className="px-3 py-3 text-right">Action</th>
@@ -2835,11 +2912,11 @@ function ClientUploadsPanel({
 
                 return <tr key={item.id} className="transition-colors hover:bg-ink/[.035] focus-within:bg-cyan/[.035]">
                   <td className="px-4 py-3.5">
-                    <p className="truncate text-sm font-semibold text-ink" title={item.name}>{item.name}</p>
+                    <p className="truncate text-sm font-bold text-ink" title={item.name}>{item.name}</p>
                     <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
                     <p className="mt-1 truncate text-xs text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
                   </td>
-                  <td className="hidden px-3 py-3.5 text-xs lg:table-cell">
+                  <td className="px-3 py-3.5 text-xs">
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5">
                         <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
@@ -2859,7 +2936,7 @@ function ClientUploadsPanel({
                       </div>
                     </div>
                   </td>
-                  <td className="hidden px-3 py-3.5 text-sm text-ink/80 lg:table-cell font-medium">{labelFor(item.category)}</td>
+                  <td className="px-3 py-3.5 text-xs text-ink/80 font-medium">{labelFor(item.category)}</td>
                   <td className="px-3 py-3.5">
                     {isActionRequired ? (
                       <div className="space-y-1">
@@ -2897,15 +2974,20 @@ function ClientUploadsPanel({
                     )}
                   </td>
                   <td className="px-3 py-3.5">
-                    {adminStyle ? <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-11 w-full min-w-0 rounded-lg border hairline bg-bg2 px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
-                      <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
-                    </select> : <span className="text-sm text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
+                    {adminStyle ? (
+                      <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-9 w-full min-w-[100px] max-w-[130px] rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                        <option value="">Unassigned</option>
+                        {staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
+                      </select>
+                    ) : (
+                      <span className="text-xs text-ink/80 block truncate max-w-[120px]">{assignedStaff?.name ?? 'Team queue'}</span>
+                    )}
                   </td>
-                  <td className="px-3 py-3.5">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button className="min-h-11 px-2.5" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}</Button>
+                  <td className="px-3 py-3.5 text-right whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                      <Button className="min-h-9 px-2.5 text-xs font-bold shrink-0" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process'}</Button>
                       {adminStyle && (
-                        <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-10 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
+                        <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-9 shrink-0 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
                           <Trash2 className="size-4" />
                         </button>
                       )}
