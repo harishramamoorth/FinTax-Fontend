@@ -2554,7 +2554,7 @@ function ClientUploadsPanel({
         <h2 className="text-base font-semibold">Client uploads</h2><p className="mt-1 text-sm text-muted">New uploads appear as soon as received. Staff review starts after the client reviews and saves the document details.</p>
       </div>
       <div className="border-b hairline bg-bg2/95 px-3 py-3 backdrop-blur sm:px-4 lg:px-5 space-y-2.5">
-        {/* Row 1: Search bar, Status dropdown, Mobile Filter button, Clear filters & Category Chips */}
+        {/* Tier 1: Search bar, Status dropdown, Mobile Filter button & Clear filters */}
         <div className="flex items-center gap-2 lg:gap-3 flex-wrap">
           <label className="relative block flex-1 min-w-[160px] max-w-sm">
             <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
@@ -2594,24 +2594,26 @@ function ClientUploadsPanel({
             {hasActiveFilters && <span className="size-2 rounded-full bg-cyan" />}
           </button>
 
-          {/* Desktop Category Chips */}
-          <div className="hidden min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:flex justify-end" role="tablist" aria-label="Filter uploads by client section">
-            <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
-          </div>
-
           {hasActiveFilters && (
             <button
               type="button"
               onClick={clearFilters}
-              className="hidden h-10 shrink-0 rounded-xl px-2.5 text-xs font-bold text-rose-600 hover:bg-rose-50 transition lg:inline-flex lg:items-center"
+              className="h-10 shrink-0 rounded-xl px-2.5 text-xs font-bold text-rose-600 hover:bg-rose-50 transition inline-flex items-center ml-auto"
             >
               Clear filters
             </button>
           )}
         </div>
 
-        {/* Row 2 (Desktop): Year, Month, Week, Recency Dropdowns Ribbon */}
-        <div className="hidden lg:flex items-center gap-2 pt-1 border-t hairline/60">
+        {/* Tier 2: Responsive Category Filter Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto justify-start no-scrollbar py-0.5 select-none touch-pan-x" role="tablist" aria-label="Filter uploads by client section">
+          <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
+        </div>
+
+        {sectionId !== 'all' && <p className="text-xs leading-4 text-muted">{CLIENT_DOCUMENT_SECTIONS.find((section) => section.id === sectionId)?.description}</p>}
+
+        {/* Tier 3 (Desktop): Year, Month, Week, Recency Dropdowns Ribbon */}
+        <div className="hidden lg:flex items-center gap-2 pt-1 border-t hairline/60 flex-wrap">
           <span className="text-[11px] font-bold text-muted uppercase tracking-wider mr-1 shrink-0">Intake period:</span>
 
           {/* Year Filter */}
@@ -2676,12 +2678,6 @@ function ClientUploadsPanel({
               Reset all
             </button>
           )}
-        </div>
-
-        {/* Mobile Category Chips */}
-        <div className="flex gap-2 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="Filter uploads by client section">
-          <UploadCategoryChips sections={sectionCounts} selected={sectionId} onSelect={(value) => updateUploadParam('uploadsCategory', value)} />
-          {hasActiveFilters && <button type="button" onClick={clearFilters} className="min-h-9 shrink-0 rounded-full px-3 text-xs font-bold text-rose-600 hover:bg-rose-50">Clear all</button>}
         </div>
         {sectionId !== 'all' && <p className="mt-2 text-xs leading-5 text-muted">{CLIENT_DOCUMENT_SECTIONS.find((section) => section.id === sectionId)?.description}</p>}
         {filterSheetOpen && typeof document !== 'undefined' && createPortal(<div className="fixed inset-0 z-[80] flex items-end bg-slate-950/40 lg:hidden" role="presentation" onClick={() => setFilterSheetOpen(false)}>
@@ -2882,23 +2878,23 @@ function ClientUploadsPanel({
         })}
         </ul>
         <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[920px] table-fixed text-left text-sm">
+          <table className="w-full min-w-[760px] table-fixed text-left text-sm">
             <colgroup>
-              <col className="w-[26%] min-w-[210px]" />
-              <col className="w-[18%] min-w-[150px]" />
-              <col className="w-[12%] min-w-[110px]" />
-              <col className="w-[22%] min-w-[180px]" />
-              <col className="w-[10%] min-w-[120px]" />
-              <col className="w-[12%] min-w-[150px]" />
+              <col className="w-[26%] min-w-[170px]" />
+              <col className="w-[18%] min-w-[130px]" />
+              <col className="w-[12%] min-w-[95px]" />
+              <col className="w-[22%] min-w-[150px]" />
+              <col className="w-[11%] min-w-[100px]" />
+              <col className="w-[11%] min-w-[115px]" />
             </colgroup>
             <thead className="border-b hairline bg-bg2/90 text-xs font-semibold uppercase tracking-wider text-muted">
               <tr>
-                <th scope="col" className="px-4 py-3">File & Client</th>
-                <th scope="col" className="px-3 py-3">Given Date & Period</th>
-                <th scope="col" className="px-3 py-3">Category</th>
-                <th scope="col" className="px-3 py-3">What is Needed / Status</th>
-                <th scope="col" className="px-3 py-3">Assigned to</th>
-                <th scope="col" className="px-3 py-3 text-right">Action</th>
+                <th scope="col" className="px-3 py-2.5">File & Client</th>
+                <th scope="col" className="px-3 py-2.5">Given Date & Period</th>
+                <th scope="col" className="px-3 py-2.5">Category</th>
+                <th scope="col" className="px-3 py-2.5">What is Needed / Status</th>
+                <th scope="col" className="px-3 py-2.5">Assigned to</th>
+                <th scope="col" className="px-3 py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line/20">
@@ -2910,13 +2906,13 @@ function ClientUploadsPanel({
                 const parsed = parseWarningIssues(rawWarn);
                 const isActionRequired = item.status !== 'approved';
 
-                return <tr key={item.id} className="transition-colors hover:bg-ink/[.035] focus-within:bg-cyan/[.035]">
-                  <td className="px-4 py-3.5">
+                return <tr key={item.id} className="transition-colors hover:bg-ink/[.035] focus-within:bg-cyan/[.035] align-top">
+                  <td className="px-3 py-2.5">
                     <p className="truncate text-sm font-bold text-ink" title={item.name}>{item.name}</p>
                     <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
-                    <p className="mt-1 truncate text-xs text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
                   </td>
-                  <td className="px-3 py-3.5 text-xs">
+                  <td className="px-3 py-2.5 text-xs">
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5">
                         <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
@@ -2936,8 +2932,8 @@ function ClientUploadsPanel({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-3.5 text-xs text-ink/80 font-medium">{labelFor(item.category)}</td>
-                  <td className="px-3 py-3.5">
+                  <td className="px-3 py-2.5 text-xs text-ink/80 font-medium">{labelFor(item.category)}</td>
+                  <td className="px-3 py-2.5">
                     {isActionRequired ? (
                       <div className="space-y-1">
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 text-[10px] font-bold">
@@ -2973,9 +2969,9 @@ function ClientUploadsPanel({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-3.5">
+                  <td className="px-3 py-2.5">
                     {adminStyle ? (
-                      <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-9 w-full min-w-[100px] max-w-[130px] rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                      <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-8 w-full min-w-[95px] max-w-[125px] rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
                         <option value="">Unassigned</option>
                         {staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
                       </select>
@@ -2983,12 +2979,12 @@ function ClientUploadsPanel({
                       <span className="text-xs text-ink/80 block truncate max-w-[120px]">{assignedStaff?.name ?? 'Team queue'}</span>
                     )}
                   </td>
-                  <td className="px-3 py-3.5 text-right whitespace-nowrap">
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
-                      <Button className="min-h-9 px-2.5 text-xs font-bold shrink-0" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process'}</Button>
+                      <Button className="min-h-8 h-8 px-2.5 text-xs font-bold shrink-0" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process'}</Button>
                       {adminStyle && (
-                        <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-9 shrink-0 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
-                          <Trash2 className="size-4" />
+                        <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-8 shrink-0 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
+                          <Trash2 className="size-3.5" />
                         </button>
                       )}
                       <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
@@ -3028,9 +3024,37 @@ function UploadCategoryChips({
   selected: ClientDocumentSectionId | 'all';
   onSelect: (id: ClientDocumentSectionId | 'all') => void;
 }) {
-  return <>{sections.map((section) => <button key={section.id} type="button" role="tab" aria-selected={selected === section.id} aria-label={`${section.label}${section.description ? `: ${section.description}` : ''}. ${section.count} uploads`} onClick={() => onSelect(section.id)} className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan ${selected === section.id ? 'border-cyan/30 bg-cyan/10 text-cyan' : 'border-line/20 bg-bg2 text-ink/80 hover:bg-ink/5'}`}>
-    {section.label}<span className="rounded-full bg-ink/5 px-1.5 py-0.5 text-xs tabular-nums">{section.count}</span>
-  </button>)}</>;
+  return (
+    <>
+      {sections.map((section) => {
+        const isSelected = selected === section.id;
+        return (
+          <button
+            key={section.id}
+            type="button"
+            role="tab"
+            aria-selected={isSelected}
+            aria-label={`${section.label}${section.description ? `: ${section.description}` : ''}. ${section.count} uploads`}
+            onClick={() => onSelect(section.id)}
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer select-none ${
+              isSelected
+                ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs font-bold'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 shadow-2xs'
+            }`}
+          >
+            <span>{section.label}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
+                isSelected ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {section.count}
+            </span>
+          </button>
+        );
+      })}
+    </>
+  );
 }
 
 function UploadMetric({
