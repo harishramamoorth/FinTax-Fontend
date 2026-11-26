@@ -9,7 +9,7 @@ import {
   Pencil, Plus, Power, Search, Settings2, ShieldCheck, Trash2, Upload, Users, Wallet, X, LogOut,
   ScanLine, Cpu, Sparkles, Copy, ExternalLink, RefreshCw, FileCode, CheckCheck,
   Eye, Image as ImageIcon, ZoomIn, ZoomOut, Maximize2, Split, Table as TableIcon, LayoutGrid, ArrowUpRight, Download,
-  AlertTriangle,
+  AlertTriangle, Calendar, AlertCircle,
 } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Panel, Skeleton } from '@/components/ui/primitives';
 import {
@@ -18,7 +18,7 @@ import {
   validateDemoFields, validateDemoFile,
   type DemoCategory, type DemoDocument, type DemoFields,
 } from './demoWorkflow';
-import type { DemoRole } from './demoAccounts';
+import { DEMO_CLIENTS, type DemoRole } from './demoAccounts';
 import ClientsPage from './ClientsPage';
 import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoAuditEvent, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment, type DemoWorkspaceSettings } from '@/stores/demoDocumentsStore';
 import StatFlow from './StatFlow';
@@ -31,8 +31,8 @@ import fintaxLogo from './fintax-logo.png';
 import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
 import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 import safeStorage from '@/lib/safeStorage';
-import { getBackendClientAccounts, getAccountingDriveFiles, driveFileContentUrl, type DriveFile } from '@/services/driveFiles';
-import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, type PaddleOcrRecord } from '@/services/paddleOcr';
+import { getBackendClientAccounts, getAccountingDriveFiles, driveFileContentUrl, deleteAccountingDriveFile, type DriveFile } from '@/services/driveFiles';
+import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
 
@@ -1647,6 +1647,7 @@ function ClientUploadsPanel({
   const requestedClientId = searchParams.get('uploadsClient') ?? 'all';
   const requestedSection = searchParams.get('uploadsCategory') ?? 'all';
   const requestedStatus = searchParams.get('uploadsStatus') ?? 'all';
+  const requestedMonth = searchParams.get('uploadsMonth') ?? 'all';
   const sectionId: ClientDocumentSectionId | 'all' = CLIENT_DOCUMENT_SECTIONS.some((section) => section.id === requestedSection)
     ? requestedSection as ClientDocumentSectionId
     : 'all';
@@ -1664,13 +1665,13 @@ function ClientUploadsPanel({
   const clearFilters = () => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
-      ['uploadsQ', 'uploadsClient', 'uploadsCategory', 'uploadsStatus'].forEach((key) => next.delete(key));
+      ['uploadsQ', 'uploadsClient', 'uploadsCategory', 'uploadsStatus', 'uploadsMonth'].forEach((key) => next.delete(key));
       return next;
     });
     setPage(0);
     setFilterSheetOpen(false);
   };
-  const hasActiveFilters = Boolean(query || requestedClientId !== 'all' || sectionId !== 'all' || statusFilter !== 'all');
+  const hasActiveFilters = Boolean(query || requestedClientId !== 'all' || sectionId !== 'all' || statusFilter !== 'all' || requestedMonth !== 'all');
   const clients = new Map<string, { name: string; email: string }>();
   documents.forEach((document) => {
     if (!document.clientId) return;
@@ -1728,7 +1729,14 @@ function ClientUploadsPanel({
       || (statusFilter === 'review' && item.status === 'review')
       || (statusFilter === 'attention' && ['needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status))
       || (statusFilter === 'completed' && item.status === 'approved');
-    return matchesQuery && matchesStatus;
+
+    const dt = new Date(item.fields?.documentDate || item.createdAt);
+    const mNum = !isNaN(dt.getTime()) ? dt.getMonth() + 1 : 11;
+    const yNum = !isNaN(dt.getTime()) ? dt.getFullYear() : 2026;
+    const itemMonthKey = `${yNum}-${String(mNum).padStart(2, '0')}`;
+    const matchesMonth = requestedMonth === 'all' || requestedMonth === itemMonthKey;
+
+    return matchesQuery && matchesStatus && matchesMonth;
   });
   const priority = (status: DemoDocument['status']) => status === 'rejected'
     ? 0
@@ -1753,9 +1761,109 @@ function ClientUploadsPanel({
     }))];
   const panelClass = adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : '';
 
+  // Helpers for exact Given Date, Accounting Month Period, and Missing Requirements
+  const formatExactDate = (iso?: string) => {
+    if (!iso) return 'Date unavailable';
+    try {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      return d.toLocaleString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const getDocPeriodLabel = (doc: DemoDocument) => {
+    const raw = doc.fields?.documentDate || doc.createdAt;
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return { label: '11·2026', full: 'November 2026', key: '2026-11' };
+    const m = d.getMonth() + 1;
+    const y = d.getFullYear();
+    const shortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return {
+      label: `${String(m).padStart(2, '0')}·${y}`,
+      full: `${shortNames[m - 1]} ${y}`,
+      key: `${y}-${String(m).padStart(2, '0')}`,
+    };
+  };
+
+  const handleDeleteClientDoc = async (doc: DemoDocument) => {
+    if (!window.confirm(`Delete document "${doc.name}"? This removes it permanently from both the portal and Google Drive storage.`)) {
+      return;
+    }
+    try {
+      await deleteAccountingDriveFile(doc.id, 'admin').catch(() => {});
+      useDemoDocumentsStore.getState().deleteDocument(doc.id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
+          detail: { fileId: doc.id, action: 'delete' }
+        }));
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Delete failed');
+    }
+  };
+
+  const handleQuickApproveDoc = (docId: string) => {
+    useDemoDocumentsStore.getState().updateDocument(docId, {
+      status: 'approved',
+      workflowStage: 'completed',
+      validationWarnings: [],
+      clientRequest: undefined,
+    });
+  };
+
+  // Detailed metrics for currently selected client
+  const clientDocs = selectedClient?.documents ?? [];
+  const actionItems = clientDocs.filter((d) => d.status !== 'approved');
+  const approvedItems = clientDocs.filter((d) => d.status === 'approved');
+  const totalFinancialVolume = clientDocs.reduce((acc, d) => acc + (parseFloat(d.fields?.grossAmount || '0') || 0), 0);
+
+  const matchedAccount = DEMO_CLIENTS.find((c) => c.email === selectedClient?.email || c.name === selectedClient?.name);
+  const clientAdvisorId = matchedAccount?.advisorId || '5';
+  const clientAdvisorFirm = matchedAccount?.advisorFirm || 'FinTax Consulting';
+  const clientFolderCode = selectedClient?.clientId.startsWith('07_')
+    ? selectedClient.clientId
+    : (selectedClient?.email === 'fin@fintax.client' ? '07_005_fintax' : '07_002_haris');
+
+  const CALENDAR_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const CALENDAR_MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const currentCalendarYear = 2026;
+
+  const monthlyTimeline = CALENDAR_MONTH_NAMES.map((mShort, idx) => {
+    const mNum = idx + 1;
+    const mKey = `${currentCalendarYear}-${String(mNum).padStart(2, '0')}`;
+    const mLabel = `${mShort} ${currentCalendarYear}`;
+    const mDocs = clientDocs.filter((d) => {
+      const raw = d.fields?.documentDate || d.createdAt;
+      const dt = new Date(raw);
+      return !isNaN(dt.getTime()) && dt.getFullYear() === currentCalendarYear && (dt.getMonth() + 1) === mNum;
+    });
+    const mActions = mDocs.filter((d) => d.status !== 'approved').length;
+    const mApproved = mDocs.filter((d) => d.status === 'approved').length;
+    return {
+      monthNum: mNum,
+      monthKey: mKey,
+      monthShort: mShort,
+      monthFull: CALENDAR_MONTH_FULL[idx],
+      monthLabel: mLabel,
+      docs: mDocs,
+      count: mDocs.length,
+      actionsCount: mActions,
+      approvedCount: mApproved,
+      latestUpload: mDocs.reduce<DemoDocument | undefined>((latest, d) => (!latest || d.createdAt > latest.createdAt ? d : latest), undefined),
+    };
+  });
+
   useEffect(() => {
     setPage(0);
-  }, [query, selectedClientId, sectionId, statusFilter]);
+  }, [query, selectedClientId, sectionId, statusFilter, requestedMonth]);
 
   useEffect(() => {
     if (!filterSheetOpen) return;
@@ -1838,24 +1946,345 @@ function ClientUploadsPanel({
         {!clientRows.length && <p className="col-span-full px-3 py-5 text-center text-sm text-muted">Client records will appear here when uploads or client profiles are available to this account.</p>}
       </div>
     </Panel>
-    {selectedClient && <Panel className={`overflow-hidden ${panelClass}`}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5">
-        <div className="min-w-0"><p className="text-[10px] font-medium uppercase tracking-wide text-blue-700">Client tracking</p><h2 className="mt-1 truncate font-semibold">{selectedClient.name}</h2><p className="mt-1 truncate text-xs text-muted">{selectedClient.email}</p></div>
-        <Badge tone={selectedClient.waiting ? 'warn' : 'ok'}>{selectedClient.waiting ? `${selectedClient.waiting} open items` : 'Up to date'}</Badge>
-      </div>
-      <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(220px,.8fr)] sm:p-5">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {CLIENT_DOCUMENT_SECTIONS.map((section) => <button key={section.id} type="button" onClick={() => updateUploadParam('uploadsCategory', section.id)} className={`rounded-xl border p-3 text-left hover:bg-ink/5 ${sectionId === section.id ? 'border-cyan/30 bg-cyan/10' : 'border-line/15'}`}>
-            <span className="block truncate text-[10px] text-muted">{section.label}</span>
-            <span className="mt-1 block text-lg font-semibold">{documentsInClientSection(selectedClient.documents, section.id).length}</span>
-            <span className="mt-1 block line-clamp-2 text-[10px] leading-4 text-muted">{section.description}</span>
-          </button>)}
+    {selectedClient && <Panel className={`overflow-hidden ${panelClass} space-y-5 p-4 sm:p-6`}>
+      {/* 1. COMPREHENSIVE CLIENT INTELLIGENCE & COMPLIANCE HEADER */}
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-sky-50/40 p-4 sm:p-5 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-[#0B7F99] text-white font-black text-lg shadow-sm">
+              {selectedClient.name.slice(0, 2).toUpperCase()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider text-[#0B7F99] bg-[#0B7F99]/10 px-2 py-0.5 rounded-md">
+                  Active Client Mandate
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-bold text-slate-800 shadow-2xs">
+                  📁 Folder: {clientFolderCode}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-white border border-slate-300 px-2 py-0.5 text-[10px] font-bold text-slate-800 shadow-2xs">
+                  👤 Advisor ID: {clientAdvisorId} ({clientAdvisorFirm})
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-300 text-amber-900 px-2 py-0.5 text-[10px] font-bold">
+                  🇩🇪 DATEV SKR03 · § 14 UStG
+                </span>
+              </div>
+
+              <h2 className="mt-1.5 truncate text-xl font-black text-slate-900 tracking-tight" title={selectedClient.name}>
+                {selectedClient.name}
+              </h2>
+              <p className="text-xs text-slate-500 font-medium mt-0.5">
+                Primary Contact: <strong className="text-slate-800">{selectedClient.email}</strong> · Cloud: <span className="text-slate-700 font-mono text-[11px]">/clientauth/{clientFolderCode}/2026/</span>
+              </p>
+            </div>
+          </div>
+
+          {/* Real-time Status Badge */}
+          <div className="flex items-center gap-3 shrink-0 self-start lg:self-center">
+            {actionItems.length > 0 ? (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-rose-900 shadow-2xs">
+                <span className="size-2.5 rounded-full bg-rose-600 animate-pulse" />
+                <div className="text-left">
+                  <p className="text-xs font-black">{actionItems.length} Actions Required</p>
+                  <p className="text-[10px] text-rose-700 font-medium">Re-upload or staff review needed</p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-emerald-900 shadow-2xs">
+                <CheckCircle2 className="size-4 text-emerald-600" />
+                <div className="text-left">
+                  <p className="text-xs font-black">All Up to Date</p>
+                  <p className="text-[10px] text-emerald-700 font-medium">All {clientDocs.length} files approved & ready</p>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="rounded-xl border border-line/15 bg-bg2/70 p-3">
-          <h3 className="text-xs font-semibold">Client follow-up</h3>
-          {selectedClient.openTasks.length ? <ul className="mt-2 space-y-2">{selectedClient.openTasks.slice(0, 4).map((task) => <li key={task.id} className="flex items-start justify-between gap-2 text-[11px]"><span className="min-w-0">{task.title}<span className="mt-0.5 block text-[10px] text-muted">{task.owner} · due {new Date(`${task.dueDate}T00:00:00`).toLocaleDateString()}</span></span>{task.documentId && <button type="button" onClick={() => { const document = selectedClient.documents.find((item) => item.id === task.documentId); if (document) onOpenReview(document); }} className="shrink-0 text-blue-700 hover:underline">Open</button>}</li>)}</ul>
-            : <p className="mt-2 text-[11px] text-muted">No open follow-up tasks.</p>}
-          {selectedClient.latestUpload && <p className="mt-3 border-t border-line/10 pt-2 text-[10px] text-muted">Latest upload: {selectedClient.latestUpload.name} · {new Date(selectedClient.latestUpload.createdAt).toLocaleString()}</p>}
+
+        {/* Client KPI Row */}
+        <div className="mt-4 pt-3.5 border-t border-slate-200/80 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rounded-xl bg-white border border-slate-200/90 p-2.5">
+            <span className="block text-[10px] font-semibold text-slate-500 uppercase">Documents Given</span>
+            <span className="block text-lg font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
+          </div>
+          <div className="rounded-xl bg-white border border-slate-200/90 p-2.5">
+            <span className="block text-[10px] font-semibold text-rose-600 uppercase">Needs Attention</span>
+            <span className="block text-lg font-black text-rose-700 mt-0.5">{actionItems.length} open</span>
+          </div>
+          <div className="rounded-xl bg-white border border-slate-200/90 p-2.5">
+            <span className="block text-[10px] font-semibold text-emerald-600 uppercase">Approved CSV</span>
+            <span className="block text-lg font-black text-emerald-700 mt-0.5">{approvedItems.length} done</span>
+          </div>
+          <div className="rounded-xl bg-white border border-slate-200/90 p-2.5">
+            <span className="block text-[10px] font-semibold text-slate-500 uppercase">Total Volume</span>
+            <span className="block text-lg font-black text-slate-900 mt-0.5">
+              {totalFinancialVolume.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. MONTHLY TIMELINE MATRIX ("When are the documents given monthly date") */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+              <CalendarDays className="size-4 text-[#0B7F99]" />
+              <span>Documents Given by Monthly Accounting Period ({currentCalendarYear})</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Timeline of client submissions across the financial year. Click any month to filter documents.
+            </p>
+          </div>
+          {requestedMonth !== 'all' && (
+            <button
+              type="button"
+              onClick={() => updateUploadParam('uploadsMonth', 'all')}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#0B7F99] hover:underline"
+            >
+              <X className="size-3" /> Show All Months
+            </button>
+          )}
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
+          <button
+            type="button"
+            onClick={() => updateUploadParam('uploadsMonth', 'all')}
+            className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[110px] transition-all cursor-pointer ${
+              requestedMonth === 'all'
+                ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                : 'border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <span className="block text-[11px] font-bold text-slate-800">All Months</span>
+            <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
+            <span className="block text-[10px] text-slate-500 mt-0.5">
+              {actionItems.length > 0 ? `${actionItems.length} need action` : 'All approved'}
+            </span>
+          </button>
+
+          {monthlyTimeline.map((m) => {
+            const isSelected = requestedMonth === m.monthKey;
+            return (
+              <button
+                key={m.monthKey}
+                type="button"
+                onClick={() => updateUploadParam('uploadsMonth', isSelected ? 'all' : m.monthKey)}
+                className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[125px] transition-all cursor-pointer ${
+                  isSelected
+                    ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                    : m.actionsCount > 0
+                    ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
+                    : m.count > 0
+                    ? 'border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50'
+                    : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-bold text-slate-900">{m.monthLabel}</span>
+                  {m.actionsCount > 0 ? (
+                    <span className="size-2 rounded-full bg-rose-500 animate-pulse" />
+                  ) : m.count > 0 ? (
+                    <span className="size-2 rounded-full bg-emerald-500" />
+                  ) : null}
+                </div>
+                <span className="block text-sm font-black text-slate-900 mt-0.5">
+                  {m.count} {m.count === 1 ? 'file' : 'files'}
+                </span>
+                <span className="block text-[10px] mt-0.5 font-medium truncate">
+                  {m.actionsCount > 0 ? (
+                    <span className="text-rose-700 font-bold">{m.actionsCount} need action</span>
+                  ) : m.count > 0 ? (
+                    <span className="text-emerald-700">✓ All approved</span>
+                  ) : (
+                    <span className="text-slate-400">No uploads</span>
+                  )}
+                </span>
+                {m.latestUpload && (
+                  <span className="block text-[9px] text-slate-500 mt-1 truncate border-t border-slate-200/50 pt-1">
+                    Given: {formatExactDate(m.latestUpload.createdAt).split(',')[0]}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 3. HIGH PRIORITY ACTION CENTER ("Show every this action what are the need") */}
+      {actionItems.length > 0 ? (
+        <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/40 p-4 sm:p-5 shadow-xs space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-rose-200 pb-2.5">
+            <div>
+              <h3 className="text-sm font-black text-rose-950 uppercase tracking-wide flex items-center gap-2">
+                <AlertCircle className="size-4 text-rose-600" />
+                <span>Action Items & Requirements Follow-up ({actionItems.length} items needing attention)</span>
+              </h3>
+              <p className="text-xs text-rose-800 mt-0.5">
+                These documents require immediate attention, missing field re-upload, or accountant review before Agenda CSV export.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 text-white px-2.5 py-0.5 text-xs font-bold shrink-0 self-start sm:self-center">
+              Requires Staff / Client Action
+            </span>
+          </div>
+
+          <div className="grid gap-3">
+            {actionItems.map((item) => {
+              const period = getDocPeriodLabel(item);
+              const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
+              const parsed = parseWarningIssues(rawWarn);
+
+              return (
+                <div key={item.id} className="rounded-xl border border-rose-200 bg-white p-3.5 shadow-2xs space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-rose-100 text-rose-700 font-bold">
+                        <AlertTriangle className="size-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-bold text-sm text-slate-900 truncate" title={item.name}>
+                            {item.name}
+                          </p>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 text-slate-800 px-2 py-0.5 text-[10px] font-bold">
+                            🏷️ {labelFor(item.category)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
+                            📅 Period: {period.full} ({period.label})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Given on: <strong>{formatExactDate(item.createdAt)}</strong> · Size: {formatBytes(item.sizeBytes)}
+                          {item.fields.reference && <> · Ref: <strong>{item.fields.reference}</strong></>}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2.5 py-0.5 text-[11px] font-bold shrink-0 self-start sm:self-center">
+                      {item.status === 'review' ? 'Staff Review Needed' : 'Client Action Required'}
+                    </span>
+                  </div>
+
+                  {/* Specific Action Needed Breakdown */}
+                  <div className="rounded-lg bg-rose-50/70 border border-rose-200 p-2.5 text-xs space-y-1.5">
+                    <div className="flex items-start gap-1.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-rose-800 bg-rose-200/60 px-1.5 py-0.5 rounded">
+                        Required Action:
+                      </span>
+                      <p className="font-semibold text-rose-950 flex-1">
+                        {parsed.cleanMessage || 'Document review and tax verification needed.'}
+                      </p>
+                    </div>
+
+                    {parsed.missingFields.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-[10px] font-bold text-rose-900">Missing Mandatory Accounting Fields (§ 14 UStG):</span>
+                        {parsed.missingFields.map((f, fIdx) => (
+                          <span key={fIdx} className="inline-flex items-center gap-1 rounded-md bg-white border border-rose-300 text-rose-700 px-2 py-0.5 text-[10px] font-bold shadow-2xs">
+                            <span className="size-1.5 rounded-full bg-rose-600 animate-pulse" />
+                            Missing: {f}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {parsed.isLowQuality && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-bold">
+                        ⚠️ Low Resolution: Please request a sharp scan (≥ 300 DPI)
+                      </span>
+                    )}
+
+                    {(item.fields.grossAmount || item.fields.counterparty) && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-rose-200/50 text-[11px] text-slate-700 font-medium">
+                        {item.fields.counterparty && <span>Vendor: <strong>{item.fields.counterparty}</strong></span>}
+                        {item.fields.grossAmount && <span>Gross: <strong className="text-slate-900">{item.fields.grossAmount} {item.currency || 'EUR'}</strong></span>}
+                        {item.fields.netAmount && <span>Net: <strong>{item.fields.netAmount} {item.currency || 'EUR'}</strong></span>}
+                        {item.fields.vatAmount && <span>VAT ({item.fields.vatRate || '19'}%): <strong>{item.fields.vatAmount} {item.currency || 'EUR'}</strong></span>}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Direct Action Buttons */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => onOpenReview(item)}
+                        className="bg-[#0B7F99] hover:bg-[#096B82] text-white font-bold text-xs rounded-xl shadow-xs"
+                      >
+                        ⚡ Process & Review Document
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleQuickApproveDoc(item.id)}
+                        className="text-emerald-700 border-emerald-300 hover:bg-emerald-50 font-bold text-xs rounded-xl"
+                      >
+                        ✓ Quick Approve
+                      </Button>
+                    </div>
+
+                    {adminStyle && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleDeleteClientDoc(item)}
+                        className="text-rose-600 border-rose-200 hover:bg-rose-50 hover:border-rose-300 font-bold text-xs rounded-xl"
+                      >
+                        <Trash2 className="size-3.5 mr-1" /> Delete
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-emerald-950 flex items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="size-5 text-emerald-600 shrink-0" />
+            <div>
+              <p className="text-xs font-bold">All documents for {selectedClient.name} are up to date</p>
+              <p className="text-[11px] text-emerald-700 mt-0.5">
+                No open follow-up tasks or re-uploads required. All {clientDocs.length} records are approved and mapped to DATEV SKR03.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg shrink-0">
+            Intake Complete
+          </span>
+        </div>
+      )}
+
+      {/* 4. FUNCTIONAL DOCUMENT CATEGORIES (Quick Filter) */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Functional Document Areas</h3>
+          <span className="text-[11px] text-slate-500">Filter documents below by area</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {CLIENT_DOCUMENT_SECTIONS.map((section) => {
+            const count = documentsInClientSection(selectedClient.documents, section.id).length;
+            const isSelected = sectionId === section.id;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                onClick={() => updateUploadParam('uploadsCategory', isSelected ? 'all' : section.id)}
+                className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                  isSelected ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20' : 'border-slate-200 bg-white hover:bg-slate-50 shadow-2xs'
+                }`}
+              >
+                <span className="block truncate text-[11px] font-bold text-slate-700">{section.label}</span>
+                <span className="mt-1 block text-lg font-black text-slate-900">{count} files</span>
+                <span className="mt-0.5 block line-clamp-1 text-[10px] text-slate-500">{section.description}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </Panel>}
@@ -1870,8 +2299,16 @@ function ClientUploadsPanel({
             <Input aria-label="Search client uploads" value={query} onChange={(event) => updateUploadParam('uploadsQ', event.target.value, true)} placeholder="Client, file, reference" className="h-11 ps-9 text-sm placeholder:text-muted focus-visible:ring-2 focus-visible:ring-cyan/30" />
           </label>
           <label className="sr-only" htmlFor="client-upload-status-filter">Filter uploads by status</label>
-          <select id="client-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="hidden h-11 min-w-40 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+          <select id="client-upload-status-filter" value={statusFilter} onChange={(event) => updateUploadParam('uploadsStatus', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
             <option value="all">All statuses</option><option value="pending">Awaiting next step</option><option value="processing">Processing</option><option value="review">Ready for review</option><option value="attention">Needs attention</option><option value="completed">Completed</option>
+          </select>
+          <label className="sr-only" htmlFor="client-upload-month-filter">Filter uploads by month</label>
+          <select id="client-upload-month-filter" value={requestedMonth} onChange={(event) => updateUploadParam('uploadsMonth', event.target.value)} className="hidden h-11 min-w-36 rounded-xl border hairline bg-bg2 px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:block">
+            <option value="all">All months</option>
+            {CALENDAR_MONTH_NAMES.map((mShort, idx) => {
+              const mKey = `${currentCalendarYear}-${String(idx + 1).padStart(2, '0')}`;
+              return <option key={mKey} value={mKey}>{mShort} {currentCalendarYear}</option>;
+            })}
           </select>
           <button ref={filterTriggerRef} type="button" onClick={() => setFilterSheetOpen(true)} aria-label={`Open upload filters${hasActiveFilters ? ', filters active' : ''}`} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border hairline bg-bg2 px-3 text-sm font-medium text-ink/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan lg:hidden">
             <Filter className="size-4" /><span className="hidden min-[360px]:inline">Filters</span><span className="min-[360px]:hidden">Filter</span>{hasActiveFilters ? <span className="size-2 rounded-full bg-cyan" /> : null}
@@ -1901,7 +2338,7 @@ function ClientUploadsPanel({
         </div>, document.body)}
       </div>
       {pageRows.length ? <>
-        <ul className="grid gap-2 p-3 md:hidden">
+        <ul className="grid gap-2.5 p-3 md:hidden">
         {pageRows.map((item) => {
           const client = item.clientId
             ? demoClientIdentityById(item.clientId) ?? clientProfiles.find((profile) => profile.email === item.clientId)
@@ -1910,32 +2347,76 @@ function ClientUploadsPanel({
             staff.id === item.assignedStaffId || staff.name === item.assignedStaffId || staff.loginName === item.assignedStaffId,
           );
           const assignmentValue = assignedStaff?.id ?? '';
-          return <li key={item.id} className="min-w-0 rounded-xl border hairline bg-bg2 p-3 shadow-sm">
+          const period = getDocPeriodLabel(item);
+          const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
+          const parsed = parseWarningIssues(rawWarn);
+          const isActionRequired = item.status !== 'approved';
+
+          return <li key={item.id} className="min-w-0 rounded-2xl border hairline bg-bg2 p-3.5 shadow-sm space-y-2.5">
             <div className="flex min-w-0 items-start gap-2">
               <FileText className="mt-0.5 size-4 shrink-0 text-cyan" />
-              <p className="min-w-0 flex-1 line-clamp-2 break-words text-sm font-semibold leading-5 text-ink" title={item.name}>{item.name}</p>
+              <div className="min-w-0 flex-1">
+                <p className="line-clamp-2 break-words text-sm font-bold leading-5 text-ink" title={item.name}>{item.name}</p>
+                <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
+              </div>
             </div>
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-              <UploadStatus document={item} />
+
+            <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-2 py-0.5 text-[10px]">
+                  📅 Period: {period.full} ({period.label})
+                </span>
+                <span className="text-[10px] text-muted">Given: {formatExactDate(item.createdAt)}</span>
+              </div>
               <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
             </div>
-            <p className="mt-2 truncate text-sm font-medium text-ink">{client?.name ?? 'Client not identified'} <span className="font-normal text-muted">· {client?.email ?? item.clientId ?? 'No client account'}</span></p>
-            <p className="mt-1 text-xs leading-5 text-muted">{labelFor(item.category)} · {(item.name.split('.').pop() ?? 'file').toUpperCase()} · {new Date(item.createdAt).toLocaleDateString()} · {formatBytes(item.sizeBytes)}</p>
-            {item.fields.reference && <p className="mt-1 text-xs text-muted">Ref: <span className="font-medium text-ink">{item.fields.reference}</span></p>}
-            {(item.fields.counterparty || item.fields.grossAmount) && <p className="mt-1 truncate text-xs text-muted">{[item.fields.counterparty, item.fields.grossAmount && `${item.fields.grossAmount} ${item.currency ?? 'EUR'}`].filter(Boolean).join(' · ')}</p>}
-            {item.clientNote && <p className="mt-1 line-clamp-2 text-xs text-muted"><span className="font-medium">Client note:</span> {item.clientNote}</p>}
-            {item.clientRequest?.status === 'pending_review' && <p className="mt-1 text-xs font-medium text-violet-700">Client replied — follow-up needed</p>}
-            <div className="mt-3 grid min-w-0 gap-2 border-t hairline pt-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-cyan/10 text-xs font-semibold text-cyan">{(assignedStaff?.name ?? 'T').split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}</span>
-                {adminStyle ? <label className="sr-only" htmlFor={`upload-assignee-${item.id}`}>Assigned staff for {item.name}</label> : <span className="min-w-0 flex-1 truncate text-sm text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
-                {adminStyle ? <select id={`upload-assignee-${item.id}`} aria-label={`Assign ${item.name} to staff`} value={assignmentValue} onChange={(event) => onAssign(item.id, event.target.value)} className="h-11 min-w-0 flex-1 rounded-lg border hairline bg-bg2 px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
-                  <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
-                </select> : null}
+
+            {/* What is needed / status */}
+            {isActionRequired ? (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-rose-800 text-[11px]">
+                  <AlertTriangle className="size-3.5 text-rose-600" />
+                  <span>{item.status === 'review' ? 'Staff Review Needed' : 'Action Required'}</span>
+                </div>
+                {parsed.missingFields.length > 0 && (
+                  <p className="text-[10px] font-bold text-rose-900">
+                    Missing: {parsed.missingFields.join(', ')}
+                  </p>
+                )}
+                {parsed.cleanMessage && (
+                  <p className="text-[10px] text-rose-800">
+                    {parsed.cleanMessage}
+                  </p>
+                )}
               </div>
-              <Button className="min-h-11 w-full px-3" variant={adminStyle ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>
-                {!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}
-              </Button>
+            ) : (
+              <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
+                <CheckCircle2 className="size-3.5 text-emerald-600" />
+                <span>Approved & Export Ready</span>
+              </div>
+            )}
+
+            <p className="text-xs leading-5 text-muted">{labelFor(item.category)} · {(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
+            {(item.fields.counterparty || item.fields.grossAmount) && <p className="truncate text-xs text-muted">{[item.fields.counterparty, item.fields.grossAmount && `${item.fields.grossAmount} ${item.currency ?? 'EUR'}`].filter(Boolean).join(' · ')}</p>}
+            {item.clientNote && <p className="line-clamp-2 text-xs text-muted"><span className="font-medium">Client note:</span> {item.clientNote}</p>}
+
+            <div className="grid min-w-0 gap-2 border-t hairline pt-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-cyan/10 text-xs font-semibold text-cyan">{(assignedStaff?.name ?? 'T').split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase()}</span>
+                {adminStyle ? <select id={`upload-assignee-${item.id}`} aria-label={`Assign ${item.name} to staff`} value={assignmentValue} onChange={(event) => onAssign(item.id, event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                  <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
+                </select> : <span className="min-w-0 flex-1 truncate text-xs text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button className="min-h-10 flex-1 px-3 text-xs font-bold" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>
+                  {!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}
+                </Button>
+                {adminStyle && (
+                  <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-10 place-items-center rounded-xl border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
+                    <Trash2 className="size-4" />
+                  </button>
+                )}
+              </div>
             </div>
           </li>;
         })}
@@ -1944,28 +2425,88 @@ function ClientUploadsPanel({
           <table className="w-full min-w-[820px] table-fixed text-left text-sm lg:min-w-[980px]">
             <colgroup><col className="w-[30%]" /><col className="hidden w-[15%] lg:table-column" /><col className="w-[16%]" /><col className="w-[19%]" /><col className="w-[20%]" /></colgroup>
             <thead className="sticky top-[72px] z-10 bg-bg/95 text-xs font-semibold uppercase tracking-wide text-muted shadow-[0_1px_0_rgba(15,23,42,.08)]">
-              <tr><th scope="col" className="px-4 py-3">File</th><th scope="col" className="hidden px-3 py-3 lg:table-cell">Category</th><th scope="col" className="px-3 py-3">Status</th><th scope="col" className="px-3 py-3">Assigned to</th><th scope="col" className="px-3 py-3 text-right">Action</th></tr>
+              <tr>
+                <th scope="col" className="px-4 py-3">File & Client</th>
+                <th scope="col" className="hidden px-3 py-3 lg:table-cell">Given Date & Period</th>
+                <th scope="col" className="hidden px-3 py-3 lg:table-cell">Category</th>
+                <th scope="col" className="px-3 py-3">What is Needed / Status</th>
+                <th scope="col" className="px-3 py-3">Assigned to</th>
+                <th scope="col" className="px-3 py-3 text-right">Action</th>
+              </tr>
             </thead>
             <tbody className="divide-y divide-line/20">
               {pageRows.map((item) => {
                 const client = item.clientId ? demoClientIdentityById(item.clientId) ?? clientProfiles.find((profile) => profile.email === item.clientId) : undefined;
                 const assignedStaff = staffUsers.find((staff) => staff.id === item.assignedStaffId || staff.name === item.assignedStaffId || staff.loginName === item.assignedStaffId);
+                const period = getDocPeriodLabel(item);
+                const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
+                const parsed = parseWarningIssues(rawWarn);
+                const isActionRequired = item.status !== 'approved';
+
                 return <tr key={item.id} className="transition-colors hover:bg-ink/[.035] focus-within:bg-cyan/[.035]">
                   <td className="px-4 py-3.5">
                     <p className="truncate text-sm font-semibold text-ink" title={item.name}>{item.name}</p>
-                    <p className="mt-0.5 truncate text-sm text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
-                    <p className="mt-1 truncate text-xs text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {new Date(item.createdAt).toLocaleDateString()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
+                    <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
+                    <p className="mt-1 truncate text-xs text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
                   </td>
-                  <td className="hidden px-3 py-3.5 text-sm text-ink/80 lg:table-cell">{labelFor(item.category)}</td>
-                  <td className="px-3 py-3.5"><UploadStatus document={item} /></td>
+                  <td className="hidden px-3 py-3.5 text-xs lg:table-cell">
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
+                      <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-1.5 py-0.5 text-[10px]">
+                        🏷️ {period.full} ({period.label})
+                      </span>
+                    </div>
+                  </td>
+                  <td className="hidden px-3 py-3.5 text-sm text-ink/80 lg:table-cell font-medium">{labelFor(item.category)}</td>
+                  <td className="px-3 py-3.5">
+                    {isActionRequired ? (
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 text-[10px] font-bold">
+                          <AlertTriangle className="size-3 text-rose-600" />
+                          <span>{item.status === 'review' ? 'Staff Review Needed' : 'Action Required'}</span>
+                        </span>
+                        {parsed.missingFields.length > 0 ? (
+                          <p className="text-[10px] font-bold text-rose-900 line-clamp-2">
+                            Missing: {parsed.missingFields.join(', ')}
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-muted line-clamp-1">
+                            {parsed.cleanMessage || 'Awaiting review sign-off'}
+                          </p>
+                        )}
+                        {item.fields.grossAmount && (
+                          <p className="text-[10px] font-bold text-ink">
+                            Gross: {item.fields.grossAmount} {item.currency || 'EUR'}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 text-[10px] font-bold">
+                          <CheckCircle2 className="size-3 text-emerald-600" />
+                          <span>Approved CSV</span>
+                        </span>
+                        {item.fields.grossAmount && (
+                          <p className="text-[10px] font-bold text-ink">
+                            Gross: {item.fields.grossAmount} {item.currency || 'EUR'}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-3.5">
                     {adminStyle ? <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-11 w-full min-w-0 rounded-lg border hairline bg-bg2 px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-cyan">
                       <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
                     </select> : <span className="text-sm text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
                   </td>
                   <td className="px-3 py-3.5">
-                    <div className="flex items-center justify-end gap-1">
-                      <Button className="min-h-11 px-2" size="sm" variant={adminStyle ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}</Button>
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button className="min-h-11 px-2.5" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}</Button>
+                      {adminStyle && (
+                        <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-10 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
                       <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
                     </div>
                   </td>
