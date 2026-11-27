@@ -188,11 +188,11 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
     };
     return {
       text: language === 'de'
-        ? 'Öffnen Sie „Month submissions“, starten Sie die Prüfung und prüfen Sie Belege und deterministische Hinweise. Admins können diese Ansicht nur lesen.'
+        ? 'Öffnen Sie „Review queue“, um Belege zu prüfen, Daten zu validieren und Einträge freizugeben.'
         : language === 'ar'
-          ? 'افتح «إرسالات الأشهر» وابدأ المراجعة وافحص المستندات والتنبيهات المحددة. يمكن للمسؤول عرض الصفحة فقط.'
-          : 'Open Month submissions, start review, and check documents and deterministic findings. Admins can inspect this view read-only.',
-      destination: { path: `/demo/${role}`, screen: 'submissions', target: 'month-submissions' },
+          ? 'افتح «قائمة المراجعة» لفحص المستندات والتحقق من البيانات واعتماد الإدخالات.'
+          : 'Open Review queue to check documents, validate accounting data, and approve entries.',
+      destination: { path: `/demo/${role}`, screen: 'review', target: 'review-queue' },
     };
   }
   if (phrases.ocr.test(value)) return {
@@ -505,7 +505,7 @@ export default function HelpBot({
     ? text.quick
     : role === 'staff'
       ? language === 'de' ? ['Monatsprüfung öffnen', 'Dokument prüfen', 'Rückfrage senden'] : language === 'ar' ? ['مراجعة الشهر', 'فحص المستند', 'إرسال طلب'] : ['Review a submitted month', 'Check a document', 'Request clarification']
-      : language === 'de' ? ['Monatsübersicht öffnen', 'Admin-Ansicht', 'Demo-Rollen'] : language === 'ar' ? ['عرض الأشهر', 'عرض المسؤول', 'أدوار العرض'] : ['View month submissions', 'Admin read-only view', 'Demo roles'];
+      : language === 'de' ? ['Übersicht öffnen', 'Admin-Ansicht', 'Demo-Rollen'] : language === 'ar' ? ['عرض النظرة العامة', 'عرض المسؤول', 'أدوار العرض'] : ['View overview', 'Admin read-only view', 'Demo roles'];
 
   const showClientLauncher = launcherVisible;
 

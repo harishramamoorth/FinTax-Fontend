@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle, ArrowRight, BarChart3, Building2, Calendar, CalendarClock, CheckCircle2, ChevronDown, CircleAlert, FileSearch, FileText,
   FileUp, Folder, FolderOpen, Languages, ListChecks, LockKeyhole, LogOut, Menu, MoreHorizontal, Paperclip, Receipt,
-  ShieldCheck, Moon, Sun, Upload, UploadCloud, UserRound, Wallet, X,
+  ShieldCheck, Moon, Sun, Upload, UploadCloud, UserRound, Wallet, X, Settings,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import { useLocation, useNavigate } from '@/lib/navigation';
@@ -20,6 +20,7 @@ import { clientProfileFor } from '../shared/clientDemoData';
 import { checklistBlockers, folderPathForCategory, isChecklistComplete } from '../shared/storage/periods';
 import { currentDemoPeriodId } from '../shared/storage/seedPeriods';
 import { documentsVisibleTo } from '../shared/storage/selectors';
+import { getAccountingDriveFiles } from '@/services/driveFiles';
 import type { AssistantLanguage } from './clientAssistant';
 import LocalizedFinTaxLogo from '../shared/LocalizedFinTaxLogo';
 import ClientDocumentUploadPage, { AREA_CHECKBOXES, uploadTypeForCategory } from './pages/ClientDocumentUploadPage';
@@ -83,11 +84,13 @@ export default function ClientWorkspace({
   clientEmail,
   advisorFirm = 'FinTax Consulting',
   advisorId = '7',
+  clientFolder,
   onSignOut,
 }: {
   clientEmail: string;
   advisorFirm?: string;
   advisorId?: string;
+  clientFolder?: string;
   onSignOut: () => void;
 }) {
   const reduce = useReducedMotion();
@@ -111,6 +114,63 @@ export default function ClientWorkspace({
     'client',
     activeClientEmail,
   );
+
+  const [liveVaultCount, setLiveVaultCount] = useState<number | null>(() => {
+    try {
+      const folderToUse = clientFolder || (
+        activeClientEmail === 'client@fintax.demo' ? '07_002_haris'
+        : activeClientEmail === 'fin@fintax.client' ? '05_004_fin'
+        : '07_002_haris'
+      );
+      if (folderToUse) {
+        const raw = safeStorage.getItem(`fintax-drive-files-${folderToUse}`);
+        if (raw) {
+          const files = JSON.parse(raw) as { filename?: string; uploaded_by?: string; is_csv?: boolean }[];
+          const cleanFiles = files.filter((f) => !f.is_csv);
+          const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
+          return uniqueNames.size;
+        }
+      }
+    } catch {}
+    return null;
+  });
+
+  useEffect(() => {
+    let active = true;
+    const folderToUse = clientFolder || (
+      activeClientEmail === 'client@fintax.demo' ? '07_002_haris'
+      : activeClientEmail === 'fin@fintax.client' ? '05_004_fin'
+      : '07_002_haris'
+    );
+    const updateCount = () => {
+      if (folderToUse) {
+        getAccountingDriveFiles(folderToUse, 'all')
+          .then((files) => {
+            if (active && files) {
+              const cleanFiles = files.filter((f) => !f.is_csv);
+              const uniqueNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
+              setLiveVaultCount(uniqueNames.size);
+            }
+          })
+          .catch(() => null);
+      }
+    };
+
+    updateCount();
+
+    const handleFilesChanged = (e: Event) => {
+      const customEvt = e as CustomEvent;
+      if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === folderToUse) {
+        updateCount();
+      }
+    };
+    window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
+
+    return () => {
+      active = false;
+      window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
+    };
+  }, [clientFolder, activeClientEmail]);
   const clientPeriods = periods
     .filter((period) => period.clientId === activeClientEmail)
     .sort((left, right) => right.year - left.year || right.month - left.month);
@@ -185,7 +245,7 @@ export default function ClientWorkspace({
   ] : ['No monthly period is available for this client.'];
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [activeBottomSection, setActiveBottomSection] = useState('client-overview');
-  const [demoBannerVisible, setDemoBannerVisible] = useState(true);
+  const [demoBannerVisible, setDemoBannerVisible] = useState(false);
   const [headerScrolled, setHeaderScrolled] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [helpBotLoaded, setHelpBotLoaded] = useState(false);
@@ -196,10 +256,10 @@ export default function ClientWorkspace({
   const [uploadNote, setUploadNote] = useState('');
   const [selectedUploadTypeIds, setSelectedUploadTypeIds] = useState(['a-purchase']);
   const [queuedUploads, setQueuedUploads] = useState<QueuedClientUpload[]>([]);
-  const [dashboardTab, setDashboardTab] = useState<'months' | 'upload' | 'documents' | 'tasks'>(() => {
+  const [dashboardTab, setDashboardTab] = useState<'months' | 'upload' | 'documents' | 'tasks' | 'settings'>(() => {
     if (typeof window !== 'undefined') {
       const saved = safeStorage.getItem('fintax-client-tab');
-      if (saved && ['months', 'upload', 'documents', 'tasks'].includes(saved)) {
+      if (saved && ['months', 'upload', 'documents', 'tasks', 'settings'].includes(saved)) {
         return saved as any;
       }
     }
@@ -491,12 +551,13 @@ export default function ClientWorkspace({
     setActiveBottomSection(clientPage === 'documents' ? 'client-documents' : 'client-overview');
   }, [clientPage]);
 
-  const goToDashboardTab = (tab: 'months' | 'upload' | 'documents' | 'tasks') => {
+  const goToDashboardTab = (tab: 'months' | 'upload' | 'documents' | 'tasks' | 'settings') => {
     setDashboardTab(tab);
     setActiveBottomSection(
       tab === 'upload' ? 'client-upload' :
       tab === 'documents' ? 'client-documents' :
-      tab === 'tasks' ? 'client-demo-tasks' : 'client-overview'
+      tab === 'tasks' ? 'client-demo-tasks' :
+      tab === 'settings' ? 'client-settings' : 'client-overview'
     );
     setNavigationOpen(false);
     if (typeof window !== 'undefined') {
@@ -932,13 +993,18 @@ export default function ClientWorkspace({
           </div>
 
           {/* Company Profile Card (Single & Consolidated) */}
-          <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => goToDashboardTab('settings')}
+            title={t3(lang, 'View Account & Settings', 'Konto & Einstellungen anzeigen', 'عرض الحساب والإعدادات')}
+            className="mt-3 shrink-0 w-full text-start rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs hover:border-sky-300 hover:shadow-xs transition group cursor-pointer"
+          >
             <div className="flex items-center gap-2.5">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs group-hover:bg-[#086F85] transition-colors">
                 {(activeClient.company || activeClient.name || 'M').charAt(0).toUpperCase()}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-bold text-slate-900 leading-tight">
+                <p className="truncate text-xs font-bold text-slate-900 leading-tight group-hover:text-[#0B7F99] transition-colors">
                   {activeClient.company || activeClient.name}
                 </p>
                 <p className="truncate text-[11px] text-slate-500 font-medium">
@@ -954,7 +1020,7 @@ export default function ClientWorkspace({
                 </div>
               </div>
             </div>
-          </div>
+          </button>
 
           {/* Navigation Links */}
           <nav aria-label={t3(lang, 'Workflow Navigation', 'Workflow-Navigation', 'تنقل سير العمل')} className="mt-4 space-y-1.5 shrink-0">
@@ -992,7 +1058,18 @@ export default function ClientWorkspace({
                 icon: FolderOpen,
                 badge: (
                   <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
-                    {documents.length}
+                    {liveVaultCount !== null ? liveVaultCount : documents.length}
+                  </span>
+                ),
+              },
+              {
+                id: 'settings' as const,
+                label: t3(lang, 'Account & Settings', 'Konto & Einstellungen', 'الحساب والإعدادات'),
+                sub: t3(lang, 'Company & advisor details', 'Unternehmens- & Beraterdaten', 'بيانات الشركة والمستشار'),
+                icon: Settings,
+                badge: (
+                  <span className="rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2 py-0.5 text-[10px] font-bold">
+                    {t3(lang, 'Verified', 'Verifiziert', 'موثق')}
                   </span>
                 ),
               },
@@ -1138,7 +1215,7 @@ export default function ClientWorkspace({
                   <button
                     type="button"
                     aria-label={t3(lang, 'Open account and settings', 'Konto und Einstellungen öffnen', 'فتح الحساب والإعدادات')}
-                    onClick={() => setNavigationOpen(true)}
+                    onClick={() => goToDashboardTab('settings')}
                     className="grid size-8.5 place-items-center rounded-full border border-slate-200/90 bg-[#0F1B3D] text-white hover:bg-slate-800 active:scale-95 transition shadow-2xs"
                   >
                     <UserRound className="size-3.5" />
@@ -1227,13 +1304,18 @@ export default function ClientWorkspace({
                 </div>
 
                 {/* Company Profile Card (Single & Consolidated) */}
-                <div className="mt-3 shrink-0 rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => goToDashboardTab('settings')}
+                  title={t3(lang, 'View Account & Settings', 'Konto & Einstellungen anzeigen', 'عرض الحساب والإعدادات')}
+                  className="mt-3 shrink-0 w-full text-start rounded-2xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-slate-50/70 p-3 shadow-2xs hover:border-sky-300 hover:shadow-xs transition group cursor-pointer"
+                >
                   <div className="flex items-center gap-2.5">
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#0B7F99] text-white font-black text-xs shadow-xs group-hover:bg-[#086F85] transition-colors">
                       {(activeClient.company || activeClient.name || 'M').charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-slate-900 leading-tight">
+                      <p className="truncate text-xs font-bold text-slate-900 leading-tight group-hover:text-[#0B7F99] transition-colors">
                         {activeClient.company || activeClient.name}
                       </p>
                       <p className="truncate text-[11px] text-slate-500 font-medium">
@@ -1249,7 +1331,7 @@ export default function ClientWorkspace({
                       </div>
                     </div>
                   </div>
-                </div>
+                </button>
 
                 <div className="client-navigation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 space-y-4">
                   {/* Navigation Links */}
@@ -1288,7 +1370,18 @@ export default function ClientWorkspace({
                         icon: FolderOpen,
                         badge: (
                           <span className="rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-bold">
-                            {documents.length}
+                            {liveVaultCount !== null ? liveVaultCount : documents.length}
+                          </span>
+                        ),
+                      },
+                      {
+                        id: 'settings' as const,
+                        label: t3(lang, 'Account & Settings', 'Konto & Einstellungen', 'الحساب والإعدادات'),
+                        sub: t3(lang, 'Company & advisor details', 'Unternehmens- & Beraterdaten', 'بيانات الشركة والمستشار'),
+                        icon: Settings,
+                        badge: (
+                          <span className="rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2 py-0.5 text-[10px] font-bold">
+                            {t3(lang, 'Verified', 'Verifiziert', 'موثق')}
                           </span>
                         ),
                       },
@@ -1392,12 +1485,13 @@ export default function ClientWorkspace({
         document.body
       )}
 
-      <main className={`client-main relative z-10 mx-auto max-w-6xl w-full overflow-x-hidden space-y-4 px-3 pb-36 pt-4 sm:space-y-6 sm:px-6 sm:pb-24 sm:pt-6 ${clientPage === 'dashboard' ? 'client-main-dashboard' : ''}`}>
+      <main className={`client-main relative z-10 mx-auto max-w-6xl w-full overflow-x-hidden space-y-4 px-3 pb-32 pt-3 sm:space-y-6 sm:px-6 sm:pb-24 sm:pt-6 ${clientPage === 'dashboard' ? 'client-main-dashboard' : ''}`}>
         {clientPage === 'dashboard' && <ClientDashboardPage
           activeTab={dashboardTab}
           onTabChange={setDashboardTab}
           advisorFirm={advisorFirm}
           advisorId={advisorId}
+          clientFolder={clientFolder}
           onUploadForRequest={selectReplacement}
           activeClient={activeClient}
           activeClientEmail={activeClientEmail}
@@ -1420,6 +1514,14 @@ export default function ClientWorkspace({
           onFinishPeriod={() => { setFinishError(''); setFinishConfirmed(false); setFinishDialogOpen(true); }}
           onRespondToRequest={respondToRequest}
           onUploadReplacement={selectReplacement}
+          darkMode={darkMode}
+          onToggleTheme={() => {
+            const next = darkMode ? 'light' : 'dark';
+            safeStorage.setItem('fintax-client-theme', next);
+            setThemeMode(next);
+          }}
+          onLanguageChange={handleLanguageChange}
+          onOpenHelp={openHelpGuide}
         />}
 
         {mounted && typeof document !== 'undefined' && createPortal(
@@ -1553,7 +1655,7 @@ export default function ClientWorkspace({
           <nav
             aria-label="Client mobile bottom navigation"
             style={{ pointerEvents: 'auto' }}
-            className="client-bottom-nav fixed bottom-0 inset-x-0 z-50 bg-white/98 backdrop-blur-md border-t border-slate-100 rounded-t-[28px] shadow-[0_-8px_30px_rgba(0,0,0,0.08)] px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden pointer-events-auto"
+            className="client-bottom-nav fixed bottom-0 inset-x-0 z-50 bg-white/98 backdrop-blur-md border-t border-slate-100 rounded-t-[28px] shadow-[0_-8px_30px_rgba(0,0,0,0.08)] px-3 sm:px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden pointer-events-auto"
           >
             <ul className="workspace-bottom-dock mx-auto flex max-w-md items-center justify-between" style={{ pointerEvents: 'auto' }}>
               {/* 1. Monthly Dashboard (Overview) */}
@@ -1623,6 +1725,29 @@ export default function ClientWorkspace({
                     dashboardTab === 'documents' ? 'text-[#0B7F99]' : 'text-slate-500'
                   }`}>
                     {t3(lang, 'Documents', 'Dokumente', 'المستندات')}
+                  </span>
+                </button>
+              </li>
+
+              {/* 5. Settings (Account & Details) */}
+              <li className="flex-1 flex justify-center" style={{ pointerEvents: 'auto' }}>
+                <button
+                  type="button"
+                  onClick={() => goToDashboardTab('settings')}
+                  style={{ pointerEvents: 'auto' }}
+                  className="flex w-full flex-col items-center justify-center py-0.5 transition-all cursor-pointer touch-manipulation active:scale-95 select-none"
+                >
+                  <div className={`flex size-11 items-center justify-center rounded-2xl transition-all ${
+                    dashboardTab === 'settings'
+                      ? 'bg-[#FFF9F0] text-[#0B7F99] shadow-xs'
+                      : 'bg-transparent text-slate-500 hover:text-slate-800'
+                  }`}>
+                    <Settings className="size-5 stroke-[2]" />
+                  </div>
+                  <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
+                    dashboardTab === 'settings' ? 'text-[#0B7F99]' : 'text-slate-500'
+                  }`}>
+                    {t3(lang, 'Settings', 'Einstellungen', 'الإعدادات')}
                   </span>
                 </button>
               </li>

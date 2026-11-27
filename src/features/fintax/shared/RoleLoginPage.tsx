@@ -63,7 +63,7 @@ const loginTranslations = {
     username: 'Username',
     staffUsername: 'Staff username or work email',
     password: 'Password',
-    clientDemo: 'demo: clientdemo',
+    clientDemo: 'Your company username',
     staffDemo: 'demo: staffdemo',
     adminDemo: 'demo: admindemo',
     clientPassword: 'demo: client123',
@@ -130,7 +130,7 @@ const loginTranslations = {
     username: 'Benutzername',
     staffUsername: 'Mitarbeiter-Benutzername oder E-Mail',
     password: 'Passwort',
-    clientDemo: 'Demo: clientdemo',
+    clientDemo: 'Ihr Unternehmensbenutzername',
     staffDemo: 'Demo: staffdemo',
     adminDemo: 'Demo: admindemo',
     clientPassword: 'Demo: client123',
@@ -197,7 +197,7 @@ const loginTranslations = {
     username: 'اسم المستخدم',
     staffUsername: 'اسم مستخدم الموظف أو البريد الإلكتروني',
     password: 'كلمة المرور',
-    clientDemo: 'تجريبي: clientdemo',
+    clientDemo: 'اسم المستخدم للشركة',
     staffDemo: 'تجريبي: staffdemo',
     adminDemo: 'تجريبي: admindemo',
     clientPassword: 'تجريبي: client123',
@@ -261,6 +261,7 @@ function LoginField({
   icon,
   trailing,
   inputProps,
+  disabled,
 }: {
   id: string;
   label: string;
@@ -273,9 +274,10 @@ function LoginField({
   icon: ReactNode;
   trailing?: ReactNode;
   inputProps?: Pick<InputHTMLAttributes<HTMLInputElement>, 'autoCapitalize' | 'autoCorrect' | 'spellCheck'>;
+  disabled?: boolean;
 }) {
   return (
-    <label className="auth-field-label mt-4" htmlFor={id}>
+    <label className={`auth-field-label mt-4 ${disabled ? 'opacity-70 pointer-events-none' : ''}`} htmlFor={id}>
       <span className="flex items-center justify-between">
         <span>{label}</span>
         {hint && <span className="text-[10px] text-muted font-normal">{hint}</span>}
@@ -288,6 +290,7 @@ function LoginField({
           autoComplete={autoComplete}
           {...inputProps}
           required
+          disabled={disabled}
           value={value}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? `${id}-error` : undefined}
@@ -372,9 +375,12 @@ export default function RoleLoginPage({
     };
   }, [forgotModalOpen]);
 
+  const isSubmittingRef = useRef(false);
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setFieldErrors({});
     setFormError('');
     setSubmitting(true);
@@ -387,16 +393,23 @@ export default function RoleLoginPage({
       const session = await authenticateDemoUser(portal, credentials);
       onLogin(session);
     } catch (error) {
-      if (clientPortal) {
-        setFormError(text.invalidClient);
-      } else if (error instanceof DemoLoginError) {
-        if (error.field === 'username') setFieldErrors({ username: text.invalidUsername });
-        else if (error.field === 'password') setFieldErrors({ password: text.invalidPassword });
-        else setFormError(text.loginFailure);
+      if (error instanceof DemoLoginError) {
+        if (error.field === 'advisorId') {
+          setFieldErrors({ advisorId: error.message });
+        } else if (error.field === 'clientName' || error.field === 'username') {
+          setFieldErrors({ [clientPortal ? 'clientName' : 'username']: error.message });
+        } else if (error.field === 'password') {
+          setFieldErrors({ password: error.message });
+        } else {
+          setFormError(error.message || (clientPortal ? text.invalidClient : text.loginFailure));
+        }
+      } else if (clientPortal) {
+        setFormError(error instanceof Error && error.message ? error.message : text.invalidClient);
       } else {
-        setFormError(text.loginFailure);
+        setFormError(error instanceof Error && error.message ? error.message : text.loginFailure);
       }
     } finally {
+      isSubmittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -516,6 +529,7 @@ export default function RoleLoginPage({
                       label={text.advisorId}
                       hint={text.advisorHint}
                       value={advisorId}
+                      disabled={submitting}
                       onChange={(value) => {
                         setAdvisorId(value);
                         if (fieldErrors.advisorId) setFieldErrors((errors) => ({ ...errors, advisorId: undefined }));
@@ -529,6 +543,7 @@ export default function RoleLoginPage({
                       label={text.clientName}
                       hint={text.clientDemo}
                       value={clientName}
+                      disabled={submitting}
                       onChange={(value) => {
                         setClientName(value);
                         if (fieldErrors.clientName) setFieldErrors((errors) => ({ ...errors, clientName: undefined }));
@@ -544,6 +559,7 @@ export default function RoleLoginPage({
                     label={portal === 'staff' ? text.staffUsername : text.username}
                     hint={portal === 'staff' ? text.staffDemo : text.adminDemo}
                     value={username}
+                    disabled={submitting}
                     onChange={(value) => {
                       setUsername(value);
                       if (fieldErrors.username) setFieldErrors((errors) => ({ ...errors, username: undefined }));
@@ -560,6 +576,7 @@ export default function RoleLoginPage({
                   label={text.password}
                   hint={clientPortal ? text.clientPassword : portal === 'staff' ? text.staffPassword : text.adminPassword}
                   value={password}
+                  disabled={submitting}
                   onChange={(value) => {
                     setPassword(value);
                     if (fieldErrors.password) setFieldErrors((errors) => ({ ...errors, password: undefined }));
@@ -571,9 +588,10 @@ export default function RoleLoginPage({
                   trailing={(
                     <button
                       type="button"
+                      disabled={submitting}
                       onClick={() => setShowPassword((visible) => !visible)}
                       aria-label={showPassword ? text.hidePassword : text.showPassword}
-                      className="auth-password-toggle"
+                      className="auth-password-toggle disabled:pointer-events-none disabled:opacity-40"
                     >
                       {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
@@ -587,10 +605,13 @@ export default function RoleLoginPage({
                 type="submit"
                 variant="primary"
                 loading={submitting}
+                disabled={submitting}
                 icon={!submitting && <KeyRound size={16} />}
-                className="mt-6 w-full justify-center"
+                className="mt-6 w-full justify-center disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-65"
               >
-                {text.signIn}
+                {submitting
+                  ? (language === 'de' ? 'Wird angemeldet…' : language === 'ar' ? 'جارٍ تسجيل الدخول…' : 'Signing In…')
+                  : text.signIn}
               </Button>
 
               <div className="mt-4 text-center">
@@ -732,7 +753,6 @@ export default function RoleLoginPage({
                   <p className="font-semibold text-xs">{text.support}</p>
                   {clientPortal && <p className="mt-1 text-[11px] text-muted">{text.advisorIdShort} <strong className="text-ink">7</strong> (FinTax Consulting)</p>}
                   <p className="text-[11px] text-muted">{text.supportContact} <a href="mailto:support@fintax.demo" className="text-cyan underline">support@fintax.demo</a></p>
-                  <p className="text-[11px] text-muted mt-1">{text.demoLogin} <strong>{demoCredentials}</strong></p>
                   <p className="mt-1 text-[11px] text-muted">{text.emailHelp}</p>
                 </div>
               </div>

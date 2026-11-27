@@ -37,6 +37,8 @@ import {
   Cpu,
   UserCheck,
   Info,
+  Lock,
+  Trash2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
@@ -47,6 +49,10 @@ import ClientUploadInterface, { type UploadAreaId, optionToDemoCategory } from '
 import ClientCorrectionModal from './ClientCorrectionModal';
 import ClientDocumentRegister from './ClientDocumentRegister';
 import safeStorage from '@/lib/safeStorage';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import { checkClientDeletionWindow, deleteAccountingDriveFile, uploadAccountingDriveFile } from '@/services/driveFiles';
+import { readDemoSession } from '@/features/fintax/shared/demoAuth';
+import { parseWarningIssues } from '@/services/paddleOcr';
 
 export type ClientMonthStatus =
   | 'Not Uploaded'
@@ -228,6 +234,38 @@ export default function ClientMonthlyDashboard({
   }, [activePeriod]);
   const [docRegisterMonthFilter, setDocRegisterMonthFilter] = useState('all');
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
+  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
+
+  const handleDeleteMonthlyDoc = async (doc: DemoDocument) => {
+    // 4-hour client deletion window rule
+    const windowStatus = checkClientDeletionWindow(doc.createdAt);
+    if (!windowStatus.canDelete) {
+      alert(
+        t3(
+          portalLang,
+          'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+          'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
+        )
+      );
+      return;
+    }
+
+    if (!window.confirm(t3(portalLang, `Delete "${doc.name}"?`, `"${doc.name}" löschen?`, `هل تريد حذف "${doc.name}"؟`))) {
+      return;
+    }
+    try {
+      try {
+        await deleteAccountingDriveFile(doc.id, 'client');
+      } catch (err: any) {
+        alert(err?.message || 'Delete failed');
+        return;
+      }
+      deleteDocument(doc.id);
+    } catch (e) {
+      console.error('Delete failed:', e);
+    }
+  };
 
   // Month completion & submission states
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
@@ -288,7 +326,28 @@ export default function ClientMonthlyDashboard({
 
   // Documents belonging to this client
   const clientDocuments = useMemo(() => {
-    return allDocuments.filter((d) => d.clientId === currentClientEmail || !d.clientId);
+    const seen = new Map<string, DemoDocument>();
+    const normEmail = (currentClientEmail || '').toLowerCase().trim();
+    for (const doc of (allDocuments || [])) {
+      if (normEmail) {
+        const docOwner = (doc.clientId || '').toLowerCase().trim();
+        if (docOwner && docOwner !== normEmail && !normEmail.includes(docOwner) && !docOwner.includes(normEmail)) {
+          continue;
+        }
+      }
+      const key = (doc.name || '').trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.set(key, doc);
+      } else {
+        const existing = seen.get(key)!;
+        const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const docTime = new Date(doc.updatedAt || doc.createdAt || 0).getTime();
+        if (docTime > existingTime) {
+          seen.set(key, doc);
+        }
+      }
+    }
+    return Array.from(seen.values());
   }, [allDocuments, currentClientEmail]);
 
   // Find any document requiring action / correction
@@ -454,14 +513,20 @@ export default function ClientMonthlyDashboard({
   }, [monthCards, monthStatusFilter, specificMonthFilter]);
 
   // Handle document replacement from correction modal
-  const handleReplaceDocument = (docId: string, newFile: File, clientNote?: string) => {
+  const handleReplaceDocument = async (docId: string, newFile: File, clientNote?: string) => {
+    const document = clientDocuments.find((item) => item.id === docId);
+    const session = readDemoSession();
+    const folder = session?.clientFolder || currentClientEmail || 'default';
+    const category = document?.category === 'company_formation' ? 'Formation' : document?.category === 'payroll' ? 'Payroll' : document?.category === 'correspondence' ? 'Correspondence' : 'Accounting';
+
     if (onUpdateDocument) {
-      const document = clientDocuments.find((item) => item.id === docId);
       onUpdateDocument(docId, {
         name: newFile.name,
         sizeBytes: newFile.size,
         status: 'processing',
         workflowStage: 'validation',
+        validationWarnings: [],
+        clientRequest: undefined,
         note: clientNote ? `Client uploaded corrected file: ${clientNote}` : 'Client uploaded a replacement document.',
         reviewHistory: [
           ...(document?.reviewHistory ?? []),
@@ -472,7 +537,23 @@ export default function ClientMonthlyDashboard({
           },
         ],
       });
-      setSubmissionNotice(`Replacement uploaded for ${newFile.name}. Its status will update when it is reviewed.`);
+      setSubmissionNotice(`✅ Replacement uploaded for ${newFile.name}. Sent for verification.`);
+      setCorrectionModalDoc(null);
+    }
+
+    // Upload to Drive / backend storage asynchronously and remove old file
+    try {
+      await uploadAccountingDriveFile(newFile, folder, category);
+      if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
+        await deleteAccountingDriveFile(docId, 'client').catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
+          detail: { clientFolder: folder, action: 'upload' }
+        }));
+      }
+    } catch (err) {
+      console.warn('Drive upload error on replacement:', err);
     }
   };
 
@@ -767,7 +848,7 @@ export default function ClientMonthlyDashboard({
             {/* Horizontal Scrollable Strip of 12 Months */}
             <div
               ref={monthStripRef}
-              className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar scroll-smooth -mx-0.5 px-0.5 select-none"
+              className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-0.5 no-scrollbar scroll-smooth -mx-0.5 px-0.5 select-none touch-pan-x overscroll-x-contain"
             >
               {monthCards.map((m) => {
                 const isSelected = selectedMonth === m.name;
@@ -1488,10 +1569,15 @@ export default function ClientMonthlyDashboard({
                           </span>
 
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h5 className="text-xs sm:text-sm font-bold text-slate-900 truncate max-w-[200px] sm:max-w-md">
                                 {doc.name}
                               </h5>
+                              {(doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)) && (
+                                <span className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                  🏷️ {doc.documentType || (doc.note && doc.note.includes('·') ? doc.note.split('·')[1]?.trim() : doc.note)}
+                                </span>
+                              )}
                               {doc.fields.reference && (
                                 <span className="hidden sm:inline-block font-mono text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                                   #{doc.fields.reference}
@@ -1511,6 +1597,33 @@ export default function ClientMonthlyDashboard({
                                 </>
                               )}
                             </div>
+
+                            {/* Missing Requirement Badges */}
+                            {hasAction && (() => {
+                              const rawWarn = doc.clientRequest?.reason || doc.validationWarnings?.[0] || doc.note;
+                              const parsed = parseWarningIssues(rawWarn);
+                              return parsed.missingFields.length > 0 || parsed.isLowQuality ? (
+                                <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                                  <span className="text-[9px] font-bold uppercase tracking-wider text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
+                                    Required:
+                                  </span>
+                                  {parsed.missingFields.map((f, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="inline-flex items-center gap-1 rounded bg-rose-100 text-rose-800 text-[9px] font-bold px-1.5 py-0.5 border border-rose-200 shadow-2xs"
+                                    >
+                                      <span className="size-1 rounded-full bg-rose-600 animate-pulse" />
+                                      Missing: {f}
+                                    </span>
+                                  ))}
+                                  {parsed.isLowQuality && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-amber-100 text-amber-900 text-[9px] font-bold px-1.5 py-0.5 border border-amber-200">
+                                      Low Resolution (&lt;300 DPI)
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
 
@@ -1545,15 +1658,52 @@ export default function ClientMonthlyDashboard({
                             Inspect
                           </Button>
 
+                          {(() => {
+                            const deletionStatus = checkClientDeletionWindow(doc.createdAt);
+                            if (deletionStatus.canDelete) {
+                              return (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="rounded-lg h-8 px-2 text-xs border-rose-200 text-rose-700 hover:bg-rose-50"
+                                  onClick={() => void handleDeleteMonthlyDoc(doc)}
+                                  icon={<Trash2 className="size-3.5 text-rose-600" />}
+                                  title={
+                                    deletionStatus.formattedRemaining
+                                      ? `${t3(portalLang, 'Delete within 4h window', 'Löschen im 4h-Fenster', 'حذف خلال نافذة 4 ساعات')} (${deletionStatus.formattedRemaining} ${t3(portalLang, 'remaining', 'übrig', 'متبقية')})`
+                                      : undefined
+                                  }
+                                >
+                                  {t3(portalLang, 'Delete', 'Löschen', 'حذف')}
+                                </Button>
+                              );
+                            }
+                            return (
+                              <div
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-400 cursor-not-allowed select-none"
+                                title={t3(
+                                  portalLang,
+                                  'Locked: Clients can only delete files within 4 hours of upload. Contact administrator to remove this file.',
+                                  'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater kontaktieren.',
+                                  'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول.'
+                                )}
+                              >
+                                <Lock className="size-3 text-slate-400" />
+                                <span>{t3(portalLang, 'Locked (>4h)', 'Gesperrt (>4h)', 'مغلق (>4س)')}</span>
+                              </div>
+                            );
+                          })()}
+
                           {hasAction && (
                             <Button
                               variant="primary"
                               size="sm"
-                              className="rounded-lg h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold"
+                              className="rounded-lg h-8 px-2.5 text-xs bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
                               onClick={() => setCorrectionModalDoc(doc)}
                               icon={<UploadCloud className="size-3" />}
+                              title="View required fields and upload corrected file"
                             >
-                              Replace
+                              Replace &amp; Fix
                             </Button>
                           )}
                         </div>

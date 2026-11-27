@@ -9,6 +9,11 @@ export default function LoginPage() {
   const router = useRouter();
 
   useEffect(() => {
+    // Fast prefetch next pages for instant 0ms transition on click
+    router.prefetch('/client/dashboard');
+    router.prefetch('/staff/dashboard');
+    router.prefetch('/admin/dashboard');
+
     try {
       const s = readDemoSession();
       if (s) {

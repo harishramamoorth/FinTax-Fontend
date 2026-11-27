@@ -9,6 +9,11 @@ export default function AdminPage() {
   const router = useRouter();
 
   useEffect(() => {
+    // Fast prefetch next pages for instant 0ms transition on click
+    router.prefetch('/admin/dashboard');
+    router.prefetch('/staff/dashboard');
+    router.prefetch('/client/dashboard');
+
     try {
       const s = readDemoSession();
       if (s) {

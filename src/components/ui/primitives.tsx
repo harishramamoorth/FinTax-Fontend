@@ -13,8 +13,8 @@ const variants: Record<Variant, string> = {
 
 interface BtnProps extends ButtonHTMLAttributes<HTMLButtonElement> { variant?: Variant; size?: 'sm' | 'md'; loading?: boolean; icon?: ReactNode }
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(({ variant = 'outline', size = 'md', loading, icon, className, children, disabled, ...p }, ref) => (
-  <button ref={ref} disabled={disabled || loading} {...p}
-    className={clsx('inline-flex items-center justify-center gap-2 rounded-lg transition-all duration-150 disabled:opacity-45 disabled:cursor-not-allowed select-none whitespace-nowrap',
+  <button ref={ref} disabled={disabled || loading} aria-busy={loading} {...p}
+    className={clsx('inline-flex items-center justify-center gap-2 rounded-lg transition-all duration-150 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none select-none whitespace-nowrap',
       size === 'sm' ? 'h-8 px-3 text-[13px]' : 'h-10 px-4 text-sm', variants[variant], className)}>
     {loading ? <Loader2 className="size-4 animate-spin" aria-hidden /> : icon}
     {children}

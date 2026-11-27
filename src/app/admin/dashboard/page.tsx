@@ -2,8 +2,20 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import { clearDemoSession, readDemoSession, type DemoSession } from '@/features/fintax/shared/demoAuth';
-import AdminWorkspace from '@/features/fintax/admin/AdminWorkspace';
+
+const AdminWorkspace = dynamic(() => import('@/features/fintax/admin/AdminWorkspace'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-screen w-full items-center justify-center bg-slate-50">
+      <div className="flex flex-col items-center gap-3">
+        <div className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+        <span className="text-xs font-semibold text-slate-500">Loading Admin Operations...</span>
+      </div>
+    </div>
+  ),
+});
 
 const DEFAULT_ADMIN_SESSION: DemoSession = {
   role: 'admin',
@@ -15,11 +27,14 @@ const DEFAULT_ADMIN_SESSION: DemoSession = {
 export default function AdminDashboardPage() {
   const router = useRouter();
   const [session, setSession] = useState<DemoSession>(() => {
-    try {
-      return readDemoSession() || DEFAULT_ADMIN_SESSION;
-    } catch {
-      return DEFAULT_ADMIN_SESSION;
+    if (typeof window !== 'undefined') {
+      try {
+        return readDemoSession() || DEFAULT_ADMIN_SESSION;
+      } catch {
+        return DEFAULT_ADMIN_SESSION;
+      }
     }
+    return DEFAULT_ADMIN_SESSION;
   });
 
   useEffect(() => {

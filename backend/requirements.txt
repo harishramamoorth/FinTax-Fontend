@@ -9,3 +9,7 @@ google-api-python-client
 google-auth
 google-auth-oauthlib
 tzdata
+httpx
+pypdf
+pillow
+pyjwt>=2.8.0

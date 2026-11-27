@@ -11,6 +11,20 @@ class Category(str, Enum):
     correspondence = "Correspondence"
     formation = "Formation"
 
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str):
+            val_lower = value.strip().lower()
+            if val_lower in {"formation", "company documents", "company_documents", "company"}:
+                return cls.formation
+            if val_lower in {"payroll", "lohn"}:
+                return cls.payroll
+            if val_lower in {"accounting", "buchhaltung"}:
+                return cls.accounting
+            if val_lower in {"correspondence", "korrespondenz", "letters"}:
+                return cls.correspondence
+        return None
+
 
 class FileOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -26,6 +40,8 @@ class FileOut(BaseModel):
     size_bytes: int
     uploaded_by: str | None
     uploaded_at: datetime
+    warning: str | None = None
+    document_type: str | None = None
 
     @computed_field
     @property
@@ -49,3 +65,56 @@ class InitYearOut(BaseModel):
     client_folder: str
     year: int
     folders_ready: int
+
+
+class ClientCreate(BaseModel):
+    company_name: str
+    username: str
+    password: str
+    email: str | None = None
+    advisor_id: str = "7"
+    client_folder: str | None = None
+    country: str = "Germany"
+    currency: str = "EUR"
+
+
+class ClientUpdate(BaseModel):
+    company_name: str | None = None
+    username: str | None = None
+    password: str | None = None
+    email: str | None = None
+    advisor_id: str | None = None
+    client_folder: str | None = None
+    country: str | None = None
+    currency: str | None = None
+    is_active: bool | None = None
+
+
+class ClientOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    company_name: str
+    username: str
+    password: str | None = None
+    email: str | None = None
+    advisor_id: str
+    advisor_firm: str
+    client_folder: str
+    country: str
+    currency: str
+    created_at: datetime
+    is_active: bool
+
+
+class ClientLoginIn(BaseModel):
+    advisor_id: str
+    username: str
+    password: str
+
+
+class ClientLoginOut(BaseModel):
+    token: str
+    access_token: str | None = None
+    token_type: str = "bearer"
+    user: dict
