@@ -64,11 +64,11 @@ const loginTranslations = {
     staffUsername: 'Staff username or work email',
     password: 'Password',
     clientDemo: 'Your company username',
-    staffDemo: 'demo: staffdemo',
-    adminDemo: 'demo: admindemo',
+    staffDemo: 'Use the account provided by your administrator',
+    adminDemo: 'Use the account provided by your administrator',
     clientPassword: 'demo: client123',
-    staffPassword: 'demo: staff123',
-    adminPassword: 'demo: admin123',
+    staffPassword: 'Enter your account password',
+    adminPassword: 'Enter your account password',
     showPassword: 'Show password',
     hidePassword: 'Hide password',
     signIn: 'Sign In',
@@ -131,11 +131,11 @@ const loginTranslations = {
     staffUsername: 'Mitarbeiter-Benutzername oder E-Mail',
     password: 'Passwort',
     clientDemo: 'Ihr Unternehmensbenutzername',
-    staffDemo: 'Demo: staffdemo',
-    adminDemo: 'Demo: admindemo',
+    staffDemo: 'Verwenden Sie das von Ihrem Administrator bereitgestellte Konto',
+    adminDemo: 'Verwenden Sie Ihr Administratorkonto',
     clientPassword: 'Demo: client123',
-    staffPassword: 'Demo: staff123',
-    adminPassword: 'Demo: admin123',
+    staffPassword: 'Geben Sie Ihr Kontopasswort ein',
+    adminPassword: 'Geben Sie Ihr Kontopasswort ein',
     showPassword: 'Passwort anzeigen',
     hidePassword: 'Passwort verbergen',
     signIn: 'Anmelden',
@@ -198,11 +198,11 @@ const loginTranslations = {
     staffUsername: 'اسم مستخدم الموظف أو البريد الإلكتروني',
     password: 'كلمة المرور',
     clientDemo: 'اسم المستخدم للشركة',
-    staffDemo: 'تجريبي: staffdemo',
-    adminDemo: 'تجريبي: admindemo',
+    staffDemo: 'استخدم الحساب الذي زودك به المسؤول',
+    adminDemo: 'استخدم الحساب الذي زودك به المسؤول',
     clientPassword: 'تجريبي: client123',
-    staffPassword: 'تجريبي: staff123',
-    adminPassword: 'تجريبي: admin123',
+    staffPassword: 'أدخل كلمة مرور حسابك',
+    adminPassword: 'أدخل كلمة مرور حسابك',
     showPassword: 'إظهار كلمة المرور',
     hidePassword: 'إخفاء كلمة المرور',
     signIn: 'تسجيل الدخول',
@@ -334,12 +334,6 @@ export default function RoleLoginPage({
   const text = loginTranslations[language];
   const copy = text.portals[portal];
   const clientPortal = portal === 'client';
-  const demoCredentials = clientPortal
-    ? '7 · clientdemo · client123'
-    : portal === 'staff'
-      ? 'staffdemo or lena@fintax.demo · staff123'
-      : 'admindemo · admin123';
-
   useEffect(() => {
     if (!forgotModalOpen) return;
 
@@ -625,9 +619,11 @@ export default function RoleLoginPage({
                 </button>
               </div>
 
-              <p className="mt-4 text-center text-[11px] leading-5 text-muted">
-                {text.demoNotice}
-              </p>
+              {clientPortal && (
+                <p className="mt-4 text-center text-[11px] leading-5 text-muted">
+                  {text.demoNotice}
+                </p>
+              )}
             </form>
           </div>
 

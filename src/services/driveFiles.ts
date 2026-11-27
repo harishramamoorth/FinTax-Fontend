@@ -644,3 +644,36 @@ export async function backendClientLogin(credentials: {
     clearTimeout(timer);
   }
 }
+
+export async function backendStaffLogin(credentials: {
+  username: string;
+  password: string;
+}): Promise<{
+  token: string;
+  access_token: string;
+  user: {
+    id: string;
+    username: string;
+    name: string;
+    email: string;
+    role: 'staff' | 'admin';
+  };
+}> {
+  const response = await fetchWithBackendFallback('/api/auth/staff-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(credentials),
+  });
+  const data = await readJson<{
+    token: string;
+    access_token: string;
+    user: {
+      id: string;
+      username: string;
+      name: string;
+      email: string;
+      role: 'staff' | 'admin';
+    };
+  }>(response);
+  return data;
+}

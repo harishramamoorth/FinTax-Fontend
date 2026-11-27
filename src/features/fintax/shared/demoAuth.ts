@@ -1,5 +1,5 @@
 import { type DemoRole, ADVISOR_FIRMS } from './demoAccounts';
-import { backendClientLogin } from '@/services/driveFiles';
+import { backendClientLogin, backendStaffLogin } from '@/services/driveFiles';
 import safeStorage from '@/lib/safeStorage';
 
 const SESSION_KEY = 'fintax-authenticated-session-v1';
@@ -185,18 +185,26 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
     throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
   }
 
-  const expectedUsername = role === 'staff' ? 'staffdemo' : 'admindemo';
-  const expectedEmail = role === 'staff' ? 'lena@fintax.demo' : 'admin@fintax.demo';
-  const expectedPassword = role === 'staff' ? 'staff123' : 'admin123';
-  const username = credentials.username?.trim().toLowerCase();
-  if (username !== expectedUsername && username !== expectedEmail) {
-    throw new DemoLoginError('username', 'Invalid username or password.');
+  const username = credentials.username?.trim();
+  if (!username) throw new DemoLoginError('username', 'Username is required.');
+  try {
+    const response = await backendStaffLogin({ username, password: credentials.password });
+    if (response.user.role !== role) {
+      throw new DemoLoginError('general', 'This account does not have access to the selected portal.');
+    }
+    return {
+      role: response.user.role,
+      userName: response.user.name,
+      email: response.user.email,
+      token: response.access_token || response.token,
+    };
+  } catch (error) {
+    if (error instanceof DemoLoginError) throw error;
+    throw new DemoLoginError(
+      'general',
+      error instanceof Error ? error.message : 'Invalid username or password.',
+    );
   }
-  if (credentials.password !== expectedPassword) throw new DemoLoginError('password', 'Invalid username or password.');
-
-  return role === 'staff'
-    ? { role, userName: 'Lena M.', email: 'lena@fintax.demo', advisorFirm: 'FinTax Consulting' }
-    : { role, userName: 'Alex Morgan', email: 'admin@fintax.demo', advisorFirm: 'FinTax Consulting' };
 }
 
 function isDemoSession(value: unknown): value is DemoSession {
