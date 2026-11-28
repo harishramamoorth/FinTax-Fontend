@@ -543,7 +543,17 @@ export default function ClientMonthlyDashboard({
 
     // Upload to Drive / backend storage asynchronously and remove old file
     try {
-      await uploadAccountingDriveFile(newFile, folder, category);
+      const periodMatch = document?.periodId?.match(/(\d{4})-(\d{2})/);
+      await uploadAccountingDriveFile(
+        newFile,
+        folder,
+        category,
+        document?.documentType,
+        {
+          year: periodMatch ? Number(periodMatch[1]) : (currentActiveMonthData?.year ?? activePeriod?.year),
+          month: periodMatch ? Number(periodMatch[2]) : (currentActiveMonthData?.monthIndex ?? activePeriod?.month),
+        },
+      );
       if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
         await deleteAccountingDriveFile(docId, 'client').catch(() => {});
       }

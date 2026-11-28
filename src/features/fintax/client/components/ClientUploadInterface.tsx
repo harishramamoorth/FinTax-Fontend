@@ -449,11 +449,17 @@ export default function ClientUploadInterface({
             : qf.area === 'accounting' ? 'Accounting'
             : 'Correspondence';
 
+          const parsedYearMatch = targetMonth.match(/\b(20\d{2})\b/);
+          const uploadYear = parsedYearMatch ? Number(parsedYearMatch[1]) : undefined;
+          const monthIdx = MONTH_NAMES.findIndex((m) => targetMonth.toLowerCase().includes(m.toLowerCase()));
+          const uploadMonth = monthIdx >= 0 ? monthIdx + 1 : undefined;
+
           const driveResult = await uploadAccountingDriveFile(
             qf.file,
             targetFolder,
             backendCategory,
-            qf.selectedOption
+            qf.selectedOption,
+            { year: uploadYear, month: uploadMonth }
           );
           if (driveResult?.id) {
             docId = driveResult.id;

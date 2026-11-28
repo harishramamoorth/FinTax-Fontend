@@ -237,7 +237,8 @@ export async function uploadAccountingDriveFile(
   file: File,
   clientFolder: string,
   category: string = 'Accounting',
-  documentType?: string
+  documentType?: string,
+  period?: { year?: number; month?: number }
 ): Promise<DriveFile> {
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
 
@@ -250,6 +251,12 @@ export async function uploadAccountingDriveFile(
     form.append('is_csv', String(file.name.toLowerCase().endsWith('.csv')));
     if (documentType) {
       form.append('document_type', documentType);
+    }
+    if (period?.year) {
+      form.append('year', String(period.year));
+    }
+    if (period?.month) {
+      form.append('month', String(period.month));
     }
 
     const controller = new AbortController();
@@ -356,8 +363,8 @@ export async function uploadAccountingDriveFile(
       id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       client_folder: clientFolder,
       category,
-      year: new Date().getFullYear(),
-      month: new Date().getMonth() + 1,
+      year: period?.year ?? new Date().getFullYear(),
+      month: period?.month ?? (new Date().getMonth() + 1),
       is_csv: file.name.toLowerCase().endsWith('.csv'),
       filename: file.name,
       mime_type: file.type || 'application/pdf',
@@ -699,4 +706,68 @@ export async function backendStaffLogin(credentials: {
     };
   }>(response);
   return data;
+}
+
+export interface DatevBatchExportResult {
+  batch_id: string;
+  timestamp: string;
+  files: Record<string, string>;
+  row_counts: Record<string, number>;
+}
+
+export async function triggerDatevBatchExport(params: {
+  clientId: string;
+  year: number;
+  month: number;
+}): Promise<DatevBatchExportResult> {
+  const response = await fetchWithBackendFallback('/api/exports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({
+      client_id: params.clientId,
+      year: params.year,
+      month: params.month,
+    }),
+  });
+  return await readJson<DatevBatchExportResult>(response);
+}
+
+export async function getAccountingCsvExports(
+  clientFolder: string,
+  year?: number,
+  month?: number,
+): Promise<DriveFile[]> {
+  const params = new URLSearchParams({
+    client_folder: clientFolder,
+    category: 'Accounting',
+    is_csv: 'true',
+    page_size: '100',
+  });
+  if (year) params.set('year', String(year));
+  if (month) params.set('month', String(month));
+  const response = await fetchWithBackendFallback(`/api/files?${params.toString()}`, {
+    headers: getAuthHeaders(),
+    cache: 'no-store',
+  });
+  const data = await readJson<DriveFilePage>(response);
+  return data.items || [];
+}
+
+export async function getReadyBookingsForPeriod(
+  clientId: string,
+  year: number,
+  month: number,
+): Promise<{ id: string; document_ref: string | null; gross: string; text: string; exported_at?: string | null }[]> {
+  const params = new URLSearchParams({
+    status: 'ready_for_export',
+    client_id: clientId,
+    year: String(year),
+    month: String(month),
+  });
+  const response = await fetchWithBackendFallback(`/api/bookings?${params.toString()}`, {
+    headers: getAuthHeaders(),
+    cache: 'no-store',
+  });
+  const items = await readJson<any[]>(response);
+  return Array.isArray(items) ? items.filter((b) => !b.exported_at) : [];
 }

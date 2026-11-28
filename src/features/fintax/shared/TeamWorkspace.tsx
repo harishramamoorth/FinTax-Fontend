@@ -31,7 +31,16 @@ import fintaxLogo from './fintax-logo.png';
 import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
 import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
 import safeStorage from '@/lib/safeStorage';
-import { getBackendClientAccounts, getAccountingDriveFiles, driveFileContentUrl, deleteAccountingDriveFile, type DriveFile } from '@/services/driveFiles';
+import {
+  getBackendClientAccounts,
+  getAccountingDriveFiles,
+  getAccountingCsvExports,
+  getReadyBookingsForPeriod,
+  triggerDatevBatchExport,
+  driveFileContentUrl,
+  deleteAccountingDriveFile,
+  type DriveFile,
+} from '@/services/driveFiles';
 import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
 import { getISOWeekInfo, generateWeeksForYear, isDateInRecentPreset, type RecentPreset } from './dateFilterUtils';
 
@@ -1654,6 +1663,11 @@ function ClientUploadsPanel({
   const requestedRecent = (searchParams.get('uploadsRecent') ?? 'all') as RecentPreset;
   const [timelineMode, setTimelineMode] = useState<'month' | 'week'>('month');
   const [weeklyOnlyWithDocs, setWeeklyOnlyWithDocs] = useState(false);
+  const [exportMonth, setExportMonth] = useState<number>(new Date().getMonth() + 1);
+  const [datevCsvFiles, setDatevCsvFiles] = useState<DriveFile[]>([]);
+  const [readyBookingCount, setReadyBookingCount] = useState<number | null>(null);
+  const [datevExportBusy, setDatevExportBusy] = useState(false);
+  const [datevExportFeedback, setDatevExportFeedback] = useState<{ type: 'success' | 'error'; message: string; filenames?: string[] } | null>(null);
   const sectionId: ClientDocumentSectionId | 'all' = CLIENT_DOCUMENT_SECTIONS.some((section) => section.id === requestedSection)
     ? requestedSection as ClientDocumentSectionId
     : 'all';
@@ -1881,6 +1895,94 @@ function ClientUploadsPanel({
   const clientFolderCode = selectedClient?.clientId.startsWith('07_')
     ? selectedClient.clientId
     : (selectedClient?.email === 'fin@fintax.client' ? '07_005_fintax' : '07_002_haris');
+
+  const resolvedExportMonth = (() => {
+    const m = requestedMonth.match(/^\d{4}-(\d{2})$/);
+    return m ? Number(m[1]) : exportMonth;
+  })();
+
+  const resolvedBackendClientId = useMemo(() => {
+    const matched = clientProfiles.find((c: any) =>
+      (c.client_folder && c.client_folder === clientFolderCode)
+      || (selectedClient?.email && c.email === selectedClient.email)
+      || (selectedClient?.name && c.name === selectedClient.name)
+    );
+    const candidate = matched?.id || '';
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate) ? candidate : '';
+  }, [clientProfiles, clientFolderCode, selectedClient?.email, selectedClient?.name]);
+
+  const loadDatevPeriodState = async (folder: string, clientId: string, yr: number, mo: number) => {
+    try {
+      const [csvs, bookings] = await Promise.all([
+        getAccountingCsvExports(folder, yr, mo).catch(() => [] as DriveFile[]),
+        clientId ? getReadyBookingsForPeriod(clientId, yr, mo).catch(() => null) : Promise.resolve(null),
+      ]);
+      setDatevCsvFiles(csvs);
+      setReadyBookingCount(bookings ? bookings.length : null);
+    } catch {
+      setDatevCsvFiles([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedClient) return;
+    setDatevExportFeedback(null);
+    if (resolvedBackendClientId) {
+      void loadDatevPeriodState(clientFolderCode, resolvedBackendClientId, activeCalendarYear, resolvedExportMonth);
+      return;
+    }
+    getBackendClientAccounts()
+      .then((accounts) => {
+        const found = accounts.find((a) =>
+          a.client_folder === clientFolderCode
+          || (selectedClient.email && a.email === selectedClient.email)
+        );
+        void loadDatevPeriodState(clientFolderCode, found?.id || '', activeCalendarYear, resolvedExportMonth);
+      })
+      .catch(() => {
+        void loadDatevPeriodState(clientFolderCode, '', activeCalendarYear, resolvedExportMonth);
+      });
+  }, [selectedClient?.clientId, clientFolderCode, resolvedBackendClientId, activeCalendarYear, resolvedExportMonth]);
+
+  const handleRunDatevBatchExport = async () => {
+    if (!selectedClient) return;
+    setDatevExportBusy(true);
+    setDatevExportFeedback(null);
+    try {
+      let targetClientId = resolvedBackendClientId;
+      if (!targetClientId) {
+        const accounts = await getBackendClientAccounts();
+        const found = accounts.find((a) =>
+          a.client_folder === clientFolderCode
+          || (selectedClient.email && a.email === selectedClient.email)
+        );
+        targetClientId = found?.id || '';
+      }
+      if (!targetClientId) {
+        throw new Error(`No backend client account UUID found for folder ${clientFolderCode}.`);
+      }
+      const res = await triggerDatevBatchExport({
+        clientId: targetClientId,
+        year: activeCalendarYear,
+        month: resolvedExportMonth,
+      });
+      const filenames = Object.values(res.files || {}).map((p) => p.split(/[\\/]/).pop() || p);
+      const count = res.row_counts?.buchungen ?? 0;
+      setDatevExportFeedback({
+        type: 'success',
+        message: `Generated 3 DATEV EXTF CSVs (${count} booking${count === 1 ? '' : 's'}) in clientauth/${clientFolderCode}/${activeCalendarYear}/Accounting/${String(resolvedExportMonth).padStart(2, '0')}/00_CSV/`,
+        filenames,
+      });
+      await loadDatevPeriodState(clientFolderCode, targetClientId, activeCalendarYear, resolvedExportMonth);
+    } catch (err: any) {
+      setDatevExportFeedback({
+        type: 'error',
+        message: err?.message || 'DATEV batch export failed.',
+      });
+    } finally {
+      setDatevExportBusy(false);
+    }
+  };
 
   const CALENDAR_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const CALENDAR_MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -2112,6 +2214,100 @@ function ClientUploadsPanel({
               {totalFinancialVolume.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })}
             </span>
           </div>
+        </div>
+
+        {/* DATEV Batch Export to Google Drive 00_CSV */}
+        <div className="mt-4 rounded-xl border border-indigo-200/80 bg-white/95 p-3.5 shadow-2xs space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                  <FileSpreadsheet className="size-4 text-emerald-600" />
+                  DATEV EXTF Batch Export (00_CSV)
+                </span>
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                  clientauth/{clientFolderCode}/{activeCalendarYear}/Accounting/{String(resolvedExportMonth).padStart(2, '0')}/00_CSV
+                </span>
+                {readyBookingCount !== null && (
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    readyBookingCount > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {readyBookingCount} ready_for_export
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                PDF uploads stage receipts in DB with 0 CSVs. Export creates 3 synchronized EXTF CSVs (Buchungen, Personenkonten, Sachkonten) for unexported period items.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <select
+                aria-label="DATEV Export Month"
+                value={resolvedExportMonth}
+                onChange={(e) => {
+                  const mo = Number(e.target.value);
+                  setExportMonth(mo);
+                  if (requestedMonth !== 'all') {
+                    updateUploadParam('uploadsMonth', `${activeCalendarYear}-${String(mo).padStart(2, '0')}`);
+                  }
+                }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#0B7F99]"
+              >
+                {CALENDAR_MONTH_NAMES.map((mName, idx) => (
+                  <option key={mName} value={idx + 1}>
+                    {String(idx + 1).padStart(2, '0')} · {mName} {activeCalendarYear}
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={datevExportBusy}
+                disabled={datevExportBusy}
+                icon={!datevExportBusy ? <FileSpreadsheet className="size-3.5" /> : undefined}
+                onClick={handleRunDatevBatchExport}
+                className="rounded-xl text-xs font-bold bg-[#0B7F99] text-white hover:bg-[#096980]"
+              >
+                {datevExportBusy ? 'Exporting 3 CSVs…' : 'Export 3 DATEV CSVs → 00_CSV'}
+              </Button>
+            </div>
+          </div>
+
+          {datevExportFeedback && (
+            <div className={`rounded-lg border px-3 py-2 text-xs ${
+              datevExportFeedback.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-rose-200 bg-rose-50 text-rose-900'
+            }`}>
+              <p className="font-semibold">{datevExportFeedback.message}</p>
+              {datevExportFeedback.filenames && datevExportFeedback.filenames.length > 0 && (
+                <p className="mt-1 font-mono text-[10px]">{datevExportFeedback.filenames.join(' · ')}</p>
+              )}
+            </div>
+          )}
+
+          {datevCsvFiles.length > 0 && (
+            <div className="border-t border-slate-100 pt-2">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Generated 00_CSV Triplets ({datevCsvFiles.length} file{datevCsvFiles.length === 1 ? '' : 's'})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {datevCsvFiles.map((csvFile) => (
+                  <a
+                    key={csvFile.id}
+                    href={driveFileContentUrl(csvFile.id, true)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-mono text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 transition"
+                    title="Download DATEV EXTF CSV"
+                  >
+                    <Download className="size-3 text-emerald-600 shrink-0" />
+                    <span>{csvFile.filename}</span>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

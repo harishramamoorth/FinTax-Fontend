@@ -500,7 +500,13 @@ export default function ClientDashboardPage({
 
     // 2. Upload to Drive / backend storage and clean up old file
     try {
-      await uploadAccountingDriveFile(newFile, resolvedClientFolder, category);
+      await uploadAccountingDriveFile(
+        newFile,
+        resolvedClientFolder,
+        category,
+        undefined,
+        activePeriod ? { year: activePeriod.year, month: activePeriod.month } : undefined,
+      );
       if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
         await deleteAccountingDriveFile(docId, 'client').catch(() => {});
       }

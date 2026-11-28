@@ -520,7 +520,8 @@ export default function AccountingDriveFilesPanel({
         newFile,
         clientFolder,
         activeAreaDef.backendCategory,
-        docTypeToUse
+        docTypeToUse,
+        { year: reuploadTargetFile.year, month: reuploadTargetFile.month ?? undefined }
       );
 
       // 2. Delete the old wrong file from Drive
