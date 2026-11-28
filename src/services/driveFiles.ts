@@ -330,6 +330,28 @@ export async function uploadAccountingDriveFile(
     console.warn('Backend upload fallback (saving in client isolated vault):', err);
 
     // Offline / fallback client upload: store securely in local client vault
+    const lowerStem = file.name.toLowerCase().replace(/\.[^/.]+$/, '');
+    const catLower = category.toLowerCase();
+    const hasBankSig = ['konto', 'bank', 'statement', 'auszug', 'beleg', 'rechnung', 'invoice', 'receipt', 'kasse', 'buchung'].some((kw) => lowerStem.includes(kw));
+    const hasPayrollSig = ['lohn', 'gehalt', 'payslip', 'salary', 'stundenzettel', 'timesheet', 'krankmeldung', 'overtime'].some((kw) => lowerStem.includes(kw));
+    const hasFormationSig = ['pass', 'passport', 'ausweis', 'id_', 'id-', 'identity', 'handelsregister', 'register', 'gewerbe', 'gesellschaftsvertrag', 'satzung'].some((kw) => lowerStem.includes(kw));
+    const hasCorrSig = ['brief', 'letter', 'bescheid', 'finanzamt', 'behorde', 'behörde', 'vertrag', 'contract', 'mietvertrag', 'lease'].some((kw) => lowerStem.includes(kw));
+
+    let offlineWarning: string | undefined;
+    if (catLower === 'formation') {
+      if (hasBankSig && !hasFormationSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Accounting, not Formation. Please delete and re-upload to Accounting.`;
+      else if (hasPayrollSig && !hasFormationSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Formation. Please delete and re-upload to Payroll.`;
+    } else if (catLower === 'payroll') {
+      if (hasBankSig && !hasPayrollSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Accounting, not Payroll. Please delete and re-upload to Accounting.`;
+      else if (hasFormationSig && !hasPayrollSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Payroll. Please delete and re-upload to Formation.`;
+    } else if (catLower === 'accounting') {
+      if (hasFormationSig && !hasBankSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Accounting. Please delete and re-upload to Formation.`;
+      else if (hasPayrollSig && !hasBankSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Accounting. Please delete and re-upload to Payroll.`;
+    } else if (catLower === 'correspondence') {
+      if (hasPayrollSig && !hasCorrSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Correspondence. Please delete and re-upload to Payroll.`;
+      else if (hasFormationSig && !hasCorrSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Correspondence. Please delete and re-upload to Formation.`;
+    }
+
     const newDriveFile: DriveFile = {
       id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       client_folder: clientFolder,
@@ -343,6 +365,7 @@ export async function uploadAccountingDriveFile(
       uploaded_by: 'client',
       uploaded_at: new Date().toISOString(),
       content_url: typeof URL !== 'undefined' ? URL.createObjectURL(file) : '',
+      warning: offlineWarning || null,
       document_type: documentType,
     };
 

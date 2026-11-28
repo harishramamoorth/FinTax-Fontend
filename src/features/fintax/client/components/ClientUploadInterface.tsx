@@ -348,20 +348,7 @@ export default function ClientUploadInterface({
     const errs: string[] = [];
 
     Array.from(files).forEach((file) => {
-      // 1. Max size limitation: 15 MB
-      if (file.size > 15 * 1024 * 1024) {
-        errs.push(
-          t3(
-            portalLang,
-            `"${file.name}" exceeds the 15 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB). Please compress or optimize the file.`,
-            `"${file.name}" überschreitet das 15 MB Limit (${(file.size / (1024 * 1024)).toFixed(1)} MB). Bitte Datei komprimieren oder optimieren.`,
-            `الملف "${file.name}" يتجاوز الحد الأقصى 15 ميغابايت. يرجى ضغط أو تحسين الملف.`
-          )
-        );
-        return;
-      }
-
-      // 2. Min size limitation: 150 bytes
+      // 1. Min size limitation: 150 bytes (no maximum file size limit)
       if (file.size < 150) {
         errs.push(
           t3(
@@ -624,14 +611,14 @@ export default function ClientUploadInterface({
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  {t3(portalLang, 'Action Required: Re-upload Needed', 'Handlung erforderlich: Erneuter Upload nötig', 'مطلوب إجراء: إعادة الرفع مطلوبة')}
+                  {t3(portalLang, 'Action Required: Wrong Category Selected', 'Handlung erforderlich: Falsche Kategorie ausgewählt', 'مطلوب إجراء: تم اختيار فئة غير صحيحة')}
                 </h3>
                 <p className="text-xs text-rose-700 font-medium">
                   {t3(
                     portalLang,
-                    'PaddleOCR could not detect all required accounting fields or found document quality issues (e.g. blurry scan or missing amount/date).',
-                    'PaddleOCR konnte nicht alle Pflichtfelder erkennen oder die Bildqualität war unzureichend (z.B. unscharf oder fehlende Beträge/Datum).',
-                    'لم يتمكن نظام PaddleOCR من التعرف على الحقول الإلزامية أو أن جودة الصورة غير واضحة. يرجى إعادة رفع نسخة واضحة.'
+                    'One or more uploaded files appear to belong to a different document category. Please re-upload under the matching category.',
+                    'Eine oder mehrere hochgeladene Dateien scheinen zu einer anderen Dokumentkategorie zu gehören. Bitte unter der passenden Kategorie erneut hochladen.',
+                    'يبدو أن ملفًا واحدًا أو أكثر ينتمي إلى فئة مستندات مختلفة. يرجى إعادة الرفع ضمن الفئة المناسبة.'
                   )}
                 </p>
               </div>
@@ -926,7 +913,7 @@ export default function ClientUploadInterface({
                 {t3(portalLang, 'Tap to choose files', 'Tippen zum Auswählen', 'انقر لاختيار الملفات')} <span className="font-normal text-slate-500 hidden sm:inline">{t3(portalLang, 'or drop them here', 'oder hier ablegen', 'أو اسحبها هنا')}</span>
               </h4>
               <p className="mt-1 text-[11px] sm:text-xs text-slate-500 max-w-md">
-                {t3(portalLang, 'PDF, PNG, JPG, WEBP · Max 15 MB · Min 300 DPI recommended for OCR extraction', 'PDF, PNG, JPG, WEBP · Max. 15 MB · Mindestens 300 DPI für OCR-Erkennung empfohlen', 'PDF، PNG، JPG، WEBP · حتى 15 ميغابايت · يوصى بدقة 300 نقطة/بوصة لاستخراج OCR')}
+                {t3(portalLang, 'PDF, PNG, JPG, WEBP · Min 300 DPI recommended for OCR extraction', 'PDF, PNG, JPG, WEBP · Mindestens 300 DPI für OCR-Erkennung empfohlen', 'PDF، PNG، JPG، WEBP · يوصى بدقة 300 نقطة/بوصة لاستخراج OCR')}
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <span className="rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-sky-800 break-words text-center">

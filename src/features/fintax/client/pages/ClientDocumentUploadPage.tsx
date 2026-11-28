@@ -16,7 +16,6 @@ import { Button, ProgressBar } from '@/components/ui/primitives';
 import type { AssistantLanguage } from '../clientAssistant';
 import { categoryFromDocumentText, categoryForFilename, DEMO_CATEGORIES, extractDocumentDetails, extractDocumentFields, type DemoCategory, type DemoDocument, type DemoFields } from '../../shared/demoWorkflow';
 import { formatBytes, t3 } from '../clientPageUtils';
-import { CLIENT_MAX_UPLOAD_BYTES } from '../../shared/demoWorkflow';
 import { portalText, usePortalLanguage } from '../../shared/portalLanguage';
 import { AREAS, cx, type ClientArea } from '../clientUi';
 import type { QueuedClientUpload } from '../clientUploadQueue';
@@ -526,7 +525,7 @@ export default function ClientDocumentUploadPage({
               <p className="mt-2 text-sm font-semibold text-[#0f1f3d]">{dragOver
                 ? t3(lang, 'Drop files to add them', 'Dateien hier ablegen', 'أفلت الملفات لإضافتها')
                 : <><span className="rounded px-1 text-[#0F1B3D] underline decoration-[#B07A2A] underline-offset-2">{t3(lang, 'Choose files', 'Dateien auswählen', 'اختر الملفات')}</span><span className="font-normal text-[#4A5468]"> {t3(lang, 'or drop them here', 'oder hier ablegen', 'أو أفلتها هنا')}</span></>}</p>
-              <p className="mt-1 text-xs text-slate-500">{t3(lang, 'PDF, photos, Word, Excel, CSV or text · up to', 'PDF, Fotos, Word, Excel, CSV oder Text · bis zu', 'PDF أو صور أو Word أو Excel أو CSV أو نص · حتى')} {CLIENT_MAX_UPLOAD_BYTES / 1024 / 1024} MB {t3(lang, 'per file', 'pro Datei', 'لكل ملف')}</p>
+              <p className="mt-1 text-xs text-slate-500">{t3(lang, 'PDF, photos, Word, Excel, CSV or text', 'PDF, Fotos, Word, Excel, CSV oder Text', 'PDF أو صور أو Word أو Excel أو CSV أو نص')}</p>
               <button type="button" aria-label={t3(lang, 'Take photo', 'Foto aufnehmen', 'التقط صورة')} title={t3(lang, 'Take photo', 'Foto aufnehmen', 'التقط صورة')} disabled={uploadDisabled} onClick={(event) => { event.stopPropagation(); onOpenCamera(); }} className="client-camera-action absolute end-2 top-2 z-10 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-[#E6E0D0] bg-white px-3 text-[#4A5468] hover:border-[#B07A2A] focus-visible:outline-2 focus-visible:outline-[#0B7F99]">
                 <Camera className="size-4" /><span>{t3(lang, 'Take photo', 'Foto aufnehmen', 'التقط صورة')}</span>
               </button>

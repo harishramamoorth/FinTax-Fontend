@@ -12,7 +12,7 @@ import { Badge, Button } from '@/components/ui/primitives';
 import { useLocation, useNavigate } from '@/lib/navigation';
 import {
   categoryFromDocumentText, categoryForFilename, detectDocumentLanguage, emptyDemoFields, extractDocumentFields,
-  extractDocumentDetails, CLIENT_MAX_UPLOAD_BYTES, validateDemoFile,
+  extractDocumentDetails, validateDemoFile,
   DEMO_CATEGORIES, type DemoCategory, type DemoDocument,
 } from '../shared/demoWorkflow';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
@@ -636,7 +636,7 @@ export default function ClientWorkspace({
     const targetReplacement = replacementFor.current;
     for (const queuedUpload of uploads) {
       const { file, category: uploadCategory } = queuedUpload;
-      const issue = validateDemoFile(file, CLIENT_MAX_UPLOAD_BYTES);
+      const issue = validateDemoFile(file);
       if (issue) { rejected.push(`${file.name}: ${issue}`); continue; }
       const existingDuplicate = documents.find((d) => d.name.toLowerCase() === file.name.toLowerCase() && d.id !== targetReplacement);
       if (existingDuplicate) {
@@ -1717,9 +1717,11 @@ export default function ClientWorkspace({
                       : 'bg-transparent text-slate-500 hover:text-slate-800'
                   }`}>
                     <Folder className="size-5.5 stroke-[1.8]" />
-                    <span className="absolute -top-1 -right-1 flex size-5 items-center justify-center rounded-full bg-[#E53E3E] text-white text-[10px] font-black shadow-xs ring-2 ring-white">
-                      {attention.length || 1}
-                    </span>
+                    {attention.length > 0 && (
+                      <span className="absolute -top-1 -right-1 flex size-5 items-center justify-center rounded-full bg-[#E53E3E] text-white text-[10px] font-black shadow-xs ring-2 ring-white">
+                        {attention.length}
+                      </span>
+                    )}
                   </div>
                   <span className={`text-[11px] mt-0.5 font-bold tracking-tight ${
                     dashboardTab === 'documents' ? 'text-[#0B7F99]' : 'text-slate-500'

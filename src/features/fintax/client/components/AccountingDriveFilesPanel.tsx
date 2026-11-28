@@ -892,7 +892,7 @@ export default function AccountingDriveFilesPanel({
               file.warning ||
               matchingDemoDoc?.note ||
               matchingDemoDoc?.validationWarnings?.[0] ||
-              'Client Action Required: Missing Required Fields or Quality Issue. Please upload a clear document or complete invoice.';
+              'Action Required: Wrong category or mismatched document. Please delete or re-upload to the correct category.';
             const categoryBadge = getCategoryBadge(file.category);
             const docTypeLabel = inferDocumentType(file);
 
@@ -935,7 +935,7 @@ export default function AccountingDriveFilesPanel({
                       {hasIssue && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2.5 py-0.5 text-[10px] font-bold">
                           <AlertTriangle className="size-3 text-rose-600" />
-                          <span>Action Required: Re-upload Needed</span>
+                          <span>Action Required: Wrong Category</span>
                         </span>
                       )}
                     </div>

@@ -680,33 +680,31 @@ export default function ClientDashboardPage({
                   <span className="text-[11px] font-medium text-slate-500 mt-0.5">Review</span>
                 </div>
 
-                {/* 3. Action */}
-                <div
-                  onClick={() => {
-                    if (attention.length > 0) {
+                {/* 3. Action (only shown when wrong-category or action-required documents exist) */}
+                {attention.length > 0 && (
+                  <div
+                    onClick={() => {
                       setVaultSelectedArea('action' as any);
                       setVaultSelectedType('all');
                       const el = document.getElementById('vault-documents-explorer');
                       if (el) el.scrollIntoView({ behavior: 'smooth' });
-                    }
-                  }}
-                  className={`flex-1 flex flex-col items-center justify-center py-2 px-1 text-center rounded-xl transition cursor-pointer ${
-                    vaultSelectedArea === 'action'
-                      ? 'bg-rose-100 border-2 border-rose-400 ring-2 ring-rose-200 text-rose-900 shadow-xs'
-                      : attention.length > 0
-                      ? 'bg-rose-50 border-2 border-rose-300 ring-2 ring-rose-200/60 shadow-xs hover:bg-rose-100'
-                      : 'hover:bg-slate-50'
-                  }`}
-                  title={attention.length > 0 ? `${attention.length} documents require your action or re-upload` : 'No actions required'}
-                >
-                  <div className={`flex items-center gap-1 font-bold text-sm sm:text-base ${attention.length > 0 ? 'text-rose-700' : 'text-slate-800'}`}>
-                    <AlertCircle className={`size-3.5 sm:size-4 ${attention.length > 0 ? 'text-rose-600 animate-pulse' : 'text-slate-600'}`} />
-                    <span>{attention.length}</span>
+                    }}
+                    className={`flex-1 flex flex-col items-center justify-center py-2 px-1 text-center rounded-xl transition cursor-pointer ${
+                      vaultSelectedArea === 'action'
+                        ? 'bg-rose-100 border-2 border-rose-400 ring-2 ring-rose-200 text-rose-900 shadow-xs'
+                        : 'bg-rose-50 border-2 border-rose-300 ring-2 ring-rose-200/60 shadow-xs hover:bg-rose-100'
+                    }`}
+                    title={`${attention.length} documents require your action or re-upload`}
+                  >
+                    <div className="flex items-center gap-1 font-bold text-sm sm:text-base text-rose-700">
+                      <AlertCircle className="size-3.5 sm:size-4 text-rose-600 animate-pulse" />
+                      <span>{attention.length}</span>
+                    </div>
+                    <span className="text-[11px] font-bold mt-0.5 text-rose-800">
+                      Action ({attention.length})
+                    </span>
                   </div>
-                  <span className={`text-[11px] font-bold mt-0.5 ${attention.length > 0 ? 'text-rose-800' : 'text-slate-500'}`}>
-                    Action {attention.length > 0 ? `(${attention.length})` : ''}
-                  </span>
-                </div>
+                )}
 
                 {/* 4. Done */}
                 <div className="flex-1 flex flex-col items-center justify-center py-2 px-1 text-center">

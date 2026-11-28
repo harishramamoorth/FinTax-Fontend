@@ -1870,7 +1870,8 @@ function ClientUploadsPanel({
 
   // Detailed metrics for currently selected client
   const clientDocs = selectedClient?.documents ?? [];
-  const actionItems = clientDocs.filter((d) => d.status !== 'approved');
+  const isClientActionDoc = (d: DemoDocument) => ['action_required', 'needs_information', 'rejected', 'password_required'].includes(d.status);
+  const actionItems = clientDocs.filter(isClientActionDoc);
   const approvedItems = clientDocs.filter((d) => d.status === 'approved');
   const totalFinancialVolume = clientDocs.reduce((acc, d) => acc + (parseFloat(d.fields?.grossAmount || '0') || 0), 0);
 
@@ -1893,7 +1894,7 @@ function ClientUploadsPanel({
       const dt = new Date(raw);
       return !isNaN(dt.getTime()) && dt.getFullYear() === activeCalendarYear && (dt.getMonth() + 1) === mNum;
     });
-    const mActions = mDocs.filter((d) => d.status !== 'approved').length;
+    const mActions = mDocs.filter(isClientActionDoc).length;
     const mApproved = mDocs.filter((d) => d.status === 'approved').length;
     return {
       monthNum: mNum,
@@ -1916,7 +1917,7 @@ function ClientUploadsPanel({
         const info = getISOWeekInfo(d.fields?.documentDate || d.createdAt);
         return info && info.weekKey === w.weekKey;
       });
-      const wActions = wDocs.filter((d) => d.status !== 'approved').length;
+      const wActions = wDocs.filter(isClientActionDoc).length;
       const wApproved = wDocs.filter((d) => d.status === 'approved').length;
       return {
         ...w,
@@ -2373,8 +2374,8 @@ function ClientUploadsPanel({
         )}
       </div>
 
-      {/* 3. HIGH PRIORITY ACTION CENTER ("Show every this action what are the need") */}
-      {actionItems.length > 0 ? (
+      {/* 3. HIGH PRIORITY ACTION CENTER (Only shown when wrong-category or action-required documents exist) */}
+      {actionItems.length > 0 && (
         <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/40 p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-rose-200 pb-2.5">
             <div>
@@ -2503,21 +2504,6 @@ function ClientUploadsPanel({
               );
             })}
           </div>
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-emerald-950 flex items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="size-5 text-emerald-600 shrink-0" />
-            <div>
-              <p className="text-xs font-bold">All documents for {selectedClient.name} are up to date</p>
-              <p className="text-[11px] text-emerald-700 mt-0.5">
-                No open follow-up tasks or re-uploads required. All {clientDocs.length} records are approved and mapped to DATEV SKR03.
-              </p>
-            </div>
-          </div>
-          <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg shrink-0">
-            Intake Complete
-          </span>
         </div>
       )}
 

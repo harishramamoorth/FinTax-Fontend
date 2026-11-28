@@ -1,6 +1,5 @@
 import {
   categoryForFilename,
-  CLIENT_MAX_UPLOAD_BYTES,
   validateDemoFile,
   type DemoCategory,
 } from '../shared/demoWorkflow';
@@ -35,7 +34,7 @@ export function createClientUploadQueue(
   const fallbackType = selectedTypes[0];
 
   for (const file of files) {
-    const issue = validateDemoFile(file, CLIENT_MAX_UPLOAD_BYTES);
+    const issue = validateDemoFile(file);
     if (issue) {
       rejected.push(`${file.name}: ${issue}`);
       continue;

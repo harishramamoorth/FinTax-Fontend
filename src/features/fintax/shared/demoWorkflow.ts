@@ -97,10 +97,8 @@ export const CLIENT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 export function validateDemoFile(
   file: Pick<File, 'name' | 'size' | 'type'>,
-  maxFileBytes = MAX_DEMO_FILE_BYTES,
 ): string | null {
   if (file.size === 0) return 'This file is empty. Choose a valid document and upload it again.';
-  if (file.size > maxFileBytes) return `Files must be ${maxFileBytes / 1024 / 1024} MB or smaller. Choose a smaller file and upload it again.`;
   const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
   const supportedType = acceptedTypes.has(file.type.toLowerCase());
   if (!acceptedExtensions.has(extension) && !supportedType) {

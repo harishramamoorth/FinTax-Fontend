@@ -500,7 +500,7 @@ export default function ClientCorrectionModal({
                   <p className="text-xs text-slate-500 mt-1">
                     {selectedFile
                       ? `${(selectedFile.size / 1024).toFixed(1)} KB · Ready to replace "${doc.name}"`
-                      : 'Supports PDF, PNG, JPG, WEBP (Max 20MB) · Recommended resolution: 300 DPI'}
+                      : 'Supports PDF, PNG, JPG, WEBP · Recommended resolution: 300 DPI'}
                   </p>
                   {selectedFile && (
                     <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
