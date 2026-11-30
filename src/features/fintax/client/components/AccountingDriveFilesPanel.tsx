@@ -25,7 +25,9 @@ import {
   checkClientDeletionWindow,
   deleteAccountingDriveFile,
   driveFileContentUrl,
+  getAccountingCsvExports,
   getAccountingDriveFiles,
+  getDriveSyncStatus,
   uploadAccountingDriveFile,
   type DriveFile,
 } from '@/services/driveFiles';
@@ -281,6 +283,8 @@ export default function AccountingDriveFilesPanel({
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [reuploadTargetFile, setReuploadTargetFile] = useState<DriveFile | null>(null);
+  const [csvFiles, setCsvFiles] = useState<DriveFile[]>([]);
+  const [driveStatus, setDriveStatus] = useState<{ connected: boolean; error: string | null; pending_local_count: number } | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -292,13 +296,19 @@ export default function AccountingDriveFilesPanel({
     if (allFiles.length === 0) setLoading(true);
     setError('');
     try {
-      const result = await getAccountingDriveFiles(clientFolder, 'all');
+      const [result, csvResult, statusResult] = await Promise.all([
+        getAccountingDriveFiles(clientFolder, 'all'),
+        clientFolder ? getAccountingCsvExports(clientFolder).catch(() => [] as DriveFile[]) : Promise.resolve([] as DriveFile[]),
+        getDriveSyncStatus().catch(() => null),
+      ]);
       const scopedFiles = result.filter((f) => {
         if (f.is_csv) return false;
         if (clientFolder && f.client_folder && f.client_folder.toLowerCase() !== clientFolder.toLowerCase()) return false;
         return true;
       });
       setAllFiles(scopedFiles);
+      setCsvFiles(csvResult);
+      if (statusResult) setDriveStatus(statusResult);
       onFilesChange?.(scopedFiles);
     } catch (reason) {
       console.warn('Notice loading Drive files:', reason);
@@ -321,14 +331,22 @@ export default function AccountingDriveFilesPanel({
   }, [loadFiles]);
 
   useEffect(() => {
+    let followUpTimer: ReturnType<typeof setTimeout> | null = null;
     const handleFilesChanged = (e: Event) => {
       const customEvt = e as CustomEvent;
       if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === clientFolder) {
         void loadFiles();
+        if (customEvt.detail?.action === 'upload') {
+          if (followUpTimer) clearTimeout(followUpTimer);
+          followUpTimer = setTimeout(() => {
+            void loadFiles();
+          }, 5000);
+        }
       }
     };
     window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
     return () => {
+      if (followUpTimer) clearTimeout(followUpTimer);
       window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
   }, [clientFolder, loadFiles]);
@@ -583,7 +601,7 @@ export default function AccountingDriveFilesPanel({
       if (!windowStatus.canDelete) {
         setError(
           windowStatus.reason ||
-            'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.'
+            'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.'
         );
         return;
       }
@@ -818,6 +836,17 @@ export default function AccountingDriveFilesPanel({
       )}
 
       {/* Alerts */}
+      {driveStatus && !driveStatus.connected && (
+        <div role="status" className="m-3 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 sm:m-4">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
+          <div className="min-w-0 flex-1 leading-relaxed">
+            <p className="font-bold">Google Drive sync paused (OAuth token expired or revoked)</p>
+            <p className="mt-0.5 text-amber-800">
+              Your uploaded PDFs and generated DATEV CSVs are safely stored locally ({driveStatus.pending_local_count} pending sync). Refresh <code className="font-mono">GOOGLE_REFRESH_TOKEN</code> via <code className="font-mono">backend/app/get_refresh_token.py</code> to push them to Google Drive.
+            </p>
+          </div>
+        </div>
+      )}
       {error && (
         <div role="alert" className="m-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 sm:m-4">
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600" />
@@ -830,6 +859,29 @@ export default function AccountingDriveFilesPanel({
         <div role="status" className="m-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 sm:m-4">
           <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
           <span>{notice}</span>
+        </div>
+      )}
+      {(isAll || activeAreaKey === 'accounting') && csvFiles.length > 0 && (
+        <div className="mx-3 my-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 sm:mx-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-emerald-950">Generated DATEV CSV Exports (`00_CSV`) · {csvFiles.length}</p>
+              <p className="text-[11px] text-emerald-800">Verified with PaddleOCR + Cloud AI SKR 03 accounting rules</p>
+            </div>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {csvFiles.slice(0, 6).map((csvFile) => (
+              <a
+                key={csvFile.id}
+                href={driveFileContentUrl(csvFile.id, true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100/70 transition shadow-2xs"
+              >
+                <Download className="size-3.5 text-emerald-700" />
+                <span className="max-w-[220px] truncate">{csvFile.filename}</span>
+                <span className="text-[10px] text-emerald-700">({formatFileSize(csvFile.size_bytes)})</span>
+              </a>
+            ))}
+          </div>
         </div>
       )}
 
@@ -936,7 +988,11 @@ export default function AccountingDriveFilesPanel({
                       {hasIssue && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2.5 py-0.5 text-[10px] font-bold">
                           <AlertTriangle className="size-3 text-rose-600" />
-                          <span>Action Required: Wrong Category</span>
+                          <span>
+                            {issueWarningText.toLowerCase().includes('wrong category') || issueWarningText.toLowerCase().includes('mismatch')
+                              ? 'Action Required: Wrong Category'
+                              : 'Action Required: Re-upload Needed'}
+                          </span>
                         </span>
                       )}
                     </div>
@@ -993,10 +1049,10 @@ export default function AccountingDriveFilesPanel({
                   </div>
                 </div>
 
-                {/* Action Buttons: View, Download, Delete (Re-upload ONLY if wrong format / OCR failed) */}
+                {/* Action Buttons: Re-upload (ONLY when OCR/validation flags an issue), View, Download, Delete */}
                 <div className="flex shrink-0 items-center gap-1.5 self-end sm:self-auto flex-wrap">
-                  {/* Re-upload / Replace is shown whenever document requires client attention */}
-                  {hasIssue && (
+                  {/* Re-upload / Replace is shown ONLY when the file has an OCR / wrong-category / missing-details issue */}
+                  {hasIssue && !file.is_csv && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1092,7 +1148,7 @@ export default function AccountingDriveFilesPanel({
                     return (
                       <div
                         className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-3 text-xs font-medium text-slate-400 cursor-not-allowed select-none"
-                        title="Deletion locked: Clients can only delete files within 4 hours of upload. Contact your administrator or accountant to remove this file."
+                        title="Deletion locked: Clients can only delete files within 30 minutes of upload. Contact your administrator or accountant to remove this file."
                       >
                         <Lock className="size-3.5 text-slate-400" />
                         <span>Locked (&gt;4h)</span>

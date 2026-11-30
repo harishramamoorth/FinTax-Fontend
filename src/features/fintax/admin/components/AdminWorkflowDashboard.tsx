@@ -51,6 +51,7 @@ import {
   type BackendClientAccount,
   type DriveFile,
 } from '@/services/driveFiles';
+import { ensureLiveEventsConnected } from '@/services/liveEvents';
 
 interface StaffPermission {
   id: string;
@@ -238,7 +239,7 @@ export default function AdminWorkflowDashboard({
         if (!folder) return;
 
         try {
-          const files = await getAccountingDriveFiles(folder, 'all');
+          const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true });
           if (active && files) {
             setClientFileCounts((prev) => ({
               ...prev,
@@ -267,6 +268,7 @@ export default function AdminWorkflowDashboard({
       });
     };
 
+    ensureLiveEventsConnected();
     loadCounts();
 
     const handleFilesChanged = () => {
@@ -284,7 +286,7 @@ export default function AdminWorkflowDashboard({
     setLoadingClientDocs(true);
     const anyC = client as any;
     try {
-      const files = await getAccountingDriveFiles(folder, 'all');
+      const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true });
       const matchedDemoDocs = documents.filter((d) => {
         const anyD = d as any;
         return (

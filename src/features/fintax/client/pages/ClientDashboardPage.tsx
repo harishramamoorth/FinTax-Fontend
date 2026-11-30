@@ -43,6 +43,7 @@ import {
   getBackendBaseUrl,
   type DriveFile,
 } from '@/services/driveFiles';
+import { ensureLiveEventsConnected } from '@/services/liveEvents';
 import type { AssistantLanguage } from '../clientAssistant';
 import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
@@ -200,7 +201,7 @@ export default function ClientDashboardPage({
         alert(
           t3(
             portalLang,
-            'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+            'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
             'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
             'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
           )
@@ -290,6 +291,7 @@ export default function ClientDashboardPage({
       }
     };
 
+    ensureLiveEventsConnected();
     fetchVault();
 
     const handleFilesChanged = (e: Event) => {
@@ -305,6 +307,26 @@ export default function ClientDashboardPage({
       window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
   }, [resolvedClientFolder]);
+
+  // Safety fallback poll every 30s if WebSocket is unavailable while files are processing
+  useEffect(() => {
+    const hasActiveProcessing = liveVaultFiles.some((f) =>
+      ['unprocessed', 'extracted', 'mapped'].includes(f.pipeline_status || '')
+    );
+    if (!hasActiveProcessing || !resolvedClientFolder) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      getAccountingDriveFiles(resolvedClientFolder, 'all')
+        .then((files) => {
+          if (active && files) setLiveVaultFiles(files);
+        })
+        .catch(() => null);
+    }, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [liveVaultFiles, resolvedClientFolder]);
 
   const clientDocs = useMemo(() => {
     const normEmail = (activeClientEmail || session?.email || '').toLowerCase().trim();
@@ -363,6 +385,10 @@ export default function ClientDashboardPage({
 
         const docType = inferDocumentType(file);
 
+        const matchDoc = clientDocs.find(
+          (d) => !d.sample && (d.id === file.id || d.name.toLowerCase() === file.filename.toLowerCase())
+        );
+
         return {
           id: file.id,
           name: file.filename,
@@ -376,26 +402,40 @@ export default function ClientDashboardPage({
           uploadedAt: file.uploaded_at,
           createdAt: file.uploaded_at,
           updatedAt: file.uploaded_at,
-          status: file.warning ? ('action_required' as const) : ('approved' as const),
-          workflowStage: file.warning ? ('staff_review' as const) : ('completed' as const),
+          status: file.warning
+            ? ('action_required' as const)
+            : file.is_csv || file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported'
+            ? ('approved' as const)
+            : file.pipeline_status === 'needs_review'
+            ? ('review' as const)
+            : (matchDoc?.status || ('processing' as const)),
+          workflowStage: file.warning
+            ? ('staff_review' as const)
+            : file.is_csv || file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported'
+            ? ('completed' as const)
+            : file.pipeline_status === 'needs_review'
+            ? ('staff_review' as const)
+            : file.pipeline_status === 'extracted' || file.pipeline_status === 'mapped'
+            ? ('checks' as const)
+            : (matchDoc?.workflowStage || ('extraction' as const)),
           clientSaved: true,
           sample: false,
-          confidence: 95,
-          note: file.warning ? `Mismatch notice: ${file.warning}` : docType,
-          validationWarnings: file.warning ? [file.warning] : [],
-          clientRequest: file.warning ? { reason: file.warning, createdAt: file.uploaded_at } : undefined,
+          confidence: matchDoc?.confidence ?? 0.95,
+          note: file.warning ? `Action needed: ${file.warning}` : docType,
+          validationWarnings: file.warning ? [file.warning] : (matchDoc?.validationWarnings || []),
+          clientRequest: file.warning ? { reason: file.warning, createdAt: file.uploaded_at } : matchDoc?.clientRequest,
           contentUrl: file.content_url || (file.id ? `${getBackendBaseUrl()}/api/files/${file.id}/content` : undefined),
           fields: {
-            documentDate: `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
-            reference: file.id.startsWith('doc_') ? `#${file.id.slice(4, 12)}` : `#${file.id.slice(0, 8)}`,
-            grossAmount: file.is_csv ? '0.00' : '1250.00',
-            vatRate: '19',
-            vatAmount: '237.50',
-            netAmount: '1012.50',
-            counterparty: clientCompanyName,
+            documentDate: matchDoc?.fields?.documentDate || `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
+            reference: matchDoc?.fields?.reference || (file.id.startsWith('doc_') ? `#${file.id.slice(4, 12)}` : `#${file.id.slice(0, 8)}`),
+            grossAmount: matchDoc?.fields?.grossAmount || '',
+            vatRate: matchDoc?.fields?.vatRate || '',
+            vatAmount: matchDoc?.fields?.vatAmount || '',
+            netAmount: matchDoc?.fields?.netAmount || '',
+            counterparty: matchDoc?.fields?.counterparty || clientCompanyName,
             description: docType,
-            debitAccount: '1200',
-            creditAccount: '8400',
+            debitAccount: matchDoc?.fields?.debitAccount || '',
+            creditAccount: matchDoc?.fields?.creditAccount || '',
           },
         };
       });

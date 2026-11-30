@@ -6,9 +6,9 @@ import {
   ArrowDownToLine, ArrowRight, BadgeCheck, Banknote, Building2, CalendarDays,
   Check, CheckCircle2, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileClock, MoreHorizontal,
   FileSpreadsheet, FileText, FileUp, Filter, LayoutDashboard, Link2, LockKeyhole, Menu, MessageSquareText,
-  Pencil, Plus, Power, Search, Settings2, ShieldCheck, Trash2, Upload, Users, Wallet, X, LogOut,
-  ScanLine, Cpu, Sparkles, Copy, ExternalLink, RefreshCw, FileCode, CheckCheck,
-  Eye, Image as ImageIcon, ZoomIn, ZoomOut, Maximize2, Split, Table as TableIcon, LayoutGrid, ArrowUpRight, Download,
+  Plus, Search, Settings2, ShieldCheck, Trash2, Upload, Users, Wallet, X, LogOut,
+  ScanLine, Sparkles, Copy, ExternalLink, RefreshCw, FileCode, CheckCheck,
+  Eye, Image as ImageIcon, ZoomIn, ZoomOut, Maximize2, Split, Table as TableIcon, LayoutGrid, Download,
   AlertTriangle, Calendar, AlertCircle,
 } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Panel, Skeleton } from '@/components/ui/primitives';
@@ -20,9 +20,9 @@ import {
 } from './demoWorkflow';
 import { DEMO_CLIENTS, type DemoRole } from './demoAccounts';
 import ClientsPage from './ClientsPage';
-import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoAuditEvent, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment, type DemoWorkspaceSettings } from '@/stores/demoDocumentsStore';
+import { useDemoDocumentsStore, type ClientAssistantQuestion, type DemoFollowUpTask, type DemoPayrollDraft, type DemoRoleAssignment } from '@/stores/demoDocumentsStore';
 import StatFlow from './StatFlow';
-import { BottomBar, CountUp, DocCards, NavDrawer, PALETTE, type NavEntry } from './WorkspaceChrome';
+import { BottomBar, CountUp, NavDrawer, PALETTE, type NavEntry } from './WorkspaceChrome';
 import { PulseHero } from './PulseUI';
 import MonthSubmissionsPanel from './MonthSubmissionsPanel';
 import { clientUploadsVisibleToStaff, demoClientIdentityById, documentsVisibleTo } from './storage/selectors';
@@ -41,6 +41,7 @@ import {
   deleteAccountingDriveFile,
   type DriveFile,
 } from '@/services/driveFiles';
+import { ensureLiveEventsConnected } from '@/services/liveEvents';
 import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
 import { getISOWeekInfo, generateWeeksForYear, isDateInRecentPreset, type RecentPreset } from './dateFilterUtils';
 
@@ -244,7 +245,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
                     mimeType: file.mime_type || 'application/pdf',
                     createdAt: file.uploaded_at || new Date().toISOString(),
                     status: file.warning ? 'action_required' : 'approved',
-                    confidence: 95,
+                    confidence: 0.95,
                     clientSaved: true,
                     sample: false,
                     fields: {
@@ -294,45 +295,52 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       .map((c: any) => c.client_folder || c.clientFolder)
       .filter(Boolean);
     const foldersToFetch = Array.from(new Set(['07_002_haris', '07_005_fintax', '05_004_fin', ...clientFolders]));
-    Promise.all(
-      foldersToFetch.map((f) => getAccountingDriveFiles(f, 'all').catch(() => []))
-    ).then((results) => {
-      if (!active) return;
-      const combined: DemoDocument[] = [];
-      results.forEach((files, idx) => {
-        const folder = foldersToFetch[idx];
-        files.forEach((file) => {
-          const catLower = (file.category || '').toLowerCase();
-          const area = catLower.includes('formation') || catLower.includes('company')
-            ? 'formation'
-            : catLower.includes('payroll')
-            ? 'payroll'
-            : catLower.includes('correspondence') || catLower.includes('letter')
-            ? 'correspondence'
-            : 'accounting';
-          const inferredCat: DemoCategory =
-            area === 'formation'
-              ? 'company_formation'
-              : area === 'payroll'
+    const includeDeleted = role === 'admin' || role === 'staff';
+    ensureLiveEventsConnected();
+    const fetchAllTeamVaultFiles = () => {
+      Promise.all(
+        foldersToFetch.map((f) => getAccountingDriveFiles(f, 'all', { includeClientDeleted: includeDeleted }).catch(() => []))
+      ).then((results) => {
+        if (!active) return;
+        const combined: DemoDocument[] = [];
+        results.forEach((files, idx) => {
+          const folder = foldersToFetch[idx];
+          files.forEach((file) => {
+            const catLower = (file.category || '').toLowerCase();
+            const area = catLower.includes('formation') || catLower.includes('company')
+              ? 'formation'
+              : catLower.includes('payroll')
               ? 'payroll'
-              : area === 'correspondence'
+              : catLower.includes('correspondence') || catLower.includes('letter')
               ? 'correspondence'
-              : 'bank_statement';
-          combined.push({
-            id: file.id,
-            name: file.filename,
-            clientId: folder === '07_002_haris' ? 'client@fintax.demo' : folder === '07_005_fintax' || folder === '05_004_fin' ? 'fin@fintax.client' : folder,
-            periodId: `${folder}:${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}`,
-            category: inferredCat,
-            area,
-            documentType: file.document_type || 'Document',
-            sizeBytes: file.size_bytes,
-            mimeType: file.mime_type || 'application/pdf',
-            createdAt: file.uploaded_at || new Date().toISOString(),
-            status: file.warning ? 'action_required' : 'approved',
-            confidence: 95,
-            clientSaved: true,
+              : 'accounting';
+            const inferredCat: DemoCategory =
+              area === 'formation'
+                ? 'company_formation'
+                : area === 'payroll'
+                ? 'payroll'
+                : area === 'correspondence'
+                ? 'correspondence'
+                : 'bank_statement';
+            combined.push({
+              id: file.id,
+              name: file.filename,
+              clientId: folder === '07_002_haris' ? 'client@fintax.demo' : folder === '07_005_fintax' || folder === '05_004_fin' ? 'fin@fintax.client' : folder,
+              periodId: `${folder}:${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}`,
+              category: inferredCat,
+              area,
+              documentType: file.document_type || 'Document',
+              sizeBytes: file.size_bytes,
+              mimeType: file.mime_type || 'application/pdf',
+              createdAt: file.uploaded_at || new Date().toISOString(),
+              status: file.warning ? 'action_required' : file.is_csv || file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported' ? 'approved' : file.pipeline_status === 'needs_review' ? 'review' : 'processing',
+              confidence: 0.95,
+              clientSaved: true,
             sample: false,
+            isDeleted: Boolean(file.is_deleted),
+            deletedByRole: file.deleted_by_role ?? null,
+            deletedBy: file.deleted_by ?? null,
+            deletedAt: file.deleted_at ?? null,
             fields: {
               documentDate: `${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}-01`,
               reference: `#${(file.id || '').slice(0, 8)}`,
@@ -348,15 +356,43 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           } as any);
         });
       });
-      if (combined.length > 0) {
-        setLiveVaultDocs(combined);
-      }
+      setLiveVaultDocs(combined);
     });
+    };
+
+    fetchAllTeamVaultFiles();
+
+    const handleDriveSyncChange = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail?.action === 'delete' && (detail?.fileId || detail?.fileName)) {
+        if (detail?.deletedByRole === 'client') {
+          setLiveVaultDocs((prev) =>
+            prev.map((item) =>
+              item.id === detail.fileId || (detail.fileName && item.name.toLowerCase() === String(detail.fileName).toLowerCase())
+                ? { ...item, isDeleted: true, deletedByRole: 'client', deletedAt: new Date().toISOString() }
+                : item
+            )
+          );
+        } else {
+          setLiveVaultDocs((prev) =>
+            prev.filter(
+              (item) =>
+                item.id !== detail.fileId &&
+                (!detail.fileName || item.name.toLowerCase() !== String(detail.fileName).toLowerCase())
+            )
+          );
+        }
+      } else if (active) {
+        fetchAllTeamVaultFiles();
+      }
+    };
+    window.addEventListener('fintax-drive-files-changed', handleDriveSyncChange);
 
     return () => {
       active = false;
+      window.removeEventListener('fintax-drive-files-changed', handleDriveSyncChange);
     };
-  }, []);
+  }, [role, realClients.length]);
 
   const roleAssignments = useDemoDocumentsStore((state) => state.roleAssignments);
 
@@ -802,18 +838,18 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       style={role === 'admin' ? { background: 'radial-gradient(1100px 520px at 50% -8%, #ffffff 0%, rgba(255,255,255,0) 70%), linear-gradient(#e8eef8, #eef2f9)' } : undefined}
     >
       <header className={`workspace-topbar sticky top-0 z-20 ${role === 'admin' ? 'border-0 bg-transparent px-2 pt-2 sm:px-4' : 'border-b hairline bg-bg2/95'}`}>
-        <div className={`workspace-topbar-card mx-auto flex max-w-[1500px] items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3 ${role === 'admin' ? 'flex-wrap rounded-[1.4rem] border border-white/90 bg-white/90 shadow-[0_18px_45px_-34px_rgba(30,41,59,.45)] backdrop-blur-xl' : ''}`}>
+        <div className={`workspace-topbar-card mx-auto flex max-w-[1500px] items-center gap-2 px-3 py-2 sm:gap-3 sm:px-5 sm:py-2.5 ${role === 'admin' ? 'flex-nowrap rounded-[1.4rem] border border-white/90 bg-white/90 shadow-[0_18px_45px_-34px_rgba(30,41,59,.45)] backdrop-blur-xl' : ''}`}>
           <button type="button" className="grid size-10 shrink-0 place-items-center rounded-xl border hairline lg:hidden" aria-label="Open navigation" aria-controls="demo-mobile-navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}><Menu className="size-4" /></button>
-          <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-36 shrink-0 object-contain" />
-          <div className="workspace-topbar-brand min-w-0 flex-1"><p className="truncate font-semibold leading-tight">Client operations workspace</p></div>
-          {role === 'admin' && <nav aria-label="Quick workspace navigation" className="hidden items-center gap-0.5 rounded-full bg-slate-100/80 p-1 xl:flex">
+          <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-32 shrink-0 object-contain sm:w-36" />
+          <div className="workspace-topbar-brand min-w-0 flex-1"><p className="truncate text-sm font-semibold leading-tight">Client operations workspace</p></div>
+          {role === 'admin' && <nav aria-label="Quick workspace navigation" className="hidden shrink-0 items-center gap-0.5 rounded-full bg-slate-100/80 p-1 whitespace-nowrap xl:flex">
             {(['overview', 'uploads', 'review', 'clients', 'exports', 'admin'] as Screen[]).map((item) => (
               <button
                 key={item}
                 type="button"
                 onClick={() => navigateTo(item)}
                 aria-current={screen === item ? 'page' : undefined}
-                className={`rounded-full px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   screen === item ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
                 }`}
               >
@@ -831,10 +867,10 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               </button>
             ))}
           </nav>}
-          <Badge tone="warn" className="hidden lg:inline-flex">INTERACTIVE DEMO</Badge>
-          <div className="ml-auto hidden items-center gap-2 text-xs text-muted md:flex"><span className="size-2 rounded-full bg-green" /> Browser-only · IndexedDB</div>
-          <div className="workspace-topbar-user hidden items-center gap-3 border-l hairline pl-4 sm:flex"><div className="grid size-8 place-items-center rounded-full bg-violet/10 text-violet"><Users className="size-4" /></div><div><p className="text-xs font-medium">{userName}</p><p className="text-[11px] text-muted">{roleLabel} Demo User</p></div></div>
-          <Button size="sm" aria-label="Log out" title="Log out" className="size-10 shrink-0 p-0 sm:size-auto sm:px-3" onClick={onSignOut} icon={<LogOut className="size-3.5" />}><span className="sr-only sm:not-sr-only">Logout</span></Button>
+          <Badge tone="warn" className="hidden shrink-0 2xl:inline-flex">INTERACTIVE DEMO</Badge>
+          <div className="ml-auto hidden shrink-0 items-center gap-2 text-xs text-muted whitespace-nowrap 2xl:flex"><span className="size-2 rounded-full bg-green" /> Browser-only · IndexedDB</div>
+          <div className="workspace-topbar-user hidden shrink-0 items-center gap-2.5 border-l hairline pl-3 sm:flex"><div className="grid size-8 place-items-center rounded-full bg-violet/10 text-violet"><Users className="size-4" /></div><div><p className="text-xs font-medium whitespace-nowrap">{userName}</p><p className="text-[11px] text-muted whitespace-nowrap">{roleLabel} Demo User</p></div></div>
+          <Button size="sm" aria-label="Log out" title="Log out" className="size-9 shrink-0 p-0 sm:size-auto sm:px-3" onClick={onSignOut} icon={<LogOut className="size-3.5" />}><span className="sr-only sm:not-sr-only">Logout</span></Button>
         </div>
       </header>
 
@@ -872,7 +908,17 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           <motion.div key={screen} className="space-y-5 sm:space-y-6" initial={reduce ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
           {screen === 'overview' && (
             <div className="space-y-5">
-              <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={effectiveRoleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} />
+              <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={effectiveRoleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} onDeleteDocument={role === 'admin' ? async (doc) => {
+                if (!window.confirm(`Delete "${doc.name}" permanently from the portal and Google Drive?`)) return;
+                try {
+                  await deleteAccountingDriveFile(doc.id, 'admin');
+                  useDemoDocumentsStore.getState().deleteDocument(doc.id);
+                  setLiveVaultDocs((prev) => prev.filter((item) => item.id !== doc.id));
+                  setNotice(`Deleted "${doc.name}".`);
+                } catch (err: any) {
+                  setNotice(err?.message || `Could not delete "${doc.name}".`);
+                }
+              } : undefined} />
             </div>
           )}
           {screen === 'documents' && <DocumentsPanel
@@ -1164,7 +1210,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
   );
 
   return (
-    <aside id="demo-navigation" className={`sticky top-[76px] hidden h-[calc(100dvh-96px)] min-h-[460px] flex-col rounded-[1.35rem] border border-white/90 bg-white/85 p-2.5 shadow-[0_20px_55px_-38px_rgba(30,41,59,.4)] backdrop-blur-xl lg:flex ${collapsed ? 'items-center' : ''}`}>
+    <aside id="demo-navigation" className={`sticky top-[84px] hidden h-[calc(100dvh-104px)] min-h-[460px] flex-col rounded-[1.35rem] border border-white/90 bg-white/85 p-2.5 shadow-[0_20px_55px_-38px_rgba(30,41,59,.4)] backdrop-blur-xl lg:flex ${collapsed ? 'items-center' : ''}`}>
       <div className={`flex items-center ${collapsed ? 'min-h-[72px] flex-col justify-center gap-1' : 'min-h-11 gap-2 px-1'}`}>
         <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className={`brand-logo h-auto max-w-full object-contain ${collapsed ? 'w-10' : 'w-36 flex-1'}`} />
         <button type="button" onClick={onToggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed} className="grid size-8 shrink-0 place-items-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900">
@@ -1217,7 +1263,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, collapsed,
   );
 }
 
-function Overview({ role, userName, documents, tasks, questions, roleAssignments, reviewCount, reviewDocuments, approvedCount, openQuestions, onNavigate, onOpenDocument }: { role: Exclude<DemoRole, 'client'>; userName: string; documents: DemoDocument[]; tasks: DemoFollowUpTask[]; questions: ClientAssistantQuestion[]; roleAssignments: DemoRoleAssignment[]; reviewCount: number; reviewDocuments: DemoDocument[]; approvedCount: number; openQuestions: number; onNavigate: (screen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => void; onOpenDocument: (document: DemoDocument) => void }) {
+function Overview({ role, userName, documents, tasks, questions, roleAssignments, reviewCount, reviewDocuments, approvedCount, openQuestions, onNavigate, onOpenDocument, onDeleteDocument }: { role: Exclude<DemoRole, 'client'>; userName: string; documents: DemoDocument[]; tasks: DemoFollowUpTask[]; questions: ClientAssistantQuestion[]; roleAssignments: DemoRoleAssignment[]; reviewCount: number; reviewDocuments: DemoDocument[]; approvedCount: number; openQuestions: number; onNavigate: (screen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => void; onOpenDocument: (document: DemoDocument) => void; onDeleteDocument?: (document: DemoDocument) => void }) {
   const [adminPanel, setAdminPanel] = useState<'summary' | 'workflow' | 'clients' | 'recent'>('summary');
   const recent = documents.slice(0, 4);
   const staffDocuments = documents.filter((document) => !document.sample);
@@ -1422,13 +1468,22 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium">{item.name}</span>
               <span className="mt-0.5 block truncate text-[10px] text-muted">{labelFor(item.category)} · {new Date(item.createdAt).toLocaleDateString()}</span>
+              {item.deletedByRole === 'client' && (
+                <span className="mt-0.5 inline-flex items-center rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                  Client deleted this
+                </span>
+              )}
             </span>
-            <DocStatus status={item.status} />
+            {item.deletedByRole === 'client' ? (
+              <span className="inline-flex shrink-0 items-center rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Client deleted</span>
+            ) : (
+              <DocStatus status={item.status} />
+            )}
             <ChevronRight className="size-4 shrink-0 text-muted" />
           </button>
         </li>)}
       </ul>}
-      <div className={role === 'admin' ? 'admin-mobile-recent-table' : ''}><DocumentTable documents={recent} onSelect={onOpenDocument} /></div>
+      <div className={role === 'admin' ? 'admin-mobile-recent-table' : ''}><DocumentTable documents={recent} onSelect={onOpenDocument} onDelete={onDeleteDocument} /></div>
     </Panel></div>
   </>;
 }
@@ -1609,7 +1664,7 @@ function AdminDocumentQueue({ documents, staffUsers, clientProfiles, onAssign, o
   </Panel>;
 }
 
-function DocumentTable({ documents, selectedId, busyIds = [], onSelect }: { documents: DemoDocument[]; selectedId?: string; busyIds?: string[]; onSelect?: (document: DemoDocument) => void }) {
+function DocumentTable({ documents, selectedId, busyIds = [], onSelect, onDelete }: { documents: DemoDocument[]; selectedId?: string; busyIds?: string[]; onSelect?: (document: DemoDocument) => void; onDelete?: (document: DemoDocument) => void }) {
   return <>
   <div className="md:hidden">
     {documents.length > 0 && <ul className="divide-y divide-line/10">{documents.map((item) => <li key={item.id}>
@@ -1620,13 +1675,22 @@ function DocumentTable({ documents, selectedId, busyIds = [], onSelect }: { docu
       </button>
     </li>)}</ul>}
   </div>
-  <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-bg/40 text-muted"><tr><th className="px-5 py-3 font-medium">Document</th><th className="px-4 py-3 font-medium">Category</th><th className="px-4 py-3 font-medium">Received</th><th className="px-4 py-3 font-medium">Confidence</th><th className="px-4 py-3 font-medium">Status</th><th className="px-5 py-3" /></tr></thead>
+  <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-bg/40 text-muted"><tr><th className="px-5 py-3 font-medium">Document</th><th className="px-4 py-3 font-medium">Category</th><th className="px-4 py-3 font-medium">Received</th><th className="px-4 py-3 font-medium">Confidence</th><th className="px-4 py-3 font-medium">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
     <tbody className="divide-y divide-line/10">{documents.map((item) => <tr key={item.id} className={`hover:bg-ink/[.025] ${selectedId === item.id ? 'bg-cyan/[.04]' : ''}`}>
-      <td className="px-5 py-3.5"><button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onSelect?.(item)}><span className="grid size-8 place-items-center rounded-lg bg-violet/10 text-violet"><FileText className="size-4" /></span><span><span className="block max-w-52 truncate font-medium">{item.name}</span><span className="mt-0.5 block text-[10px] text-muted">{formatBytes(item.sizeBytes)} · {item.id}</span></span></button></td>
+      <td className="px-5 py-3.5"><button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onSelect?.(item)}><span className="grid size-8 place-items-center rounded-lg bg-violet/10 text-violet"><FileText className="size-4" /></span><span><span className="block max-w-52 truncate font-medium">{item.name}</span><span className="mt-0.5 block text-[10px] text-muted">{formatBytes(item.sizeBytes)} · {item.id}</span>{item.deletedByRole === 'client' && <span className="mt-1 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Client deleted this</span>}</span></button></td>
       <td className="px-4 py-3.5 text-muted">{labelFor(item.category)}</td><td className="px-4 py-3.5 text-muted">{new Date(item.createdAt).toLocaleDateString()}{item.pageCount ? ` · ${item.pageCount} pg` : ''}</td>
       <td className="px-4 py-3.5">{item.confidence ? `${Math.round(item.confidence * 100)}%` : '—'}</td>
-      <td className="px-4 py-3.5"><span className="flex flex-col items-start gap-1"><DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} />{busyIds.includes(item.id) && item.processingProgress ? <span className="text-[10px] text-muted">{item.processingProgress}%</span> : null}</span></td>
-      <td className="px-5 py-3.5 text-right"><button type="button" onClick={() => onSelect?.(item)} className="inline-flex items-center gap-1 text-cyan">Review <ChevronRight className="size-3.5" /></button></td>
+      <td className="px-4 py-3.5"><span className="flex flex-col items-start gap-1">{item.deletedByRole === 'client' ? <span className="inline-flex items-center rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">Client deleted</span> : <DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} />}{busyIds.includes(item.id) && item.processingProgress ? <span className="text-[10px] text-muted">{item.processingProgress}%</span> : null}</span></td>
+      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+        <div className="inline-flex items-center gap-2">
+          <button type="button" onClick={() => onSelect?.(item)} className="inline-flex items-center gap-1 font-medium text-cyan hover:underline">Review <ChevronRight className="size-3.5" /></button>
+          {onDelete && (
+            <button type="button" onClick={() => onDelete(item)} className="grid size-7 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete document permanently">
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
+        </div>
+      </td>
     </tr>)}</tbody>
   </table></div>
   </>;
@@ -1671,7 +1735,7 @@ function ClientUploadsPanel({
   const sectionId: ClientDocumentSectionId | 'all' = CLIENT_DOCUMENT_SECTIONS.some((section) => section.id === requestedSection)
     ? requestedSection as ClientDocumentSectionId
     : 'all';
-  const statusFilter: UploadStatusFilter = ['all', 'pending', 'processing', 'review', 'attention', 'completed'].includes(requestedStatus)
+  const statusFilter: UploadStatusFilter = ['all', 'pending', 'processing', 'review', 'attention', 'completed', 'client_deleted'].includes(requestedStatus)
     ? requestedStatus as UploadStatusFilter
     : 'all';
   const updateUploadParam = (key: string, value: string, replace = false) => {
@@ -1769,12 +1833,14 @@ function ClientUploadsPanel({
       : undefined;
     const matchesQuery = `${item.name} ${item.clientId ?? ''} ${client?.name ?? ''} ${client?.email ?? ''} ${labelFor(item.category)} ${item.fields.counterparty} ${item.fields.reference}`
       .toLowerCase().includes(query.trim().toLowerCase());
+    const isClientDeleted = item.deletedByRole === 'client';
     const matchesStatus = statusFilter === 'all'
-      || (statusFilter === 'pending' && (item.clientSaved === false || ['processing', 'review', 'needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status)))
-      || (statusFilter === 'processing' && item.status === 'processing')
-      || (statusFilter === 'review' && item.status === 'review')
-      || (statusFilter === 'attention' && ['needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status))
-      || (statusFilter === 'completed' && item.status === 'approved');
+      || (statusFilter === 'client_deleted' && isClientDeleted)
+      || (statusFilter === 'pending' && !isClientDeleted && (item.clientSaved === false || ['processing', 'review', 'needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status)))
+      || (statusFilter === 'processing' && !isClientDeleted && item.status === 'processing')
+      || (statusFilter === 'review' && !isClientDeleted && item.status === 'review')
+      || (statusFilter === 'attention' && !isClientDeleted && ['needs_information', 'action_required', 'password_required', 'rejected'].includes(item.status))
+      || (statusFilter === 'completed' && !isClientDeleted && item.status === 'approved');
 
     const dt = new Date(item.fields?.documentDate || item.createdAt);
     const mNum = !isNaN(dt.getTime()) ? dt.getMonth() + 1 : 11;
@@ -1857,15 +1923,18 @@ function ClientUploadsPanel({
   };
 
   const handleDeleteClientDoc = async (doc: DemoDocument) => {
-    if (!window.confirm(`Delete document "${doc.name}"? This removes it permanently from both the portal and Google Drive storage.`)) {
+    const promptText = doc.deletedByRole === 'client'
+      ? `Dismiss the "Client deleted this" notice for "${doc.name}" from Admin view?`
+      : `Delete document "${doc.name}"? This removes it permanently from both the portal and Google Drive storage.`;
+    if (!window.confirm(promptText)) {
       return;
     }
     try {
-      await deleteAccountingDriveFile(doc.id, 'admin').catch(() => {});
+      await deleteAccountingDriveFile(doc.id, 'admin');
       useDemoDocumentsStore.getState().deleteDocument(doc.id);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
-          detail: { fileId: doc.id, action: 'delete' }
+          detail: { fileId: doc.id, action: 'delete', deletedByRole: 'admin' }
         }));
       }
     } catch (err: any) {
@@ -1884,7 +1953,8 @@ function ClientUploadsPanel({
 
   // Detailed metrics for currently selected client
   const clientDocs = selectedClient?.documents ?? [];
-  const isClientActionDoc = (d: DemoDocument) => ['action_required', 'needs_information', 'rejected', 'password_required'].includes(d.status);
+  const isClientActionDoc = (d: DemoDocument) => d.deletedByRole !== 'client' && ['action_required', 'needs_information', 'rejected', 'password_required'].includes(d.status);
+  const clientDeletedDocs = trackedDocuments.filter((d) => d.deletedByRole === 'client');
   const actionItems = clientDocs.filter(isClientActionDoc);
   const approvedItems = clientDocs.filter((d) => d.status === 'approved');
   const totalFinancialVolume = clientDocs.reduce((acc, d) => acc + (parseFloat(d.fields?.grossAmount || '0') || 0), 0);
@@ -1892,9 +1962,15 @@ function ClientUploadsPanel({
   const matchedAccount = DEMO_CLIENTS.find((c) => c.email === selectedClient?.email || c.name === selectedClient?.name);
   const clientAdvisorId = matchedAccount?.advisorId || '5';
   const clientAdvisorFirm = matchedAccount?.advisorFirm || 'FinTax Consulting';
-  const clientFolderCode = selectedClient?.clientId.startsWith('07_')
-    ? selectedClient.clientId
-    : (selectedClient?.email === 'fin@fintax.client' ? '07_005_fintax' : '07_002_haris');
+  const matchedBackendClient = clientProfiles.find((c: any) =>
+    c.id === selectedClient?.clientId
+    || (selectedClient?.email && c.email?.toLowerCase() === selectedClient.email.toLowerCase())
+    || (selectedClient?.name && c.name?.toLowerCase() === selectedClient.name.toLowerCase())
+  ) as any;
+  const clientFolderCode = matchedBackendClient?.client_folder
+    || (selectedClient?.clientId.startsWith('07_') || selectedClient?.clientId.includes('_')
+      ? selectedClient.clientId
+      : (selectedClient?.email === 'fin@fintax.client' ? '07_005_fintax' : '07_002_haris'));
 
   const resolvedExportMonth = (() => {
     const m = requestedMonth.match(/^\d{4}-(\d{2})$/);
@@ -2762,6 +2838,7 @@ function ClientUploadsPanel({
             <option value="review">Ready for review</option>
             <option value="attention">Needs attention</option>
             <option value="completed">Completed</option>
+            <option value="client_deleted">Client deleted</option>
           </select>
 
           <button
@@ -2916,6 +2993,7 @@ function ClientUploadsPanel({
                   <option value="review">Ready for review</option>
                   <option value="attention">Needs attention</option>
                   <option value="completed">Completed</option>
+                  <option value="client_deleted">Client deleted</option>
                 </select>
               </div>
 
@@ -2980,14 +3058,20 @@ function ClientUploadsPanel({
           const period = getDocPeriodLabel(item);
           const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
           const parsed = parseWarningIssues(rawWarn);
-          const isActionRequired = item.status !== 'approved';
+          const isClientDeleted = item.deletedByRole === 'client';
+          const isActionRequired = !isClientDeleted && item.status !== 'approved';
 
-          return <li key={item.id} className="min-w-0 rounded-2xl border hairline bg-bg2 p-3.5 shadow-sm space-y-2.5">
+          return <li key={item.id} className={`min-w-0 rounded-2xl border p-3.5 shadow-sm space-y-2.5 ${isClientDeleted ? 'border-blue-200 bg-blue-50/40' : 'hairline bg-bg2'}`}>
             <div className="flex min-w-0 items-start gap-2">
-              <FileText className="mt-0.5 size-4 shrink-0 text-cyan" />
+              <FileText className={`mt-0.5 size-4 shrink-0 ${isClientDeleted ? 'text-blue-600' : 'text-cyan'}`} />
               <div className="min-w-0 flex-1">
                 <p className="line-clamp-2 break-words text-sm font-bold leading-5 text-ink" title={item.name}>{item.name}</p>
                 <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
+                {isClientDeleted && (
+                  <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-100/80 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                    Client deleted this{item.deletedAt ? ` · ${formatExactDate(item.deletedAt)}` : ''}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -3010,7 +3094,14 @@ function ClientUploadsPanel({
             </div>
 
             {/* What is needed / status */}
-            {isActionRequired ? (
+            {isClientDeleted ? (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-2.5 text-xs space-y-0.5">
+                <p className="font-bold text-blue-800">Client deleted this</p>
+                <p className="text-[11px] text-blue-700">
+                  Removed on client portal{item.deletedBy ? ` by ${item.deletedBy}` : ''}{item.deletedAt ? ` (${formatExactDate(item.deletedAt)})` : ''}.
+                </p>
+              </div>
+            ) : isActionRequired ? (
               <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs space-y-1">
                 <div className="flex items-center gap-1.5 font-bold text-rose-800 text-[11px]">
                   <AlertTriangle className="size-3.5 text-rose-600" />
@@ -3060,23 +3151,23 @@ function ClientUploadsPanel({
         })}
         </ul>
         <div className="hidden overflow-x-auto md:block">
-          <table className="w-full min-w-[760px] table-fixed text-left text-sm">
+          <table className="w-full min-w-[1040px] table-fixed text-left text-sm">
             <colgroup>
-              <col className="w-[26%] min-w-[170px]" />
-              <col className="w-[18%] min-w-[130px]" />
-              <col className="w-[12%] min-w-[95px]" />
-              <col className="w-[22%] min-w-[150px]" />
-              <col className="w-[11%] min-w-[100px]" />
-              <col className="w-[11%] min-w-[115px]" />
+              <col className="w-[22%]" />
+              <col className="w-[16%]" />
+              <col className="w-[10%]" />
+              <col className="w-[19%]" />
+              <col className="w-[13%]" />
+              <col className="w-[20%]" />
             </colgroup>
             <thead className="border-b hairline bg-bg2/90 text-xs font-semibold uppercase tracking-wider text-muted">
               <tr>
-                <th scope="col" className="px-3 py-2.5">File & Client</th>
-                <th scope="col" className="px-3 py-2.5">Given Date & Period</th>
-                <th scope="col" className="px-3 py-2.5">Category</th>
-                <th scope="col" className="px-3 py-2.5">What is Needed / Status</th>
-                <th scope="col" className="px-3 py-2.5">Assigned to</th>
-                <th scope="col" className="px-3 py-2.5 text-right">Action</th>
+                <th scope="col" className="px-3.5 py-2.5">File & Client</th>
+                <th scope="col" className="px-3.5 py-2.5">Given Date & Period</th>
+                <th scope="col" className="px-3.5 py-2.5">Category</th>
+                <th scope="col" className="px-3.5 py-2.5">What is Needed / Status</th>
+                <th scope="col" className="px-3.5 py-2.5">Assigned to</th>
+                <th scope="col" className="px-3.5 py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line/20">
@@ -3086,15 +3177,21 @@ function ClientUploadsPanel({
                 const period = getDocPeriodLabel(item);
                 const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
                 const parsed = parseWarningIssues(rawWarn);
-                const isActionRequired = item.status !== 'approved';
+                const isClientDeleted = item.deletedByRole === 'client';
+                const isActionRequired = !isClientDeleted && item.status !== 'approved';
 
-                return <tr key={item.id} className="transition-colors hover:bg-ink/[.035] focus-within:bg-cyan/[.035] align-top">
-                  <td className="px-3 py-2.5">
+                return <tr key={item.id} className={`transition-colors align-middle ${isClientDeleted ? 'bg-blue-50/35 hover:bg-blue-50/60' : 'hover:bg-ink/[.035] focus-within:bg-cyan/[.035]'}`}>
+                  <td className="px-3.5 py-3">
                     <p className="truncate text-sm font-bold text-ink" title={item.name}>{item.name}</p>
                     <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
                     <p className="mt-0.5 truncate text-[11px] text-muted">{(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
+                    {isClientDeleted && (
+                      <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                        Client deleted this{item.deletedAt ? ` · ${formatExactDate(item.deletedAt)}` : ''}
+                      </span>
+                    )}
                   </td>
-                  <td className="px-3 py-2.5 text-xs">
+                  <td className="px-3.5 py-3 text-xs">
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5">
                         <p className="font-semibold text-ink">{formatExactDate(item.createdAt)}</p>
@@ -3114,9 +3211,18 @@ function ClientUploadsPanel({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-xs text-ink/80 font-medium">{labelFor(item.category)}</td>
-                  <td className="px-3 py-2.5">
-                    {isActionRequired ? (
+                  <td className="px-3.5 py-3 text-xs text-ink/80 font-medium">{labelFor(item.category)}</td>
+                  <td className="px-3.5 py-3">
+                    {isClientDeleted ? (
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[10px] font-bold text-blue-700">
+                          Client deleted
+                        </span>
+                        <p className="text-[11px] font-medium text-blue-700">
+                          Client deleted this{item.deletedBy ? ` (${item.deletedBy})` : ''}
+                        </p>
+                      </div>
+                    ) : isActionRequired ? (
                       <div className="space-y-1">
                         <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 text-[10px] font-bold">
                           <AlertTriangle className="size-3 text-rose-600" />
@@ -3151,17 +3257,17 @@ function ClientUploadsPanel({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2.5">
+                  <td className="px-3.5 py-3">
                     {adminStyle ? (
-                      <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-8 w-full min-w-[95px] max-w-[125px] rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                      <select aria-label={`Assign ${item.name} to staff`} value={assignedStaff?.id ?? ''} onChange={(event) => onAssign(item.id, event.target.value)} className="h-8 w-full min-w-0 rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
                         <option value="">Unassigned</option>
                         {staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
                       </select>
                     ) : (
-                      <span className="text-xs text-ink/80 block truncate max-w-[120px]">{assignedStaff?.name ?? 'Team queue'}</span>
+                      <span className="block truncate text-xs text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                  <td className="px-3.5 py-3 text-right whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                       <Button className="min-h-8 h-8 px-2.5 text-xs font-bold shrink-0" size="sm" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>{!adminStyle && item.clientSaved === false ? 'Awaiting submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process'}</Button>
                       {adminStyle && (
@@ -3194,10 +3300,58 @@ function ClientUploadsPanel({
         {pageCount === 1 && <span className="sr-only">Client uploads are stored in this browser demo; this is not a shared server inbox.</span>}
       </div>
     </Panel>
+    {clientDeletedDocs.length > 0 && (
+      <div className="rounded-2xl border border-blue-200 bg-blue-50/80 p-4 shadow-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-bold text-blue-900">
+              Client deleted documents ({clientDeletedDocs.length})
+            </p>
+            <p className="text-xs text-blue-700">
+              Files removed by the client from the Client page remain visible below for Admin audit tracking.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateUploadParam('uploadsStatus', statusFilter === 'client_deleted' ? 'all' : 'client_deleted')}
+            className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100/70 transition"
+          >
+            {statusFilter === 'client_deleted' ? 'Show all uploads' : 'Filter deleted in table'}
+          </button>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {clientDeletedDocs.map((delDoc) => {
+            const clientInfo = delDoc.clientId
+              ? demoClientIdentityById(delDoc.clientId) ?? clientProfiles.find((profile) => profile.email === delDoc.clientId)
+              : undefined;
+            return (
+              <div key={`del-note-${delDoc.id}`} className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-white/95 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="truncate font-bold text-slate-900" title={delDoc.name}>{delDoc.name}</p>
+                  <p className="mt-0.5 truncate font-semibold text-blue-700">
+                    Client deleted this · {clientInfo?.name ?? delDoc.clientId ?? 'Client'}{delDoc.deletedAt ? ` · ${formatExactDate(delDoc.deletedAt)}` : ''}
+                  </p>
+                </div>
+                {adminStyle && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteClientDoc(delDoc)}
+                    className="shrink-0 rounded-lg border border-blue-200 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 transition"
+                    title="Dismiss notice from Admin view"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    )}
   </div>;
 }
 
-type UploadStatusFilter = 'all' | 'pending' | 'processing' | 'review' | 'attention' | 'completed';
+type UploadStatusFilter = 'all' | 'pending' | 'processing' | 'review' | 'attention' | 'completed' | 'client_deleted';
 
 function UploadCategoryChips({
   sections, selected, onSelect,
@@ -3971,6 +4125,24 @@ function PaddleOcrPanel({
     }
   };
 
+  const handleDeleteOcrRecord = async (record: PaddleOcrRecord) => {
+    if (!window.confirm(`Delete "${record.filename}" from PaddleOCR Records, the website vault, and Google Drive?`)) {
+      return;
+    }
+    await deletePaddleOcrRecord(record.id, record.filename);
+    setRecords((prev) => {
+      const next = prev.filter((r) => r.id !== record.id);
+      if (selectedRecord?.id === record.id) {
+        setSelectedRecord(next[0] ?? null);
+      }
+      return next;
+    });
+    if (inspectModalRecord?.id === record.id) {
+      setInspectModalRecord(null);
+    }
+    setNotice(`Deleted "${record.filename}" from PaddleOCR Records, portal, and Google Drive.`);
+  };
+
   const handleCopyText = (text: string, key = 'all') => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -4549,6 +4721,15 @@ function PaddleOcrPanel({
                     >
                       Fullscreen
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-rose-600 border-rose-200 hover:bg-rose-50 hover:border-rose-300"
+                      icon={<Trash2 className="size-3.5" />}
+                      onClick={() => void handleDeleteOcrRecord(activeRecord)}
+                    >
+                      Delete
+                    </Button>
                   </div>
                 </div>
 
@@ -4910,6 +5091,17 @@ function PaddleOcrPanel({
                         >
                           Inspect
                         </Button>
+                        <button
+                          type="button"
+                          title="Delete permanently from PaddleOCR, website, and Drive"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteOcrRecord(item);
+                          }}
+                          className="grid size-8 place-items-center rounded-lg border hairline bg-white text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition-colors shadow-2xs"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
                       </div>
                     </td>
                   </tr>

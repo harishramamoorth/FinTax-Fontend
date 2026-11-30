@@ -70,6 +70,10 @@ export interface DemoDocument {
   extractedText?: string;
   pageCount?: number;
   processingProgress?: number;
+  isDeleted?: boolean;
+  deletedByRole?: string | null;
+  deletedBy?: string | null;
+  deletedAt?: string | null;
 }
 
 const DOCUMENT_STATUS_TRANSITIONS: Record<DemoDocument['status'], readonly DemoDocument['status'][]> = {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, type DragEvent } from 'react';
+import React, { useState, useRef, useEffect, type DragEvent } from 'react';
 import { motion } from 'framer-motion';
 import {
   UploadCloud,
@@ -525,6 +525,18 @@ export default function ClientUploadInterface({
     }
   };
 
+  useEffect(() => {
+    if (!uploadComplete || uploadedWarnings.length > 0) return;
+    const timer = window.setTimeout(() => {
+      if (onGoToRegister) {
+        onGoToRegister(targetMonth);
+      } else if (onGoToDashboard) {
+        onGoToDashboard();
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [uploadComplete, uploadedWarnings.length, onGoToRegister, onGoToDashboard, targetMonth]);
+
   const resetUpload = () => {
     setQueuedFiles([]);
     setUploadComplete(false);
@@ -617,14 +629,14 @@ export default function ClientUploadInterface({
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  {t3(portalLang, 'Action Required: Wrong Category Selected', 'Handlung erforderlich: Falsche Kategorie ausgewählt', 'مطلوب إجراء: تم اختيار فئة غير صحيحة')}
+                  {t3(portalLang, 'Action Required: Re-upload Needed', 'Handlung erforderlich: Neuer Upload nötig', 'مطلوب إجراء: يلزم إعادة الرفع')}
                 </h3>
                 <p className="text-xs text-rose-700 font-medium">
                   {t3(
                     portalLang,
-                    'One or more uploaded files appear to belong to a different document category. Please re-upload under the matching category.',
-                    'Eine oder mehrere hochgeladene Dateien scheinen zu einer anderen Dokumentkategorie zu gehören. Bitte unter der passenden Kategorie erneut hochladen.',
-                    'يبدو أن ملفًا واحدًا أو أكثر ينتمي إلى فئة مستندات مختلفة. يرجى إعادة الرفع ضمن الفئة المناسبة.'
+                    'One or more uploaded files need attention. See the missing details below and re-upload.',
+                    'Eine oder mehrere hochgeladene Dateien erfordern Ihre Aufmerksamkeit. Siehe fehlende Angaben unten.',
+                    'ملف واحد أو أكثر يحتاج إلى انتباهك. راجع التفاصيل الناقصة أدناه وأعد الرفع.'
                   )}
                 </p>
               </div>
@@ -656,12 +668,12 @@ export default function ClientUploadInterface({
               </ul>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <Button
                 variant="primary"
                 size="sm"
                 onClick={resetUpload}
-                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs"
+                className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs"
                 icon={<RefreshCw className="size-3.5" />}
               >
                 {t3(portalLang, 'Re-upload Clear Copy Now', 'Jetzt klare Kopie hochladen', 'إعادة رفع نسخة واضحة الآن')}
@@ -671,7 +683,7 @@ export default function ClientUploadInterface({
                   variant="outline"
                   size="sm"
                   onClick={() => onGoToRegister(targetMonth)}
-                  className="rounded-xl text-xs text-slate-700"
+                  className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl text-xs text-slate-700"
                   icon={<FolderOpen className="size-3.5" />}
                 >
                   {t3(portalLang, 'View Register', 'Zum Register', 'عرض السجل')}
@@ -695,57 +707,16 @@ export default function ClientUploadInterface({
               {t3(portalLang, 'Documents uploaded successfully', 'Dokumente erfolgreich hochgeladen', 'تم رفع المستندات بنجاح')}
             </h3>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
-              {t3(portalLang, 'All required accounting fields were identified by PaddleOCR. Your documents are queued for review.', 'Alle Pflichtfelder wurden von PaddleOCR erkannt. Ihre Dokumente sind zur Prüfung bereit.', 'تم التعرف على جميع الحقول الإلزامية بنجاح بواسطة PaddleOCR.')}
+              {t3(portalLang, 'Your documents have been received and queued for review. Opening your Document Register...', 'Ihre Dokumente wurden empfangen und zur Prüfung eingereiht. Belegregister wird geöffnet...', 'تم استلام مستنداتك وإدراجها للمراجعة. جارٍ الانتقال إلى سجل المستندات...')}
             </p>
           </div>
 
-          {/* 5-Step Progress Roadmap */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 text-left mb-3">
-              {t3(portalLang, 'Processing Status Roadmap', 'Verarbeitungs-Roadmap', 'مراحل سير المعالجة')}
-            </h4>
-            <div className="grid grid-cols-5 gap-1 sm:gap-2">
-              {[
-                { step: '1', label: t3(portalLang, 'Documents Uploaded', 'Dokumente hochgeladen', 'تم رفع المستندات'), status: 'completed' },
-                { step: '2', label: t3(portalLang, 'Processing', 'In Verarbeitung', 'قيد المعالجة'), status: 'active' },
-                { step: '3', label: t3(portalLang, 'Staff Review', 'FinTax-Prüfung', 'مراجعة الفريق'), status: 'upcoming' },
-                { step: '4', label: t3(portalLang, 'Approved', 'Freigegeben', 'معتمد'), status: 'upcoming' },
-                { step: '5', label: t3(portalLang, 'CSV Available', 'CSV verfügbar', 'ملف CSV جاهز'), status: 'upcoming' },
-              ].map(({ step, label, status }) => (
-                <div key={step} className="flex flex-col items-center text-center">
-                  <div
-                    className={`flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all ${
-                      status === 'completed'
-                        ? 'bg-emerald-600 text-white'
-                        : status === 'active'
-                        ? 'bg-sky-600 text-white animate-pulse ring-4 ring-sky-100'
-                        : 'bg-slate-200 text-slate-500'
-                    }`}
-                  >
-                    {status === 'completed' ? '✓' : step}
-                  </div>
-                  <span
-                    className={`mt-2 text-[10px] leading-tight font-medium ${
-                      status === 'completed'
-                        ? 'text-emerald-700 font-bold'
-                        : status === 'active'
-                        ? 'text-sky-800 font-bold'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {label}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 pt-2">
             <Button
               variant="outline"
               size="sm"
               onClick={resetUpload}
-              className="rounded-xl text-xs"
+              className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl text-xs"
               icon={<UploadCloud className="size-4" />}
             >
               {t3(portalLang, 'Upload Additional Files', 'Weitere Dateien hochladen', 'رفع ملفات إضافية')}
@@ -755,7 +726,7 @@ export default function ClientUploadInterface({
                 variant="outline"
                 size="sm"
                 onClick={() => onGoToRegister(targetMonth)}
-                className="rounded-xl text-xs text-sky-800 border-sky-200 hover:bg-sky-50 font-bold"
+                className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl text-xs text-sky-800 border-sky-200 hover:bg-sky-50 font-bold"
                 icon={<FolderOpen className="size-4" />}
               >
                 {t3(portalLang, 'View in Document Register', 'Im Belegregister ansehen', 'عرض في سجل المستندات')}
@@ -766,7 +737,7 @@ export default function ClientUploadInterface({
                 variant="primary"
                 size="sm"
                 onClick={onGoToDashboard}
-                className="bg-[#0B7F99] text-white hover:bg-[#096B82] rounded-xl text-xs font-bold"
+                className="w-full sm:w-auto min-h-11 sm:min-h-9 bg-[#0B7F99] text-white hover:bg-[#096B82] rounded-xl text-xs font-bold"
                 icon={<ArrowRight className="size-4" />}
               >
                 {t3(portalLang, 'Go to Monthly Dashboard', 'Zur Monatsübersicht', 'الانتقال للوحة الشهرية')}

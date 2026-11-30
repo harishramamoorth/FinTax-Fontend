@@ -635,9 +635,15 @@ export async function fetchPaddleOcrRecords(clientFolder?: string, category?: st
 
     if (response.ok) {
       const data = await response.json();
-      if (data && Array.isArray(data.records) && data.records.length > 0) {
-        // Cache to storage for instant zero-latency future loads
-        safeStorage.setItem(OCR_STORAGE_KEY, JSON.stringify(data.records));
+      if (data && Array.isArray(data.records)) {
+        try {
+          const compact = data.records.slice(0, 25).map((r: PaddleOcrRecord) => ({
+            ...r,
+            raw_text: (r.raw_text || '').slice(0, 8000),
+            lines: (r.lines || []).slice(0, 40),
+          }));
+          safeStorage.setItem(OCR_STORAGE_KEY, JSON.stringify(compact));
+        } catch {}
         return data.records;
       }
     }
@@ -764,34 +770,39 @@ export function saveLocalPaddleOcrRecord(record: PaddleOcrRecord) {
   }
 }
 
-export async function deletePaddleOcrRecord(recordId: string): Promise<boolean> {
+export async function deletePaddleOcrRecord(recordId: string, filename?: string): Promise<boolean> {
   try {
     const response = await fetchWithBackendFallback(`/api/ocr/records/${encodeURIComponent(recordId)}`, {
       method: 'DELETE',
     });
-    if (response.ok) {
-      removeLocalPaddleOcrRecord(recordId);
+    if (response.ok || response.status === 404) {
+      removeLocalPaddleOcrRecord(recordId, filename);
       return true;
     }
   } catch (err) {
     console.warn('Backend delete OCR record error:', err);
   }
-  removeLocalPaddleOcrRecord(recordId);
+  removeLocalPaddleOcrRecord(recordId, filename);
   return true;
 }
 
-function removeLocalPaddleOcrRecord(recordId: string) {
+function removeLocalPaddleOcrRecord(recordId: string, filename?: string) {
   try {
     const raw = safeStorage.getItem(OCR_STORAGE_KEY);
-    if (!raw) return;
-    const existing: PaddleOcrRecord[] = JSON.parse(raw);
-    const updated = existing.filter((r) => r.id !== recordId);
-    safeStorage.setItem(OCR_STORAGE_KEY, JSON.stringify(updated));
-
+    if (raw) {
+      const existing: PaddleOcrRecord[] = JSON.parse(raw);
+      const updated = existing.filter((r) => r.id !== recordId);
+      safeStorage.setItem(OCR_STORAGE_KEY, JSON.stringify(updated));
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('fintax-paddle-ocr-records-changed', {
-          detail: { deletedId: recordId, count: updated.length },
+          detail: { deletedId: recordId },
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('fintax-drive-files-changed', {
+          detail: { fileId: recordId, fileName: filename, action: 'delete' },
         })
       );
     }

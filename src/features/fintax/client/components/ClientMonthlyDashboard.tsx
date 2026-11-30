@@ -243,7 +243,7 @@ export default function ClientMonthlyDashboard({
       alert(
         t3(
           portalLang,
-          'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+          'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
           'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
           'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
         )
@@ -1693,7 +1693,7 @@ export default function ClientMonthlyDashboard({
                                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-400 cursor-not-allowed select-none"
                                 title={t3(
                                   portalLang,
-                                  'Locked: Clients can only delete files within 4 hours of upload. Contact administrator to remove this file.',
+                                  'Locked: Clients can only delete files within 30 minutes of upload. Contact administrator to remove this file.',
                                   'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater kontaktieren.',
                                   'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول.'
                                 )}

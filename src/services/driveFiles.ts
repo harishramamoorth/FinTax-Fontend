@@ -12,9 +12,14 @@ export interface DriveFile {
   size_bytes: number;
   uploaded_by: string | null;
   uploaded_at: string;
+  is_deleted?: boolean;
+  deleted_by_role?: string | null;
+  deleted_by?: string | null;
+  deleted_at?: string | null;
   content_url: string;
   warning?: string | null;
   document_type?: string | null;
+  pipeline_status?: string | null;
 }
 
 interface DriveFilePage {
@@ -43,7 +48,7 @@ export async function fetchWithBackendFallback(endpoint: string, init?: RequestI
   const currentBase = getBackendBaseUrl();
   const cleanPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const primaryUrl = `${currentBase}${cleanPath}`;
-  const isMutation = Boolean(init?.method && init.method.toUpperCase() !== 'GET');
+  const isMutation = Boolean(init?.method && init.method.toUpperCase() !== 'GET') && !cleanPath.startsWith('/api/auth/');
 
   try {
     const res = await fetch(primaryUrl, init);
@@ -88,21 +93,37 @@ export async function fetchWithBackendFallback(endpoint: string, init?: RequestI
   }
 }
 
-const backendBaseUrl = (process.env.NEXT_PUBLIC_FASTAPI_URL || 'http://localhost:8000').replace(/\/+$/, '');
-
 export function getClientAuthToken(): string | null {
+  const storedJwt = safeStorage.getItem('fintax_jwt_token') || safeStorage.getItem('fintax_token');
   try {
     const sessionStr = safeStorage.getItem('fintax-authenticated-session-v1') || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('fintax-authenticated-session-v1') : null);
     if (sessionStr) {
       const sess = JSON.parse(sessionStr);
-      if (sess?.token) return sess.token;
+      if (sess?.token) {
+        if (String(sess.token).includes('.') || !storedJwt || sess.role !== 'client') {
+          return sess.token;
+        }
+        return storedJwt;
+      }
     }
   } catch {}
-  return safeStorage.getItem('fintax_jwt_token') || safeStorage.getItem('fintax_token');
+  return storedJwt;
 }
 
 export function setClientAuthToken(token: string): void {
   safeStorage.setItem('fintax_jwt_token', token);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const raw = sessionStorage.getItem('fintax-authenticated-session-v1');
+      if (raw) {
+        const sess = JSON.parse(raw);
+        if (sess?.role === 'client') {
+          sess.token = token;
+          sessionStorage.setItem('fintax-authenticated-session-v1', JSON.stringify(sess));
+        }
+      }
+    }
+  } catch {}
 }
 
 function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
@@ -137,9 +158,14 @@ async function readJson<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-export async function getAccountingDriveFiles(clientFolder: string, category: string = 'Accounting'): Promise<DriveFile[]> {
+export async function getAccountingDriveFiles(
+  clientFolder: string,
+  category: string = 'Accounting',
+  options?: { includeClientDeleted?: boolean },
+): Promise<DriveFile[]> {
+  const includeClientDeleted = Boolean(options?.includeClientDeleted);
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
-  const reqCacheKey = `${clientFolder || 'all'}:${category || 'all'}`;
+  const reqCacheKey = `${clientFolder || 'all'}:${category || 'all'}:${includeClientDeleted ? '1' : '0'}`;
 
   // In-flight deduplication: collapse simultaneous duplicate requests into one single network fetch
   if (inFlightFiles.has(reqCacheKey)) {
@@ -151,7 +177,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
       const raw = safeStorage.getItem(localKey);
       if (raw) {
         const parsed = JSON.parse(raw) as DriveFile[];
-        return parsed.filter((f) => !f.is_csv);
+        return parsed.filter((f) => !f.is_csv && (includeClientDeleted ? (!f.is_deleted || f.deleted_by_role === 'client') : !f.is_deleted));
       }
     } catch {}
     return [];
@@ -164,7 +190,7 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
       let total = 0;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
+      const timer = setTimeout(() => controller.abort(), 10000);
 
       do {
         const params = new URLSearchParams({
@@ -175,6 +201,9 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
         });
         if (category && category !== 'all') {
           params.set('category', category);
+        }
+        if (includeClientDeleted) {
+          params.set('include_client_deleted', 'true');
         }
         const response = await fetchWithBackendFallback(`/api/files?${params.toString()}`, {
           headers: getAuthHeaders(),
@@ -206,10 +235,12 @@ export async function getAccountingDriveFiles(clientFolder: string, category: st
         }
       }
 
-      // Cache latest authoritative files in safeStorage
-      try {
-        safeStorage.setItem(localKey, JSON.stringify(cleanFiles));
-      } catch {}
+      // Cache latest authoritative active files in safeStorage for client vault
+      if (!includeClientDeleted) {
+        try {
+          safeStorage.setItem(localKey, JSON.stringify(cleanFiles));
+        } catch {}
+      }
 
       return cleanFiles;
     } catch (err) {
@@ -260,7 +291,7 @@ export async function uploadAccountingDriveFile(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), 45000);
 
     const response = await fetchWithBackendFallback('/api/files/upload', {
       method: 'POST',
@@ -337,27 +368,8 @@ export async function uploadAccountingDriveFile(
     console.warn('Backend upload fallback (saving in client isolated vault):', err);
 
     // Offline / fallback client upload: store securely in local client vault
-    const lowerStem = file.name.toLowerCase().replace(/\.[^/.]+$/, '');
-    const catLower = category.toLowerCase();
-    const hasBankSig = ['konto', 'bank', 'statement', 'auszug', 'beleg', 'rechnung', 'invoice', 'receipt', 'kasse', 'buchung'].some((kw) => lowerStem.includes(kw));
-    const hasPayrollSig = ['lohn', 'gehalt', 'payslip', 'salary', 'stundenzettel', 'timesheet', 'krankmeldung', 'overtime'].some((kw) => lowerStem.includes(kw));
-    const hasFormationSig = ['pass', 'passport', 'ausweis', 'id_', 'id-', 'identity', 'handelsregister', 'register', 'gewerbe', 'gesellschaftsvertrag', 'satzung'].some((kw) => lowerStem.includes(kw));
-    const hasCorrSig = ['brief', 'letter', 'bescheid', 'finanzamt', 'behorde', 'behörde', 'vertrag', 'contract', 'mietvertrag', 'lease'].some((kw) => lowerStem.includes(kw));
-
-    let offlineWarning: string | undefined;
-    if (catLower === 'formation') {
-      if (hasBankSig && !hasFormationSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Accounting, not Formation. Please delete and re-upload to Accounting.`;
-      else if (hasPayrollSig && !hasFormationSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Formation. Please delete and re-upload to Payroll.`;
-    } else if (catLower === 'payroll') {
-      if (hasBankSig && !hasPayrollSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Accounting, not Payroll. Please delete and re-upload to Accounting.`;
-      else if (hasFormationSig && !hasPayrollSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Payroll. Please delete and re-upload to Formation.`;
-    } else if (catLower === 'accounting') {
-      if (hasFormationSig && !hasBankSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Accounting. Please delete and re-upload to Formation.`;
-      else if (hasPayrollSig && !hasBankSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Accounting. Please delete and re-upload to Payroll.`;
-    } else if (catLower === 'correspondence') {
-      if (hasPayrollSig && !hasCorrSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Payroll, not Correspondence. Please delete and re-upload to Payroll.`;
-      else if (hasFormationSig && !hasCorrSig) offlineWarning = `Please re-upload: Document area mismatch. '${file.name}' belongs in Formation, not Correspondence. Please delete and re-upload to Formation.`;
-    }
+    // Category mismatch warnings are relaxed for now so uploads/re-uploads are never blocked.
+    const offlineWarning: string | undefined = undefined;
 
     const newDriveFile: DriveFile = {
       id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -443,33 +455,33 @@ export interface DocumentDeletionStatus {
 }
 
 /**
- * Checks whether a document is within the 4-hour client deletion window.
- * Clients may only delete files within 4 hours of upload.
+ * Checks whether a document is within the 30-minute client deletion window.
+ * Clients may only delete files within 30 minutes of upload.
  * Administrators retain unrestricted deletion rights at all times.
  */
 export function checkClientDeletionWindow(uploadedAt?: string | number | Date | null): DocumentDeletionStatus {
   if (!uploadedAt) {
-    return { canDelete: true, isExpired: false, hoursElapsed: 0, remainingMinutes: 240, formattedRemaining: '4h' };
+    return { canDelete: true, isExpired: false, hoursElapsed: 0, remainingMinutes: 30, formattedRemaining: '30m' };
   }
 
   const uploadTime = new Date(uploadedAt).getTime();
   if (Number.isNaN(uploadTime)) {
-    return { canDelete: true, isExpired: false, hoursElapsed: 0, remainingMinutes: 240, formattedRemaining: '4h' };
+    return { canDelete: true, isExpired: false, hoursElapsed: 0, remainingMinutes: 30, formattedRemaining: '30m' };
   }
 
   const now = Date.now();
   const elapsedMs = now - uploadTime;
   const elapsedHours = elapsedMs / (1000 * 60 * 60);
-  const totalWindowMs = 4 * 60 * 60 * 1000;
+  const totalWindowMs = 30 * 60 * 1000;
   const remainingMs = totalWindowMs - elapsedMs;
 
-  if (elapsedHours > 4 || remainingMs <= 0) {
+  if (remainingMs <= 0) {
     return {
       canDelete: false,
       isExpired: true,
       hoursElapsed: elapsedHours,
       remainingMinutes: 0,
-      reason: 'Deletion window expired: Clients may only delete documents within 4 hours of upload. Please contact your accountant or administrator to delete this document.',
+      reason: 'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
     };
   }
 
@@ -519,18 +531,21 @@ export async function deleteAccountingDriveFile(fileId: string, role: string = '
     console.warn('Backend unreachable during delete:', lastError);
   }
 
-  // Also remove from any local storage keys
+  // Also remove from any local/session browser cache keys
   try {
-    if (typeof localStorage !== 'undefined') {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
+    const storages: Storage[] = [];
+    if (typeof localStorage !== 'undefined') storages.push(localStorage);
+    if (typeof sessionStorage !== 'undefined') storages.push(sessionStorage);
+    for (const store of storages) {
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i);
         if (key && key.startsWith('fintax-drive-files-')) {
-          const raw = safeStorage.getItem(key) || localStorage.getItem(key);
+          const raw = safeStorage.getItem(key) || store.getItem(key);
           if (raw && raw.includes(fileId)) {
             const files: DriveFile[] = JSON.parse(raw);
             const filtered = files.filter((f) => f.id !== fileId && f.uploaded_by !== 'FinTax Seed' && !f.is_csv);
             safeStorage.setItem(key, JSON.stringify(filtered));
-            localStorage.setItem(key, JSON.stringify(filtered));
+            store.setItem(key, JSON.stringify(filtered));
           }
         }
       }
@@ -539,7 +554,7 @@ export async function deleteAccountingDriveFile(fileId: string, role: string = '
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
-      detail: { fileId, action: 'delete' }
+      detail: { fileId, action: 'delete', deletedByRole: role }
     }));
   }
 }
@@ -770,4 +785,16 @@ export async function getReadyBookingsForPeriod(
   });
   const items = await readJson<any[]>(response);
   return Array.isArray(items) ? items.filter((b) => !b.exported_at) : [];
+}
+
+export async function getDriveSyncStatus(): Promise<{
+  connected: boolean;
+  error: string | null;
+  pending_local_count: number;
+}> {
+  const response = await fetchWithBackendFallback('/api/files/drive-status', {
+    headers: getAuthHeaders(),
+    cache: 'no-store',
+  });
+  return await readJson<{ connected: boolean; error: string | null; pending_local_count: number }>(response);
 }
