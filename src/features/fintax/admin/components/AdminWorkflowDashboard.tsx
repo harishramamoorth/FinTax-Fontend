@@ -46,8 +46,12 @@ import {
   deleteBackendClientAccount,
   deleteAccountingDriveFile,
   getBackendClientAccounts,
+  getBackendStaffAccounts,
+  createBackendStaffAccount,
+  deleteBackendStaffAccount,
   getAccountingDriveFiles,
   driveFileContentUrl,
+  checkDriveStatus,
   type BackendClientAccount,
   type DriveFile,
 } from '@/services/driveFiles';
@@ -89,6 +93,11 @@ export default function AdminWorkflowDashboard({
   initialTab = 'monitoring',
 }: AdminWorkflowDashboardProps) {
   const [activeTab, setActiveTab] = useState<'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03'>(initialTab);
+  const [driveConnected, setDriveConnected] = React.useState<boolean | null>(null);
+
+  React.useEffect(() => {
+    checkDriveStatus().then((s) => setDriveConnected(s.connected)).catch(() => setDriveConnected(false));
+  }, []);
 
   React.useEffect(() => {
     if (initialTab) {
@@ -114,7 +123,11 @@ export default function AdminWorkflowDashboard({
   // Staff creation modal state
   const [isAddStaffModalOpen, setIsAddStaffModalOpen] = useState(false);
   const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffUsername, setNewStaffUsername] = useState('');
   const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffPassword, setNewStaffPassword] = useState('Staff#2026!');
+  const [showNewStaffPassword, setShowNewStaffPassword] = useState(false);
+  const [creatingStaffLoading, setCreatingStaffLoading] = useState(false);
   const [newStaffRoleTitle, setNewStaffRoleTitle] = useState('Tax Accountant');
   const [newStaffAssignedCompanies, setNewStaffAssignedCompanies] = useState<string[]>([]);
   const [newStaffCanReview, setNewStaffCanReview] = useState(true);
@@ -122,6 +135,40 @@ export default function AdminWorkflowDashboard({
   const [newStaffCanRequestCorrections, setNewStaffCanRequestCorrections] = useState(true);
   const [newStaffCanExportCsv, setNewStaffCanExportCsv] = useState(true);
   const [staffError, setStaffError] = useState('');
+
+  // Load real staff accounts from backend DB and merge permission matrix
+  React.useEffect(() => {
+    let active = true;
+    getBackendStaffAccounts()
+      .then((backendStaff) => {
+        if (!active || !Array.isArray(backendStaff)) return;
+        setStaffList((prev) => {
+          const byEmail = new Map(prev.map((s) => [s.email.toLowerCase(), s]));
+          const merged: StaffPermission[] = backendStaff
+            .filter((bs) => bs.role === 'staff')
+            .map((bs) => {
+              const existing = byEmail.get(bs.email.toLowerCase());
+              return {
+                id: bs.id,
+                name: bs.display_name || bs.username,
+                email: bs.email,
+                roleTitle: existing?.roleTitle || 'Tax Accountant',
+                assignedCompanies: existing?.assignedCompanies || ['All Companies'],
+                canReviewDocs: existing?.canReviewDocs ?? true,
+                canApproveEntries: existing?.canApproveEntries ?? true,
+                canRequestCorrections: existing?.canRequestCorrections ?? true,
+                canExportCsv: existing?.canExportCsv ?? true,
+              };
+            });
+          safeStorage.setItem('fintax-admin-staff', JSON.stringify(merged));
+          return merged;
+        });
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, []);
   const [clientAccounts, setClientAccounts] = useState<DemoClientAccount[]>(() => {
     const saved = safeStorage.getItem('fintax-admin-clients');
     if (saved) {
@@ -630,11 +677,14 @@ export default function AdminWorkflowDashboard({
     showNotice('Permission matrix updated successfully.');
   };
 
-  const handleAddStaffMember = (e: React.FormEvent) => {
+  const handleAddStaffMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingStaffLoading) return;
     setStaffError('');
     const cleanName = newStaffName.trim();
     const cleanEmail = newStaffEmail.trim().toLowerCase();
+    const cleanUsername = (newStaffUsername.trim() || cleanEmail.split('@')[0] || cleanName).toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    const cleanPassword = newStaffPassword.trim();
 
     if (!cleanName) {
       setStaffError('Please enter a staff member name.');
@@ -644,13 +694,40 @@ export default function AdminWorkflowDashboard({
       setStaffError('Please enter a valid staff email address.');
       return;
     }
+    if (!cleanUsername) {
+      setStaffError('Please enter a login username.');
+      return;
+    }
+    if (!cleanPassword) {
+      setStaffError('Please enter a login password.');
+      return;
+    }
     if (staffList.some((s) => s.email.toLowerCase() === cleanEmail)) {
       setStaffError('A staff member with this email address already exists.');
       return;
     }
 
+    setCreatingStaffLoading(true);
+    let createdId = `staff-${Date.now()}`;
+    try {
+      const backendStaff = await createBackendStaffAccount({
+        username: cleanUsername,
+        email: cleanEmail,
+        display_name: cleanName,
+        password: cleanPassword,
+        role: 'staff',
+      });
+      createdId = backendStaff.id;
+    } catch (err: any) {
+      setStaffError(err?.message || 'Could not create staff login in backend.');
+      setCreatingStaffLoading(false);
+      return;
+    } finally {
+      setCreatingStaffLoading(false);
+    }
+
     const newStaff: StaffPermission = {
-      id: `staff-${Date.now()}`,
+      id: createdId,
       name: cleanName,
       email: cleanEmail,
       roleTitle: newStaffRoleTitle.trim() || 'Tax Accountant',
@@ -669,7 +746,10 @@ export default function AdminWorkflowDashboard({
     }
 
     setNewStaffName('');
+    setNewStaffUsername('');
     setNewStaffEmail('');
+    setNewStaffPassword('Staff#2026!');
+    setShowNewStaffPassword(false);
     setNewStaffRoleTitle('Tax Accountant');
     setNewStaffAssignedCompanies([]);
     setNewStaffCanReview(true);
@@ -677,10 +757,15 @@ export default function AdminWorkflowDashboard({
     setNewStaffCanRequestCorrections(true);
     setNewStaffCanExportCsv(true);
     setIsAddStaffModalOpen(false);
-    showNotice(`Staff member "${cleanName}" configured and granted permissions.`);
+    showNotice(`Staff member "${cleanName}" (${cleanUsername}) created in DB and granted portal login.`);
   };
 
-  const handleRemoveStaffMember = (staffId: string, staffName: string) => {
+  const handleRemoveStaffMember = async (staffId: string, staffName: string) => {
+    try {
+      await deleteBackendStaffAccount(staffId);
+    } catch {
+      // ignore if offline or local-only ID
+    }
     const updated = staffList.filter((s) => s.id !== staffId);
     setStaffList(updated);
     safeStorage.setItem('fintax-admin-staff', JSON.stringify(updated));
@@ -697,6 +782,18 @@ export default function AdminWorkflowDashboard({
 
   return (
     <div className="space-y-5">
+      {/* Google Drive connection warning for admins */}
+      {driveConnected === false && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 shadow-sm">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+          <div>
+            <span className="font-semibold">Google Drive not connected</span>
+            {' — '}
+            Files uploaded by clients are saved locally on the server and will be synced to Drive when the connection is restored.
+            Check the backend terminal and verify <code className="bg-amber-100 px-1 rounded text-xs">GOOGLE_REFRESH_TOKEN</code> in <code className="bg-amber-100 px-1 rounded text-xs">.env</code>.
+          </div>
+        </div>
+      )}
       {/* 1. Header with View Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div>
@@ -1777,6 +1874,53 @@ export default function AdminWorkflowDashboard({
                       onChange={(e) => setNewStaffEmail(e.target.value)}
                       className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
                     />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Login Username <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. sarah"
+                      value={newStaffUsername}
+                      onChange={(e) => setNewStaffUsername(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700">
+                        Password <span className="text-rose-500">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setNewStaffPassword('Staff#' + Math.floor(1000 + Math.random() * 9000) + '!')}
+                        className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                      >
+                        Generate
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type={showNewStaffPassword ? 'text' : 'password'}
+                        required
+                        value={newStaffPassword}
+                        onChange={(e) => setNewStaffPassword(e.target.value)}
+                        className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 pr-9 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewStaffPassword(!showNewStaffPassword)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      >
+                        {showNewStaffPassword ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      </button>
+                    </div>
                   </div>
                 </div>
 

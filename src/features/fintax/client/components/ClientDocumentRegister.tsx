@@ -553,7 +553,7 @@ export default function ClientDocumentRegister({
         t3(
           portalLang,
           'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
-          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 30 Minuten nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
           'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
         )
       );
@@ -1559,7 +1559,7 @@ The original file is not available in this browser session.
               <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 border border-amber-200">
                 <span>
                   {recentPreset === '24h'
-                    ? t3(portalLang, '⚡ Last 24 Hours', '⚡ Letzte 24 Stunden', '⚡ آخر 24 ساعة')
+                    ? t3(portalLang, '⚡ Last 24 Hours', '⚡ Letzte 230 Minuten', '⚡ آخر 24 ساعة')
                     : recentPreset === '7d'
                     ? t3(portalLang, '🔥 Last 7 Days', '🔥 Letzte 7 Tage', '🔥 آخر 7 أيام')
                     : t3(portalLang, '🗓️ Last 30 Days', '🗓️ Letzte 30 Tage', '🗓️ آخر 30 يوماً')}
@@ -2624,7 +2624,7 @@ function DocumentRow({
                 title={t3(
                   portalLang,
                   'Locked: Clients can only delete files within 30 minutes of upload. Contact administrator to remove this file.',
-                  'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater/Admin kontaktieren.',
+                  'Gesperrt: Mandanten können Dateien nur innerhalb von 30 Minuten nach Upload löschen. Bitte Berater/Admin kontaktieren.',
                   'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول لحذف هذا الملف.'
                 )}
               >
@@ -2637,3 +2637,4 @@ function DocumentRow({
     </div>
   );
 }
+

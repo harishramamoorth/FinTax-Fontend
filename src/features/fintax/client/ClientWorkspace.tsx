@@ -519,10 +519,11 @@ export default function ClientWorkspace({
       || (filter === 'processing' && (document.status === 'processing' || document.status === 'review'))
       || (filter === 'attention' && ATTENTION.includes(document.status))
       || (filter === 'approved' && document.status === 'approved');
+    const docDate = document.fields?.documentDate ?? '';
     const folder = document.folder ?? folderPathForCategory(
       document.category,
-      Number(document.fields.documentDate.slice(0, 4)) || new Date(document.createdAt).getFullYear(),
-      Number(document.fields.documentDate.slice(5, 7)) || new Date(document.createdAt).getMonth() + 1,
+      Number(docDate.slice(0, 4)) || new Date(document.createdAt).getFullYear(),
+      Number(docDate.slice(5, 7)) || new Date(document.createdAt).getMonth() + 1,
       document.area,
     );
     const searchableText = [
@@ -530,7 +531,7 @@ export default function ClientWorkspace({
       document.category,
       folder,
       document.extractedText,
-      ...Object.values(document.fields),
+      ...Object.values(document.fields ?? {}),
       ...Object.values(document.extractedDetails ?? {}),
     ].join(' ').toLowerCase();
     return matchesStatus

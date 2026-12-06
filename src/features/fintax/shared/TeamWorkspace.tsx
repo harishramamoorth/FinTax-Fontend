@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { zipSync, strToU8 } from 'fflate';
 import { motion, useReducedMotion } from 'framer-motion';
 import { useSearchParams } from '@/lib/navigation';
 import { createPortal } from 'react-dom';
@@ -30,6 +31,7 @@ import { CLIENT_DOCUMENT_SECTIONS, documentsInClientSection, type ClientDocument
 import fintaxLogo from './fintax-logo.png';
 import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
 import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
+import AdminMoneyTrackingPanel from '../admin/components/AdminMoneyTrackingPanel';
 import safeStorage from '@/lib/safeStorage';
 import {
   getBackendClientAccounts,
@@ -52,6 +54,7 @@ const ADMIN_NAV: NavEntry<Screen>[] = [
   { id: 'uploads', label: 'Client uploads', icon: FileUp, group: 'workspace' },
   { id: 'review', label: 'Review queue', icon: ClipboardCheck, group: 'workspace' },
   { id: 'clients', label: 'Clients', icon: Users, group: 'workspace' },
+  { id: 'banking', label: 'Money Tracking', icon: Wallet, group: 'workspace' },
   { id: 'exports', label: 'PaddleOCR Records', icon: ScanLine, group: 'workspace' },
   { id: 'admin', label: 'Administration', icon: Settings2, group: 'workspace' },
 ];
@@ -61,6 +64,7 @@ const STAFF_NAV: NavEntry<Screen>[] = [
   { id: 'uploads', label: 'Client uploads', icon: FileUp, group: 'workspace' },
   { id: 'review', label: 'Review queue', icon: ClipboardCheck, group: 'workspace' },
   { id: 'clients', label: 'Clients', icon: Users, group: 'workspace' },
+  { id: 'banking', label: 'Money Tracking', icon: Wallet, group: 'workspace' },
   { id: 'exports', label: 'PaddleOCR Records', icon: ScanLine, group: 'workspace' },
 ];
 
@@ -98,7 +102,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             client_folder: c.client_folder || c.clientFolder,
           }));
         }
-      } catch {}
+      } catch { }
     }
     return [
       { id: 'client@fintax.demo', name: 'Muster GmbH', email: 'client@fintax.demo', role: 'client', loginName: 'clientdemo', active: true, company: 'Muster GmbH', client_folder: '07_002_haris' },
@@ -127,7 +131,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             assignedCompanies: s.assignedCompanies || [],
           }));
         }
-      } catch {}
+      } catch { }
     }
     return [];
   });
@@ -171,7 +175,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               })));
               return;
             }
-          } catch {}
+          } catch { }
         }
         setRealStaff([]);
       }
@@ -221,18 +225,18 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
                   const area = catLower.includes('formation') || catLower.includes('company')
                     ? 'formation'
                     : catLower.includes('payroll')
-                    ? 'payroll'
-                    : catLower.includes('correspondence') || catLower.includes('letter')
-                    ? 'correspondence'
-                    : 'accounting';
+                      ? 'payroll'
+                      : catLower.includes('correspondence') || catLower.includes('letter')
+                        ? 'correspondence'
+                        : 'accounting';
                   const inferredCat: DemoCategory =
                     area === 'formation'
                       ? 'company_formation'
                       : area === 'payroll'
-                      ? 'payroll'
-                      : area === 'correspondence'
-                      ? 'correspondence'
-                      : 'bank_statement';
+                        ? 'payroll'
+                        : area === 'correspondence'
+                          ? 'correspondence'
+                          : 'bank_statement';
                   allLive.push({
                     id: file.id,
                     name: file.filename,
@@ -267,7 +271,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           }
         }
       }
-    } catch {}
+    } catch { }
     return allLive;
   });
 
@@ -310,18 +314,18 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             const area = catLower.includes('formation') || catLower.includes('company')
               ? 'formation'
               : catLower.includes('payroll')
-              ? 'payroll'
-              : catLower.includes('correspondence') || catLower.includes('letter')
-              ? 'correspondence'
-              : 'accounting';
+                ? 'payroll'
+                : catLower.includes('correspondence') || catLower.includes('letter')
+                  ? 'correspondence'
+                  : 'accounting';
             const inferredCat: DemoCategory =
               area === 'formation'
                 ? 'company_formation'
                 : area === 'payroll'
-                ? 'payroll'
-                : area === 'correspondence'
-                ? 'correspondence'
-                : 'bank_statement';
+                  ? 'payroll'
+                  : area === 'correspondence'
+                    ? 'correspondence'
+                    : 'bank_statement';
             combined.push({
               id: file.id,
               name: file.filename,
@@ -336,28 +340,28 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               status: file.warning ? 'action_required' : file.is_csv || file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported' ? 'approved' : file.pipeline_status === 'needs_review' ? 'review' : 'processing',
               confidence: 0.95,
               clientSaved: true,
-            sample: false,
-            isDeleted: Boolean(file.is_deleted),
-            deletedByRole: file.deleted_by_role ?? null,
-            deletedBy: file.deleted_by ?? null,
-            deletedAt: file.deleted_at ?? null,
-            fields: {
-              documentDate: `${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}-01`,
-              reference: `#${(file.id || '').slice(0, 8)}`,
-              grossAmount: file.is_csv ? '0.00' : '1250.00',
-              vatRate: '19',
-              vatAmount: '237.50',
-              netAmount: '1012.50',
-              counterparty: folder === '07_002_haris' ? 'Muster GmbH' : 'Fintax',
-              description: file.document_type || 'Accounting record',
-              debitAccount: '1200',
-              creditAccount: '8400',
-            },
-          } as any);
+              sample: false,
+              isDeleted: Boolean(file.is_deleted),
+              deletedByRole: file.deleted_by_role ?? null,
+              deletedBy: file.deleted_by ?? null,
+              deletedAt: file.deleted_at ?? null,
+              fields: {
+                documentDate: `${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}-01`,
+                reference: `#${(file.id || '').slice(0, 8)}`,
+                grossAmount: file.is_csv ? '0.00' : '1250.00',
+                vatRate: '19',
+                vatAmount: '237.50',
+                netAmount: '1012.50',
+                counterparty: folder === '07_002_haris' ? 'Muster GmbH' : 'Fintax',
+                description: file.document_type || 'Accounting record',
+                debitAccount: '1200',
+                creditAccount: '8400',
+              },
+            } as any);
+          });
         });
+        setLiveVaultDocs(combined);
       });
-      setLiveVaultDocs(combined);
-    });
     };
 
     fetchAllTeamVaultFiles();
@@ -400,7 +404,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     const map = new Map<string, DemoRoleAssignment>();
     for (const r of roleAssignments) {
       if (['staff-lena', 'staff-jonas', 'staff-sarah'].includes(r.id) &&
-          ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(r.email)) {
+        ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(r.email)) {
         continue;
       }
       if (r.id) map.set(r.id.toLowerCase(), r);
@@ -849,21 +853,20 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
                 type="button"
                 onClick={() => navigateTo(item)}
                 aria-current={screen === item ? 'page' : undefined}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                  screen === item ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
-                }`}
+                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${screen === item ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                  }`}
               >
                 {item === 'review'
                   ? 'Review queue'
                   : item === 'clients'
-                  ? 'Clients'
-                  : item === 'uploads'
-                  ? 'Client uploads'
-                  : item === 'exports'
-                  ? 'PaddleOCR Records'
-                  : item === 'admin'
-                  ? 'Administration'
-                  : 'Overview'}
+                    ? 'Clients'
+                    : item === 'uploads'
+                      ? 'Client uploads'
+                      : item === 'exports'
+                        ? 'PaddleOCR Records'
+                        : item === 'admin'
+                          ? 'Administration'
+                          : 'Overview'}
               </button>
             ))}
           </nav>}
@@ -906,109 +909,109 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           {notice && <div role="status" className="demo-enter flex items-start gap-2 rounded-lg border border-cyan/20 bg-cyan/5 px-3 py-2.5 text-sm"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-cyan" /><span className="min-w-0 flex-1">{notice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X className="size-4 text-muted" /></button></div>}
 
           <motion.div key={screen} className="space-y-5 sm:space-y-6" initial={reduce ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
-          {screen === 'overview' && (
-            <div className="space-y-5">
-              <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={effectiveRoleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} onDeleteDocument={role === 'admin' ? async (doc) => {
-                if (!window.confirm(`Delete "${doc.name}" permanently from the portal and Google Drive?`)) return;
-                try {
-                  await deleteAccountingDriveFile(doc.id, 'admin');
-                  useDemoDocumentsStore.getState().deleteDocument(doc.id);
-                  setLiveVaultDocs((prev) => prev.filter((item) => item.id !== doc.id));
-                  setNotice(`Deleted "${doc.name}".`);
-                } catch (err: any) {
-                  setNotice(err?.message || `Could not delete "${doc.name}".`);
+            {screen === 'overview' && (
+              <div className="space-y-5">
+                <Overview role={role === 'admin' ? 'admin' : 'staff'} userName={userName} documents={documents} tasks={followUpTasks} questions={assistantQuestions} roleAssignments={effectiveRoleAssignments} reviewCount={reviewDocuments.length} reviewDocuments={reviewDocuments} approvedCount={approvedCount} openQuestions={openClientQuestions} onNavigate={navigateTo} onOpenDocument={openDocumentReview} onDeleteDocument={role === 'admin' ? async (doc) => {
+                  if (!window.confirm(`Delete "${doc.name}" permanently from the portal and Google Drive?`)) return;
+                  try {
+                    await deleteAccountingDriveFile(doc.id, 'admin');
+                    useDemoDocumentsStore.getState().deleteDocument(doc.id);
+                    setLiveVaultDocs((prev) => prev.filter((item) => item.id !== doc.id));
+                    setNotice(`Deleted "${doc.name}".`);
+                  } catch (err: any) {
+                    setNotice(err?.message || `Could not delete "${doc.name}".`);
+                  }
+                } : undefined} />
+              </div>
+            )}
+            {screen === 'documents' && <DocumentsPanel
+              adminStyle={role === 'admin'}
+              documents={filteredDocuments} search={search} onSearch={setSearch} onDrop={handleDrop}
+              onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)} dragOver={dragOver}
+              category={uploadCategory} onCategoryChange={setUploadCategory}
+              onBrowse={() => fileInput.current?.click()}
+              uploadError={uploadError} selectedId={selectedId}
+              onSelect={openDocumentReview}
+              staffUsers={effectiveRoleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false)}
+              clientProfiles={effectiveRoleAssignments.filter((assignment) => assignment.role === 'client')}
+              onAssign={(documentId, staffId) => {
+                updateSharedDocument(documentId, { assignedStaffId: staffId || undefined }, userName);
+                const document = documents.find((item) => item.id === documentId);
+                setNotice(staffId
+                  ? `${document?.name ?? 'Document'} assigned to ${staffId}.`
+                  : `${document?.name ?? 'Document'} is unassigned.`);
+              }}
+              onDownload={(document) => {
+                if (!document.file) {
+                  setNotice('The original file is not available in this browser session.');
+                  return;
                 }
-              } : undefined} />
-            </div>
-          )}
-          {screen === 'documents' && <DocumentsPanel
-            adminStyle={role === 'admin'}
-            documents={filteredDocuments} search={search} onSearch={setSearch} onDrop={handleDrop}
-            onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
-            onDragLeave={() => setDragOver(false)} dragOver={dragOver}
-            category={uploadCategory} onCategoryChange={setUploadCategory}
-            onBrowse={() => fileInput.current?.click()}
-            uploadError={uploadError} selectedId={selectedId}
-            onSelect={openDocumentReview}
-            staffUsers={effectiveRoleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false)}
-            clientProfiles={effectiveRoleAssignments.filter((assignment) => assignment.role === 'client')}
-            onAssign={(documentId, staffId) => {
-              updateSharedDocument(documentId, { assignedStaffId: staffId || undefined }, userName);
-              const document = documents.find((item) => item.id === documentId);
-              setNotice(staffId
-                ? `${document?.name ?? 'Document'} assigned to ${staffId}.`
-                : `${document?.name ?? 'Document'} is unassigned.`);
-            }}
-            onDownload={(document) => {
-              if (!document.file) {
-                setNotice('The original file is not available in this browser session.');
-                return;
-              }
-              const url = URL.createObjectURL(document.file);
-              const link = window.document.createElement('a');
-              link.href = url;
-              link.download = document.name;
-              link.click();
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-            }}
-            busyIds={busyIds}
-          />}
-          {screen === 'review' && (
-            <div className="space-y-4">
-              <StaffDocumentManagementTable
-                documents={documents}
-                onApproveDocument={(docId) => {
-                  approveSelected(docId);
-                  setNotice('Document approved and Agenda SKR03 entry queued.');
-                }}
-                onRequestCorrection={(docId, issue, exp, msg) => {
-                  requestCorrection(docId, `${issue} · ${msg}`);
-                  setNotice('Correction request sent to client (Status updated to Action Required).');
-                }}
-                onRejectDocument={(docId) => {
-                  rejectSelected(docId);
-                  setNotice('Document rejected.');
-                }}
-                onUpdateFields={(docId, fields) => {
-                  Object.entries(fields).forEach(([k, v]) => {
-                    updateSelected(docId, k as keyof DemoFields, v as string);
-                  });
-                }}
-              />
-            </div>
-          )}
-          {screen === 'uploads' && <ClientUploadsPanel
-            documents={clientUploadDocuments.filter((document) => !document.sample && Boolean(document.clientId))}
-            adminStyle={role === 'admin'}
-            staffUsers={effectiveRoleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false)}
-            clientProfiles={effectiveRoleAssignments.filter((assignment) => assignment.role === 'client')}
-            followUpTasks={followUpTasks}
-            loading={!storageHydrated}
-            error={storageError}
-            onOpenReview={openDocumentReview}
-            onAssign={(documentId, staffId) => {
-              updateSharedDocument(documentId, { assignedStaffId: staffId || undefined }, userName);
-              const document = documents.find((item) => item.id === documentId);
-              const staffName = effectiveRoleAssignments.find((assignment) => assignment.id === staffId || assignment.name === staffId)?.name;
-              setNotice(staffId ? `${document?.name ?? 'Document'} assigned to ${staffName ?? staffId}.` : `${document?.name ?? 'Document'} is unassigned.`);
-            }}
-          />}
-          {screen === 'submissions' && <MonthSubmissionsPanel
-            role={role === 'admin' ? 'admin' : 'staff'}
-            userName={userName}
-            onOpenDocument={openDocumentReview}
-          />}
-          {screen === 'banking' && <BankingPanel adminStyle={role === 'admin'} documents={documents} bankLinks={bankLinks} onLink={(statementId, transactionReference, accountingDocumentId) => linkBankRecord(statementId, transactionReference, accountingDocumentId, userName)} onUnlink={(statementId, transactionReference, accountingDocumentId) => unlinkBankRecord(statementId, transactionReference, accountingDocumentId, userName)} />}
-          {screen === 'correspondence' && <CorrespondenceWorkspace adminStyle={role === 'admin'} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
-          {screen === 'payroll' && <PayrollPanel adminStyle={role === 'admin'} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
-          {screen === 'tasks' && <TasksPanel adminStyle={role === 'admin'} tasks={followUpTasks} documents={documents} userName={userName} onCreate={(task) => addFollowUpTask(task, userName)} onToggle={(id) => toggleFollowUpTask(id, userName)} onOpenDocument={(id) => { setSelectedId(id); setScreen('review'); }} />}
-          {screen === 'exports' && <PaddleOcrPanel adminStyle={role === 'admin'} realClients={realClients} />}
-          {screen === 'clients' && role === 'admin' && (
-            <AdminWorkflowDashboard documents={documents} initialTab="clients" />
-          )}
-          {screen === 'admin' && (
-            <AdminWorkflowDashboard documents={documents} initialTab={adminInitialTab} />
-          )}
+                const url = URL.createObjectURL(document.file);
+                const link = window.document.createElement('a');
+                link.href = url;
+                link.download = document.name;
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+              busyIds={busyIds}
+            />}
+            {screen === 'review' && (
+              <div className="space-y-4">
+                <StaffDocumentManagementTable
+                  documents={documents}
+                  onApproveDocument={(docId) => {
+                    approveSelected(docId);
+                    setNotice('Document approved and Agenda SKR03 entry queued.');
+                  }}
+                  onRequestCorrection={(docId, issue, exp, msg) => {
+                    requestCorrection(docId, `${issue} · ${msg}`);
+                    setNotice('Correction request sent to client (Status updated to Action Required).');
+                  }}
+                  onRejectDocument={(docId) => {
+                    rejectSelected(docId);
+                    setNotice('Document rejected.');
+                  }}
+                  onUpdateFields={(docId, fields) => {
+                    Object.entries(fields).forEach(([k, v]) => {
+                      updateSelected(docId, k as keyof DemoFields, v as string);
+                    });
+                  }}
+                />
+              </div>
+            )}
+            {screen === 'uploads' && <ClientUploadsPanel
+              documents={clientUploadDocuments.filter((document) => !document.sample && Boolean(document.clientId))}
+              adminStyle={role === 'admin'}
+              staffUsers={effectiveRoleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false)}
+              clientProfiles={effectiveRoleAssignments.filter((assignment) => assignment.role === 'client')}
+              followUpTasks={followUpTasks}
+              loading={!storageHydrated}
+              error={storageError}
+              onOpenReview={openDocumentReview}
+              onAssign={(documentId, staffId) => {
+                updateSharedDocument(documentId, { assignedStaffId: staffId || undefined }, userName);
+                const document = documents.find((item) => item.id === documentId);
+                const staffName = effectiveRoleAssignments.find((assignment) => assignment.id === staffId || assignment.name === staffId)?.name;
+                setNotice(staffId ? `${document?.name ?? 'Document'} assigned to ${staffName ?? staffId}.` : `${document?.name ?? 'Document'} is unassigned.`);
+              }}
+            />}
+            {screen === 'submissions' && <MonthSubmissionsPanel
+              role={role === 'admin' ? 'admin' : 'staff'}
+              userName={userName}
+              onOpenDocument={openDocumentReview}
+            />}
+            {screen === 'correspondence' && <CorrespondenceWorkspace adminStyle={role === 'admin'} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
+            {screen === 'payroll' && <PayrollPanel adminStyle={role === 'admin'} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
+            {screen === 'tasks' && <TasksPanel adminStyle={role === 'admin'} tasks={followUpTasks} documents={documents} userName={userName} onCreate={(task) => addFollowUpTask(task, userName)} onToggle={(id) => toggleFollowUpTask(id, userName)} onOpenDocument={(id) => { setSelectedId(id); setScreen('review'); }} />}
+            {screen === 'banking' && <AdminMoneyTrackingPanel adminName={userName} />}
+            {screen === 'exports' && <PaddleOcrPanel adminStyle={role === 'admin'} realClients={realClients} />}
+            {screen === 'clients' && role === 'admin' && (
+              <AdminWorkflowDashboard documents={documents} initialTab="clients" />
+            )}
+            {screen === 'admin' && (
+              <AdminWorkflowDashboard documents={documents} initialTab={adminInitialTab} />
+            )}
           </motion.div>
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t hairline pt-4 text-[11px] text-muted">
@@ -1323,10 +1326,12 @@ function Overview({ role, userName, documents, tasks, questions, roleAssignments
     { label: 'In progress', compactLabel: 'Processing', value: processingCount, note: 'Being processed', icon: Clock3, color: 'text-violet', action: 'documents' as Screen, actionLabel: 'Open documents' },
     { label: 'Completed', compactLabel: 'Completed', value: staffDocuments.filter((document) => document.status === 'approved').length, note: 'Approved client records', icon: BadgeCheck, color: 'text-green', action: 'exports' as Screen, actionLabel: 'Open OCR records' },
     { label: 'Open follow-ups', compactLabel: 'Follow-ups', value: staffTasks.length, note: 'Includes overdue tasks', icon: CircleAlert, color: 'text-cyan', action: 'tasks' as Screen, actionLabel: 'See follow-ups' },
-    { label: 'Recently updated', value: staffDocuments.filter((document) => {
-      const age = Date.now() - Date.parse(document.updatedAt ?? document.createdAt);
-      return age >= 0 && age <= 7 * 86_400_000;
-    }).length, compactLabel: 'Updated', note: 'Updated in the last 7 days', icon: CircleAlert, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'See recent updates' },
+    {
+      label: 'Recently updated', value: staffDocuments.filter((document) => {
+        const age = Date.now() - Date.parse(document.updatedAt ?? document.createdAt);
+        return age >= 0 && age <= 7 * 86_400_000;
+      }).length, compactLabel: 'Updated', note: 'Updated in the last 7 days', icon: CircleAlert, color: 'text-cyan', action: 'documents' as Screen, actionLabel: 'See recent updates'
+    },
   ];
   return <>
     {role === 'admin' && (
@@ -1502,68 +1507,68 @@ function DocumentsPanel({ adminStyle, documents, search, onSearch, onDrop, onDra
   onDownload: (document: DemoDocument) => void;
 }) {
   const uploadPanel = <Panel className={`overflow-hidden p-3 sm:p-6 ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/80 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : ''}`}>
-      <div className="mx-auto max-w-4xl">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-5 sm:gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-cyan/10 text-cyan"><FileUp className="size-5" /></span>
-            <div className="min-w-0">
-              <h2 className="font-semibold">Add documents</h2>
-              <p className="mt-0.5 text-xs text-muted">Choose files or drag them into the upload area.</p>
-            </div>
+    <div className="mx-auto max-w-4xl">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-5 sm:gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-cyan/10 text-cyan"><FileUp className="size-5" /></span>
+          <div className="min-w-0">
+            <h2 className="font-semibold">Add documents</h2>
+            <p className="mt-0.5 text-xs text-muted">Choose files or drag them into the upload area.</p>
           </div>
-          <Badge className="hidden sm:inline-flex" tone="neutral">Up to {MAX_DEMO_FILE_BYTES / 1024 / 1024} MB per file</Badge>
         </div>
-
-        <div
-          className={`rounded-2xl border-2 border-dashed px-3 py-4 text-center transition-colors sm:px-6 sm:py-8 ${dragOver ? 'border-cyan bg-cyan/10 ring-4 ring-cyan/10' : 'border-line/25 bg-bg/35 hover:border-cyan/50 hover:bg-cyan/[.025]'}`}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onDragLeave();
-          }}
-        >
-          <span className={`mx-auto grid size-10 place-items-center rounded-2xl transition-colors sm:size-12 ${dragOver ? 'bg-cyan text-white' : 'bg-cyan/10 text-cyan'}`}>
-            <FileUp className="size-5" />
-          </span>
-          <h3 className="mt-2 text-sm font-semibold">{dragOver ? 'Drop files to add them' : 'Choose files from your device'}</h3>
-          <p className="mx-auto mt-1 max-w-xl text-xs leading-5 text-muted">
-            PDFs, invoices, statements, receipts, payslips, photos, scans, and screenshots.
-          </p>
-          <div className="mt-3 hidden flex-wrap justify-center gap-1.5 sm:flex" aria-label="Supported file formats">
-            {['PDF · up to 200 pages', 'JPG', 'PNG', 'WebP', 'HEIC', 'TIFF', 'BMP'].map((format) => (
-              <span key={format} className="rounded-full border hairline bg-bg2/70 px-2.5 py-1 text-[10px] font-medium text-muted">{format}</span>
-            ))}
-          </div>
-          <Button className="mt-3 min-h-11 w-full px-5 sm:mt-4 sm:w-auto" icon={<Upload className="size-4" />} onClick={onBrowse}>Browse files</Button>
-          <p className="mt-2 text-[10px] text-muted">Select multiple files · up to {MAX_DEMO_FILE_BYTES / 1024 / 1024} MB each</p>
-        </div>
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(220px,.8fr)] sm:items-end">
-          <label className="block text-xs font-medium">
-            Document section
-            <select value={category} onChange={(event) => onCategoryChange(event.target.value as DemoCategory)} className="mt-1.5 block h-11 w-full rounded-xl border hairline bg-bg/60 px-3 text-base sm:text-sm">
-              {DEMO_CATEGORIES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-          </label>
-          <p className="hidden text-[10px] leading-4 text-muted sm:block sm:pb-1">
-            Files remain in this browser demo. PDF text and supported image/scanned-PDF OCR are processed locally; review every extracted value. No cloud AI or server upload is used.
-          </p>
-        </div>
-        <details className="mt-3 rounded-xl bg-bg/40 p-3 text-[10px] text-muted sm:hidden">
-          <summary className="cursor-pointer font-medium">Supported formats and privacy</summary>
-          <p className="mt-2 leading-4">PDF · JPG · PNG · WebP · HEIC · TIFF · BMP. Files stay in this browser demo. PDF text and supported image/scanned-PDF OCR are processed locally; review every extracted value. Nothing is sent to a server.</p>
-        </details>
-        {uploadError && <p role="alert" className="mt-3 rounded-xl border border-bad/20 bg-bad/5 px-3 py-2 text-xs text-bad">{uploadError}</p>}
+        <Badge className="hidden sm:inline-flex" tone="neutral">Up to {MAX_DEMO_FILE_BYTES / 1024 / 1024} MB per file</Badge>
       </div>
-    </Panel>;
+
+      <div
+        className={`rounded-2xl border-2 border-dashed px-3 py-4 text-center transition-colors sm:px-6 sm:py-8 ${dragOver ? 'border-cyan bg-cyan/10 ring-4 ring-cyan/10' : 'border-line/25 bg-bg/35 hover:border-cyan/50 hover:bg-cyan/[.025]'}`}
+        onDrop={onDrop}
+        onDragOver={onDragOver}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onDragLeave();
+        }}
+      >
+        <span className={`mx-auto grid size-10 place-items-center rounded-2xl transition-colors sm:size-12 ${dragOver ? 'bg-cyan text-white' : 'bg-cyan/10 text-cyan'}`}>
+          <FileUp className="size-5" />
+        </span>
+        <h3 className="mt-2 text-sm font-semibold">{dragOver ? 'Drop files to add them' : 'Choose files from your device'}</h3>
+        <p className="mx-auto mt-1 max-w-xl text-xs leading-5 text-muted">
+          PDFs, invoices, statements, receipts, payslips, photos, scans, and screenshots.
+        </p>
+        <div className="mt-3 hidden flex-wrap justify-center gap-1.5 sm:flex" aria-label="Supported file formats">
+          {['PDF · up to 200 pages', 'JPG', 'PNG', 'WebP', 'HEIC', 'TIFF', 'BMP'].map((format) => (
+            <span key={format} className="rounded-full border hairline bg-bg2/70 px-2.5 py-1 text-[10px] font-medium text-muted">{format}</span>
+          ))}
+        </div>
+        <Button className="mt-3 min-h-11 w-full px-5 sm:mt-4 sm:w-auto" icon={<Upload className="size-4" />} onClick={onBrowse}>Browse files</Button>
+        <p className="mt-2 text-[10px] text-muted">Select multiple files · up to {MAX_DEMO_FILE_BYTES / 1024 / 1024} MB each</p>
+      </div>
+
+      <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(220px,.8fr)] sm:items-end">
+        <label className="block text-xs font-medium">
+          Document section
+          <select value={category} onChange={(event) => onCategoryChange(event.target.value as DemoCategory)} className="mt-1.5 block h-11 w-full rounded-xl border hairline bg-bg/60 px-3 text-base sm:text-sm">
+            {DEMO_CATEGORIES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <p className="hidden text-[10px] leading-4 text-muted sm:block sm:pb-1">
+          Files remain in this browser demo. PDF text and supported image/scanned-PDF OCR are processed locally; review every extracted value. No cloud AI or server upload is used.
+        </p>
+      </div>
+      <details className="mt-3 rounded-xl bg-bg/40 p-3 text-[10px] text-muted sm:hidden">
+        <summary className="cursor-pointer font-medium">Supported formats and privacy</summary>
+        <p className="mt-2 leading-4">PDF · JPG · PNG · WebP · HEIC · TIFF · BMP. Files stay in this browser demo. PDF text and supported image/scanned-PDF OCR are processed locally; review every extracted value. Nothing is sent to a server.</p>
+      </details>
+      {uploadError && <p role="alert" className="mt-3 rounded-xl border border-bad/20 bg-bad/5 px-3 py-2 text-xs text-bad">{uploadError}</p>}
+    </div>
+  </Panel>;
   const registerPanel = <Panel className="overflow-hidden">
-      <div className="flex flex-wrap items-center gap-2 border-b hairline px-3 py-3 sm:gap-3 sm:px-5 sm:py-4"><div className="min-w-0 flex-1"><h2 className="font-semibold">Document register</h2><p className="mt-1 text-[11px] text-muted sm:text-xs">{documents.length} document{documents.length === 1 ? '' : 's'} in this session</p></div>
-        <label className="relative min-w-0 basis-full sm:flex-1 sm:basis-48 sm:max-w-64"><span className="sr-only">Search files or category</span><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search files or category" className="h-11 w-full rounded-lg border hairline bg-bg/60 pl-9 pr-3 text-base sm:h-9 sm:text-xs" /></label>
-        <Badge className="hidden sm:inline-flex"><Filter className="size-3" /> All clients</Badge>
-      </div>
-      <DocumentTable documents={documents} selectedId={selectedId} busyIds={busyIds} onSelect={onSelect} />
-      {documents.length === 0 && <p className="p-8 text-center text-sm text-muted">No matching documents. Add files above or clear your search.</p>}
-    </Panel>;
+    <div className="flex flex-wrap items-center gap-2 border-b hairline px-3 py-3 sm:gap-3 sm:px-5 sm:py-4"><div className="min-w-0 flex-1"><h2 className="font-semibold">Document register</h2><p className="mt-1 text-[11px] text-muted sm:text-xs">{documents.length} document{documents.length === 1 ? '' : 's'} in this session</p></div>
+      <label className="relative min-w-0 basis-full sm:flex-1 sm:basis-48 sm:max-w-64"><span className="sr-only">Search files or category</span><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search files or category" className="h-11 w-full rounded-lg border hairline bg-bg/60 pl-9 pr-3 text-base sm:h-9 sm:text-xs" /></label>
+      <Badge className="hidden sm:inline-flex"><Filter className="size-3" /> All clients</Badge>
+    </div>
+    <DocumentTable documents={documents} selectedId={selectedId} busyIds={busyIds} onSelect={onSelect} />
+    {documents.length === 0 && <p className="p-8 text-center text-sm text-muted">No matching documents. Add files above or clear your search.</p>}
+  </Panel>;
   return <div className="flex flex-col gap-5">
     <div className="order-2 md:order-1">
       <div className="md:hidden">
@@ -1666,33 +1671,33 @@ function AdminDocumentQueue({ documents, staffUsers, clientProfiles, onAssign, o
 
 function DocumentTable({ documents, selectedId, busyIds = [], onSelect, onDelete }: { documents: DemoDocument[]; selectedId?: string; busyIds?: string[]; onSelect?: (document: DemoDocument) => void; onDelete?: (document: DemoDocument) => void }) {
   return <>
-  <div className="md:hidden">
-    {documents.length > 0 && <ul className="divide-y divide-line/10">{documents.map((item) => <li key={item.id}>
-      <button type="button" onClick={() => onSelect?.(item)} className={`grid min-h-[72px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2.5 text-left transition-colors active:bg-ink/5 ${selectedId === item.id ? 'bg-cyan/[.04]' : ''}`}>
-        <span className="min-w-0"><span className="block truncate text-xs font-semibold">{item.name}</span><span className="mt-1 block truncate text-[10px] text-muted">{labelFor(item.category)} · {formatBytes(item.sizeBytes)} · {new Date(item.createdAt).toLocaleDateString()}</span></span>
-        <span className="row-span-2 flex max-w-[108px] flex-col items-end gap-1"><DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} /><span className="text-[10px] text-muted">{item.confidence > 0 ? `${Math.round(item.confidence * 100)}% confidence` : 'Review details'}</span></span>
-        <span className="min-w-0 truncate text-[9px] text-muted">{item.id}{item.pageCount ? ` · ${item.pageCount} pages` : ''}</span>
-      </button>
-    </li>)}</ul>}
-  </div>
-  <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-bg/40 text-muted"><tr><th className="px-5 py-3 font-medium">Document</th><th className="px-4 py-3 font-medium">Category</th><th className="px-4 py-3 font-medium">Received</th><th className="px-4 py-3 font-medium">Confidence</th><th className="px-4 py-3 font-medium">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
-    <tbody className="divide-y divide-line/10">{documents.map((item) => <tr key={item.id} className={`hover:bg-ink/[.025] ${selectedId === item.id ? 'bg-cyan/[.04]' : ''}`}>
-      <td className="px-5 py-3.5"><button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onSelect?.(item)}><span className="grid size-8 place-items-center rounded-lg bg-violet/10 text-violet"><FileText className="size-4" /></span><span><span className="block max-w-52 truncate font-medium">{item.name}</span><span className="mt-0.5 block text-[10px] text-muted">{formatBytes(item.sizeBytes)} · {item.id}</span>{item.deletedByRole === 'client' && <span className="mt-1 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Client deleted this</span>}</span></button></td>
-      <td className="px-4 py-3.5 text-muted">{labelFor(item.category)}</td><td className="px-4 py-3.5 text-muted">{new Date(item.createdAt).toLocaleDateString()}{item.pageCount ? ` · ${item.pageCount} pg` : ''}</td>
-      <td className="px-4 py-3.5">{item.confidence ? `${Math.round(item.confidence * 100)}%` : '—'}</td>
-      <td className="px-4 py-3.5"><span className="flex flex-col items-start gap-1">{item.deletedByRole === 'client' ? <span className="inline-flex items-center rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">Client deleted</span> : <DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} />}{busyIds.includes(item.id) && item.processingProgress ? <span className="text-[10px] text-muted">{item.processingProgress}%</span> : null}</span></td>
-      <td className="px-5 py-3.5 text-right whitespace-nowrap">
-        <div className="inline-flex items-center gap-2">
-          <button type="button" onClick={() => onSelect?.(item)} className="inline-flex items-center gap-1 font-medium text-cyan hover:underline">Review <ChevronRight className="size-3.5" /></button>
-          {onDelete && (
-            <button type="button" onClick={() => onDelete(item)} className="grid size-7 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete document permanently">
-              <Trash2 className="size-3.5" />
-            </button>
-          )}
-        </div>
-      </td>
-    </tr>)}</tbody>
-  </table></div>
+    <div className="md:hidden">
+      {documents.length > 0 && <ul className="divide-y divide-line/10">{documents.map((item) => <li key={item.id}>
+        <button type="button" onClick={() => onSelect?.(item)} className={`grid min-h-[72px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2.5 text-left transition-colors active:bg-ink/5 ${selectedId === item.id ? 'bg-cyan/[.04]' : ''}`}>
+          <span className="min-w-0"><span className="block truncate text-xs font-semibold">{item.name}</span><span className="mt-1 block truncate text-[10px] text-muted">{labelFor(item.category)} · {formatBytes(item.sizeBytes)} · {new Date(item.createdAt).toLocaleDateString()}</span></span>
+          <span className="row-span-2 flex max-w-[108px] flex-col items-end gap-1"><DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} /><span className="text-[10px] text-muted">{item.confidence > 0 ? `${Math.round(item.confidence * 100)}% confidence` : 'Review details'}</span></span>
+          <span className="min-w-0 truncate text-[9px] text-muted">{item.id}{item.pageCount ? ` · ${item.pageCount} pages` : ''}</span>
+        </button>
+      </li>)}</ul>}
+    </div>
+    <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-bg/40 text-muted"><tr><th className="px-5 py-3 font-medium">Document</th><th className="px-4 py-3 font-medium">Category</th><th className="px-4 py-3 font-medium">Received</th><th className="px-4 py-3 font-medium">Confidence</th><th className="px-4 py-3 font-medium">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
+      <tbody className="divide-y divide-line/10">{documents.map((item) => <tr key={item.id} className={`hover:bg-ink/[.025] ${selectedId === item.id ? 'bg-cyan/[.04]' : ''}`}>
+        <td className="px-5 py-3.5"><button type="button" className="flex items-center gap-2.5 text-left" onClick={() => onSelect?.(item)}><span className="grid size-8 place-items-center rounded-lg bg-violet/10 text-violet"><FileText className="size-4" /></span><span><span className="block max-w-52 truncate font-medium">{item.name}</span><span className="mt-0.5 block text-[10px] text-muted">{formatBytes(item.sizeBytes)} · {item.id}</span>{item.deletedByRole === 'client' && <span className="mt-1 inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Client deleted this</span>}</span></button></td>
+        <td className="px-4 py-3.5 text-muted">{labelFor(item.category)}</td><td className="px-4 py-3.5 text-muted">{new Date(item.createdAt).toLocaleDateString()}{item.pageCount ? ` · ${item.pageCount} pg` : ''}</td>
+        <td className="px-4 py-3.5">{item.confidence ? `${Math.round(item.confidence * 100)}%` : '—'}</td>
+        <td className="px-4 py-3.5"><span className="flex flex-col items-start gap-1">{item.deletedByRole === 'client' ? <span className="inline-flex items-center rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">Client deleted</span> : <DocStatus status={busyIds.includes(item.id) ? 'processing' : item.status} />}{busyIds.includes(item.id) && item.processingProgress ? <span className="text-[10px] text-muted">{item.processingProgress}%</span> : null}</span></td>
+        <td className="px-5 py-3.5 text-right whitespace-nowrap">
+          <div className="inline-flex items-center gap-2">
+            <button type="button" onClick={() => onSelect?.(item)} className="inline-flex items-center gap-1 font-medium text-cyan hover:underline">Review <ChevronRight className="size-3.5" /></button>
+            {onDelete && (
+              <button type="button" onClick={() => onDelete(item)} className="grid size-7 place-items-center rounded-lg border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete document permanently">
+                <Trash2 className="size-3.5" />
+              </button>
+            )}
+          </div>
+        </td>
+      </tr>)}</tbody>
+    </table></div>
   </>;
 }
 
@@ -1871,12 +1876,12 @@ function ClientUploadsPanel({
   const pageCount = Math.max(1, Math.ceil(sortedDocuments.length / pageSize));
   const pageRows = sortedDocuments.slice(page * pageSize, (page + 1) * pageSize);
   const sectionCounts = [{ id: 'all' as const, label: 'All uploads', count: trackedDocuments.length },
-    ...CLIENT_DOCUMENT_SECTIONS.map((section) => ({
-      id: section.id,
-      label: section.label,
-      description: section.description,
-      count: documentsInClientSection(trackedDocuments, section.id).length,
-    }))];
+  ...CLIENT_DOCUMENT_SECTIONS.map((section) => ({
+    id: section.id,
+    label: section.label,
+    description: section.description,
+    count: documentsInClientSection(trackedDocuments, section.id).length,
+  }))];
   const panelClass = adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : '';
 
   // Helpers for exact Given Date, Accounting Month Period, and Missing Requirements
@@ -2305,9 +2310,8 @@ function ClientUploadsPanel({
                   clientauth/{clientFolderCode}/{activeCalendarYear}/Accounting/{String(resolvedExportMonth).padStart(2, '0')}/00_CSV
                 </span>
                 {readyBookingCount !== null && (
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    readyBookingCount > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'
-                  }`}>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${readyBookingCount > 0 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'
+                    }`}>
                     {readyBookingCount} ready_for_export
                   </span>
                 )}
@@ -2350,11 +2354,10 @@ function ClientUploadsPanel({
           </div>
 
           {datevExportFeedback && (
-            <div className={`rounded-lg border px-3 py-2 text-xs ${
-              datevExportFeedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-rose-200 bg-rose-50 text-rose-900'
-            }`}>
+            <div className={`rounded-lg border px-3 py-2 text-xs ${datevExportFeedback.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}>
               <p className="font-semibold">{datevExportFeedback.message}</p>
               {datevExportFeedback.filenames && datevExportFeedback.filenames.length > 0 && (
                 <p className="mt-1 font-mono text-[10px]">{datevExportFeedback.filenames.join(' · ')}</p>
@@ -2415,11 +2418,10 @@ function ClientUploadsPanel({
                   setTimelineMode('month');
                   updateUploadParam('uploadsWeek', 'all');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
-                  timelineMode === 'month'
-                    ? 'bg-white text-[#0B7F99] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${timelineMode === 'month'
+                  ? 'bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 <Calendar className="size-3.5" />
                 <span>Monthly (12 Mo)</span>
@@ -2430,11 +2432,10 @@ function ClientUploadsPanel({
                   setTimelineMode('week');
                   updateUploadParam('uploadsMonth', 'all');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${
-                  timelineMode === 'week'
-                    ? 'bg-white text-[#0B7F99] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg transition-all ${timelineMode === 'week'
+                  ? 'bg-white text-[#0B7F99] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 <Clock3 className="size-3.5" />
                 <span>Weekly (CW / KW)</span>
@@ -2458,11 +2459,10 @@ function ClientUploadsPanel({
               <button
                 type="button"
                 onClick={() => setWeeklyOnlyWithDocs((prev) => !prev)}
-                className={`h-8 px-2.5 rounded-xl border text-xs font-bold transition ${
-                  weeklyOnlyWithDocs
-                    ? 'border-[#0B7F99] bg-sky-50 text-[#0B7F99]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                }`}
+                className={`h-8 px-2.5 rounded-xl border text-xs font-bold transition ${weeklyOnlyWithDocs
+                  ? 'border-[#0B7F99] bg-sky-50 text-[#0B7F99]'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
               >
                 {weeklyOnlyWithDocs ? 'Active Weeks Only' : 'All 52 Weeks'}
               </button>
@@ -2501,11 +2501,10 @@ function ClientUploadsPanel({
                 key={chip.id}
                 type="button"
                 onClick={() => updateUploadParam('uploadsRecent', isSelected && chip.id !== 'all' ? 'all' : chip.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#0B7F99] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 border border-slate-200/60'
-                }`}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer ${isSelected
+                  ? 'bg-[#0B7F99] text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200/80 border border-slate-200/60'
+                  }`}
               >
                 {chip.label}
               </button>
@@ -2519,11 +2518,10 @@ function ClientUploadsPanel({
             <button
               type="button"
               onClick={() => updateUploadParam('uploadsMonth', 'all')}
-              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[110px] snap-start transition-all cursor-pointer ${
-                requestedMonth === 'all'
-                  ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                  : 'border-slate-200 hover:bg-slate-50'
-              }`}
+              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[110px] snap-start transition-all cursor-pointer ${requestedMonth === 'all'
+                ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                : 'border-slate-200 hover:bg-slate-50'
+                }`}
             >
               <span className="block text-[11px] font-bold text-slate-800">All Months</span>
               <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
@@ -2539,15 +2537,14 @@ function ClientUploadsPanel({
                   key={m.monthKey}
                   type="button"
                   onClick={() => updateUploadParam('uploadsMonth', isSelected ? 'all' : m.monthKey)}
-                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[125px] snap-start transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                      : m.actionsCount > 0
+                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[125px] snap-start transition-all cursor-pointer ${isSelected
+                    ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                    : m.actionsCount > 0
                       ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
                       : m.count > 0
-                      ? 'border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50'
-                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
-                  }`}
+                        ? 'border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50'
+                        : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                    }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[11px] font-bold text-slate-900">{m.monthLabel}</span>
@@ -2583,11 +2580,10 @@ function ClientUploadsPanel({
             <button
               type="button"
               onClick={() => updateUploadParam('uploadsWeek', 'all')}
-              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[120px] snap-start transition-all cursor-pointer ${
-                requestedWeek === 'all'
-                  ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                  : 'border-slate-200 hover:bg-slate-50'
-              }`}
+              className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[120px] snap-start transition-all cursor-pointer ${requestedWeek === 'all'
+                ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                : 'border-slate-200 hover:bg-slate-50'
+                }`}
             >
               <span className="block text-[11px] font-bold text-slate-800">All Weeks</span>
               <span className="block text-sm font-black text-slate-900 mt-0.5">{clientDocs.length} files</span>
@@ -2603,15 +2599,14 @@ function ClientUploadsPanel({
                   key={w.weekKey}
                   type="button"
                   onClick={() => updateUploadParam('uploadsWeek', isSelected ? 'all' : w.weekKey)}
-                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[145px] snap-start transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
-                      : w.actionsCount > 0
+                  className={`shrink-0 rounded-xl border p-2.5 text-left min-w-[145px] snap-start transition-all cursor-pointer ${isSelected
+                    ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20'
+                    : w.actionsCount > 0
                       ? 'border-rose-300 bg-rose-50/40 hover:bg-rose-50'
                       : w.count > 0
-                      ? 'border-indigo-200 bg-indigo-50/30 hover:bg-indigo-50'
-                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
-                  }`}
+                        ? 'border-indigo-200 bg-indigo-50/30 hover:bg-indigo-50'
+                        : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/70'
+                    }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[11px] font-bold text-slate-900">{w.weekLabel}</span>
@@ -2794,9 +2789,8 @@ function ClientUploadsPanel({
                 key={section.id}
                 type="button"
                 onClick={() => updateUploadParam('uploadsCategory', isSelected ? 'all' : section.id)}
-                className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
-                  isSelected ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20' : 'border-slate-200 bg-white hover:bg-slate-50 shadow-2xs'
-                }`}
+                className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${isSelected ? 'border-[#0B7F99] bg-[#0B7F99]/10 ring-2 ring-[#0B7F99]/20' : 'border-slate-200 bg-white hover:bg-slate-50 shadow-2xs'
+                  }`}
               >
                 <span className="block truncate text-[11px] font-bold text-slate-700">{section.label}</span>
                 <span className="mt-1 block text-lg font-black text-slate-900">{count} files</span>
@@ -2971,11 +2965,10 @@ function ClientUploadsPanel({
                       key={chip.id}
                       type="button"
                       onClick={() => updateUploadParam('uploadsRecent', chip.id)}
-                      className={`h-9 px-2.5 rounded-xl border text-xs font-bold transition ${
-                        requestedRecent === chip.id
-                          ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
+                      className={`h-9 px-2.5 rounded-xl border text-xs font-bold transition ${requestedRecent === chip.id
+                        ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
                     >
                       {chip.label}
                     </button>
@@ -3047,108 +3040,108 @@ function ClientUploadsPanel({
       </div>
       {pageRows.length ? <>
         <ul className="grid gap-2.5 p-3 md:hidden">
-        {pageRows.map((item) => {
-          const client = item.clientId
-            ? demoClientIdentityById(item.clientId) ?? clientProfiles.find((profile) => profile.email === item.clientId)
-            : undefined;
-          const assignedStaff = staffUsers.find((staff) =>
-            staff.id === item.assignedStaffId || staff.name === item.assignedStaffId || staff.loginName === item.assignedStaffId,
-          );
-          const assignmentValue = assignedStaff?.id ?? '';
-          const period = getDocPeriodLabel(item);
-          const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
-          const parsed = parseWarningIssues(rawWarn);
-          const isClientDeleted = item.deletedByRole === 'client';
-          const isActionRequired = !isClientDeleted && item.status !== 'approved';
+          {pageRows.map((item) => {
+            const client = item.clientId
+              ? demoClientIdentityById(item.clientId) ?? clientProfiles.find((profile) => profile.email === item.clientId)
+              : undefined;
+            const assignedStaff = staffUsers.find((staff) =>
+              staff.id === item.assignedStaffId || staff.name === item.assignedStaffId || staff.loginName === item.assignedStaffId,
+            );
+            const assignmentValue = assignedStaff?.id ?? '';
+            const period = getDocPeriodLabel(item);
+            const rawWarn = item.clientRequest?.reason || item.validationWarnings?.[0] || item.note;
+            const parsed = parseWarningIssues(rawWarn);
+            const isClientDeleted = item.deletedByRole === 'client';
+            const isActionRequired = !isClientDeleted && item.status !== 'approved';
 
-          return <li key={item.id} className={`min-w-0 rounded-2xl border p-3.5 shadow-sm space-y-2.5 ${isClientDeleted ? 'border-blue-200 bg-blue-50/40' : 'hairline bg-bg2'}`}>
-            <div className="flex min-w-0 items-start gap-2">
-              <FileText className={`mt-0.5 size-4 shrink-0 ${isClientDeleted ? 'text-blue-600' : 'text-cyan'}`} />
-              <div className="min-w-0 flex-1">
-                <p className="line-clamp-2 break-words text-sm font-bold leading-5 text-ink" title={item.name}>{item.name}</p>
-                <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
-                {isClientDeleted && (
-                  <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-100/80 px-2 py-0.5 text-[11px] font-bold text-blue-800">
-                    Client deleted this{item.deletedAt ? ` · ${formatExactDate(item.deletedAt)}` : ''}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-2 py-0.5 text-[10px]">
-                  📅 {period.full} ({period.label})
-                </span>
-                <span className="inline-flex items-center gap-1 rounded bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 text-[10px]">
-                  📆 {getDocWeekLabel(item).label}
-                </span>
-                {isDateInRecentPreset(item.createdAt, '24h') && (
-                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 text-amber-900 font-black px-1.5 py-0.5 text-[9px]">
-                    ⚡ 24h
-                  </span>
-                )}
-                <span className="text-[10px] text-muted">Given: {formatExactDate(item.createdAt)}</span>
-              </div>
-              <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
-            </div>
-
-            {/* What is needed / status */}
-            {isClientDeleted ? (
-              <div className="rounded-xl border border-blue-200 bg-blue-50 p-2.5 text-xs space-y-0.5">
-                <p className="font-bold text-blue-800">Client deleted this</p>
-                <p className="text-[11px] text-blue-700">
-                  Removed on client portal{item.deletedBy ? ` by ${item.deletedBy}` : ''}{item.deletedAt ? ` (${formatExactDate(item.deletedAt)})` : ''}.
-                </p>
-              </div>
-            ) : isActionRequired ? (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs space-y-1">
-                <div className="flex items-center gap-1.5 font-bold text-rose-800 text-[11px]">
-                  <AlertTriangle className="size-3.5 text-rose-600" />
-                  <span>{item.status === 'review' ? 'Staff Review Needed' : 'Action Required'}</span>
+            return <li key={item.id} className={`min-w-0 rounded-2xl border p-3.5 shadow-sm space-y-2.5 ${isClientDeleted ? 'border-blue-200 bg-blue-50/40' : 'hairline bg-bg2'}`}>
+              <div className="flex min-w-0 items-start gap-2">
+                <FileText className={`mt-0.5 size-4 shrink-0 ${isClientDeleted ? 'text-blue-600' : 'text-cyan'}`} />
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-2 break-words text-sm font-bold leading-5 text-ink" title={item.name}>{item.name}</p>
+                  <p className="mt-0.5 truncate text-xs text-ink/80">{client?.name ?? 'Client not identified'} · {client?.email ?? item.clientId ?? 'No client account'}</p>
+                  {isClientDeleted && (
+                    <p className="mt-1 inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-100/80 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                      Client deleted this{item.deletedAt ? ` · ${formatExactDate(item.deletedAt)}` : ''}
+                    </p>
+                  )}
                 </div>
-                {parsed.missingFields.length > 0 && (
-                  <p className="text-[10px] font-bold text-rose-900">
-                    Missing: {parsed.missingFields.join(', ')}
-                  </p>
-                )}
-                {parsed.cleanMessage && (
-                  <p className="text-[10px] text-rose-800">
-                    {parsed.cleanMessage}
-                  </p>
-                )}
               </div>
-            ) : (
-              <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
-                <CheckCircle2 className="size-3.5 text-emerald-600" />
-                <span>Approved & Export Ready</span>
-              </div>
-            )}
 
-            <p className="text-xs leading-5 text-muted">{labelFor(item.category)} · {(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
-            {(item.fields.counterparty || item.fields.grossAmount) && <p className="truncate text-xs text-muted">{[item.fields.counterparty, item.fields.grossAmount && `${item.fields.grossAmount} ${item.currency ?? 'EUR'}`].filter(Boolean).join(' · ')}</p>}
-            {item.clientNote && <p className="line-clamp-2 text-xs text-muted"><span className="font-medium">Client note:</span> {item.clientNote}</p>}
+              <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1 rounded bg-sky-100 text-sky-800 font-bold px-2 py-0.5 text-[10px]">
+                    📅 {period.full} ({period.label})
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 text-[10px]">
+                    📆 {getDocWeekLabel(item).label}
+                  </span>
+                  {isDateInRecentPreset(item.createdAt, '24h') && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 text-amber-900 font-black px-1.5 py-0.5 text-[9px]">
+                      ⚡ 24h
+                    </span>
+                  )}
+                  <span className="text-[10px] text-muted">Given: {formatExactDate(item.createdAt)}</span>
+                </div>
+                <UploadMoreActions item={item} reviewDisabled={!adminStyle && item.clientSaved === false} onOpenReview={onOpenReview} onTrackClient={(clientId) => updateUploadParam('uploadsClient', clientId)} />
+              </div>
 
-            <div className="grid min-w-0 gap-2 border-t hairline pt-2.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-cyan/10 text-xs font-semibold text-cyan">{(assignedStaff?.name ?? 'T').split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase()}</span>
-                {adminStyle ? <select id={`upload-assignee-${item.id}`} aria-label={`Assign ${item.name} to staff`} value={assignmentValue} onChange={(event) => onAssign(item.id, event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
-                  <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
-                </select> : <span className="min-w-0 flex-1 truncate text-xs text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
+              {/* What is needed / status */}
+              {isClientDeleted ? (
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-2.5 text-xs space-y-0.5">
+                  <p className="font-bold text-blue-800">Client deleted this</p>
+                  <p className="text-[11px] text-blue-700">
+                    Removed on client portal{item.deletedBy ? ` by ${item.deletedBy}` : ''}{item.deletedAt ? ` (${formatExactDate(item.deletedAt)})` : ''}.
+                  </p>
+                </div>
+              ) : isActionRequired ? (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-rose-800 text-[11px]">
+                    <AlertTriangle className="size-3.5 text-rose-600" />
+                    <span>{item.status === 'review' ? 'Staff Review Needed' : 'Action Required'}</span>
+                  </div>
+                  {parsed.missingFields.length > 0 && (
+                    <p className="text-[10px] font-bold text-rose-900">
+                      Missing: {parsed.missingFields.join(', ')}
+                    </p>
+                  )}
+                  {parsed.cleanMessage && (
+                    <p className="text-[10px] text-rose-800">
+                      {parsed.cleanMessage}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">
+                  <CheckCircle2 className="size-3.5 text-emerald-600" />
+                  <span>Approved & Export Ready</span>
+                </div>
+              )}
+
+              <p className="text-xs leading-5 text-muted">{labelFor(item.category)} · {(item.name.split('.').pop() ?? 'file').toUpperCase()} · {formatBytes(item.sizeBytes)}{item.fields.reference ? ` · Ref ${item.fields.reference}` : ''}</p>
+              {(item.fields.counterparty || item.fields.grossAmount) && <p className="truncate text-xs text-muted">{[item.fields.counterparty, item.fields.grossAmount && `${item.fields.grossAmount} ${item.currency ?? 'EUR'}`].filter(Boolean).join(' · ')}</p>}
+              {item.clientNote && <p className="line-clamp-2 text-xs text-muted"><span className="font-medium">Client note:</span> {item.clientNote}</p>}
+
+              <div className="grid min-w-0 gap-2 border-t hairline pt-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-full bg-cyan/10 text-xs font-semibold text-cyan">{(assignedStaff?.name ?? 'T').split(/\s+/).map((part: string) => part[0]).join('').slice(0, 2).toUpperCase()}</span>
+                  {adminStyle ? <select id={`upload-assignee-${item.id}`} aria-label={`Assign ${item.name} to staff`} value={assignmentValue} onChange={(event) => onAssign(item.id, event.target.value)} className="h-10 min-w-0 flex-1 rounded-lg border hairline bg-bg2 px-2 text-xs text-ink focus-visible:outline-2 focus-visible:outline-cyan">
+                    <option value="">Unassigned</option>{staffUsers.map((staff) => <option key={staff.id} value={staff.id}>{staff.name}</option>)}
+                  </select> : <span className="min-w-0 flex-1 truncate text-xs text-ink/80">{assignedStaff?.name ?? 'Team queue'}</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button className="min-h-10 flex-1 px-3 text-xs font-bold" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>
+                    {!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}
+                  </Button>
+                  {adminStyle && (
+                    <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-10 place-items-center rounded-xl border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
+                      <Trash2 className="size-4" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Button className="min-h-10 flex-1 px-3 text-xs font-bold" variant={adminStyle && isActionRequired ? 'primary' : 'outline'} disabled={!adminStyle && item.clientSaved === false} title={!adminStyle && item.clientSaved === false ? 'Available after the client saves the document details' : undefined} onClick={() => onOpenReview(item)}>
-                  {!adminStyle && item.clientSaved === false ? 'Awaiting client submission' : item.status === 'approved' ? 'View details' : item.status === 'processing' ? 'View progress' : 'Process document'}
-                </Button>
-                {adminStyle && (
-                  <button type="button" onClick={() => handleDeleteClientDoc(item)} className="grid size-10 place-items-center rounded-xl border hairline text-muted hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 transition" title="Delete file permanently (Admin)">
-                    <Trash2 className="size-4" />
-                  </button>
-                )}
-              </div>
-            </div>
-          </li>;
-        })}
+            </li>;
+          })}
         </ul>
         <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[1040px] table-fixed text-left text-sm">
@@ -3372,17 +3365,15 @@ function UploadCategoryChips({
             aria-selected={isSelected}
             aria-label={`${section.label}${section.description ? `: ${section.description}` : ''}. ${section.count} uploads`}
             onClick={() => onSelect(section.id)}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer select-none ${
-              isSelected
-                ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs font-bold'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 shadow-2xs'
-            }`}
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition cursor-pointer select-none ${isSelected
+              ? 'border-[#0B7F99] bg-[#0B7F99] text-white shadow-xs font-bold'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 shadow-2xs'
+              }`}
           >
             <span>{section.label}</span>
             <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
-                isSelected ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-700'
-              }`}
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${isSelected ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-700'
+                }`}
             >
               {section.count}
             </span>
@@ -3490,72 +3481,72 @@ function ReviewPanel({ adminStyle, documents, selected, onSelect, onUpdate, onAp
       </Panel>)}
     </div>}
     <div className="grid min-w-0 gap-4 xl:grid-cols-[300px_minmax(0,1fr)] xl:gap-5">
-    <Panel className={`min-w-0 h-fit overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/85 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : ''}`}>
-      <div className="border-b hairline px-4 py-4"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold">Review queue</h2><Badge tone={documents.length ? 'warn' : 'ok'}>{documents.length} open</Badge></div><p className="mt-1 text-xs text-muted">Select a document to verify its details.</p><div className="relative mt-3"><Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><Input value={queueSearch} onChange={(event) => setQueueSearch(event.target.value)} placeholder="Search documents or clients" aria-label="Search review queue" className="min-h-11 ps-9" /></div></div>
-      {queueDocuments.length ? <ul className="divide-y divide-line/10 xl:max-h-[440px] xl:overflow-y-auto">{queueDocuments.map((item) => {
-        const client = demoClientIdentityById(item.clientId);
-        return <li key={item.id}>
-          <button type="button" onClick={() => onSelect(item.id)} aria-current={current?.id === item.id ? 'true' : undefined} className={`relative grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-ink/5 sm:px-4 ${current?.id === item.id ? (adminStyle ? 'bg-blue-50/80' : 'bg-cyan/5') : ''}`}>
-            {current?.id === item.id && adminStyle && <span className="absolute inset-y-2 start-0 w-0.5 rounded-full bg-blue-600" />}
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-cyan/10 text-cyan"><FileText className="size-4" /></span>
-              <span className="min-w-0">
-                <span className="block truncate text-xs font-semibold">{item.name}</span>
-                <span className="mt-0.5 block truncate text-[10px] text-muted">{client?.name ?? item.clientId ?? 'Client not identified'} · {labelFor(item.category)}</span>
+      <Panel className={`min-w-0 h-fit overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/85 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)]' : ''}`}>
+        <div className="border-b hairline px-4 py-4"><div className="flex items-center justify-between gap-2"><h2 className="font-semibold">Review queue</h2><Badge tone={documents.length ? 'warn' : 'ok'}>{documents.length} open</Badge></div><p className="mt-1 text-xs text-muted">Select a document to verify its details.</p><div className="relative mt-3"><Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted" /><Input value={queueSearch} onChange={(event) => setQueueSearch(event.target.value)} placeholder="Search documents or clients" aria-label="Search review queue" className="min-h-11 ps-9" /></div></div>
+        {queueDocuments.length ? <ul className="divide-y divide-line/10 xl:max-h-[440px] xl:overflow-y-auto">{queueDocuments.map((item) => {
+          const client = demoClientIdentityById(item.clientId);
+          return <li key={item.id}>
+            <button type="button" onClick={() => onSelect(item.id)} aria-current={current?.id === item.id ? 'true' : undefined} className={`relative grid min-h-[68px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2.5 text-left transition-colors hover:bg-ink/5 sm:px-4 ${current?.id === item.id ? (adminStyle ? 'bg-blue-50/80' : 'bg-cyan/5') : ''}`}>
+              {current?.id === item.id && adminStyle && <span className="absolute inset-y-2 start-0 w-0.5 rounded-full bg-blue-600" />}
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-cyan/10 text-cyan"><FileText className="size-4" /></span>
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-semibold">{item.name}</span>
+                  <span className="mt-0.5 block truncate text-[10px] text-muted">{client?.name ?? item.clientId ?? 'Client not identified'} · {labelFor(item.category)}</span>
+                </span>
               </span>
-            </span>
-            <span className="flex min-w-0 flex-col items-end gap-1">
-              <DocStatus status={item.status} />
-              <span className={`text-[10px] font-semibold tabular-nums ${item.confidence < 0.8 ? 'text-amber-700' : 'text-emerald-700'}`}>{Math.round(item.confidence * 100)}% confidence</span>
-            </span>
-          </button>
-        </li>;
-      })}</ul>
-        : <div className="p-5 text-center"><CheckCircle2 className="mx-auto size-6 text-green" /><p className="mt-2 text-xs text-muted">No client uploads are waiting for review.</p><Button size="sm" className="mt-3" onClick={() => onNavigate('uploads')}>View client uploads</Button></div>}
-      <details className="border-t hairline p-3 sm:p-4"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-medium [&::-webkit-details-marker]:hidden"><ShieldCheck className="size-4 text-cyan" />Review checklist</summary><p className="mt-2 pl-6 text-[11px] leading-4 text-muted">Verify the original, check extracted values and resolve every validation warning before approval.</p></details>
-    </Panel>
-    {current ? <Panel className={`min-w-0 overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : ''}`}>
-          <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'UPLOADED'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)} · Confidence {Math.round(current.confidence * 100)}%</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
-      {adminStyle && <div className="grid grid-cols-3 border-b hairline bg-slate-50/70 px-3 py-3 text-center sm:px-5">{[['01', 'Verify document'], ['02', 'Check extracted fields'], ['03', 'Choose an action']].map(([step, label], index) => <div key={step} className={`flex items-center justify-center gap-1.5 text-[9px] sm:gap-2 sm:text-[11px] ${index === 0 ? 'font-semibold text-blue-700' : 'text-slate-500'}`}><span className={`grid size-5 shrink-0 place-items-center rounded-full text-[9px] ${index === 0 ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{step}</span><span className="hidden sm:inline">{label}</span></div>)}</div>}
-      <div className="grid gap-4 p-3 sm:gap-5 sm:p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div>
-          <div className="mb-4 lg:hidden"><OriginalPreview document={current} url={originalUrl} /></div>
-          <div className={`mb-4 rounded-xl border p-3 text-xs leading-5 ${adminStyle ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-warn/20 bg-warn/5 text-muted'}`}><CircleAlert className={`mr-1.5 inline size-4 align-[-3px] ${adminStyle ? 'text-amber-600' : 'text-warn'}`} />{current.sample ? 'Illustrative sample values for this walkthrough.' : current.extractedText ? current.note : current.note ?? 'No extracted text is available.'} Verify every value against the original before approval.</div>
-          {current.clientNote && <div className="mb-4 rounded-xl border border-[#e8e2d2] bg-[#faf9f6] p-3 text-xs leading-5 text-[#0f1f3d]"><p className="font-semibold">Client note</p><p className="mt-1">{current.clientNote}</p></div>}
-          {current.clientRequest?.response && <div className="mb-4 rounded-xl border border-violet-200 bg-violet-50/80 p-3 text-xs leading-5 text-violet-950"><p className="font-semibold">Client response · pending staff review</p><p className="mt-1">{current.clientRequest.response}</p></div>}
-          <section className={`rounded-2xl border p-3 sm:p-4 ${adminStyle ? 'border-slate-200/80 bg-white' : 'hairline bg-bg/20'}`}>
-            <div className="mb-3 flex items-center gap-2"><span className={`grid size-7 place-items-center rounded-lg ${adminStyle ? 'bg-blue-50 text-blue-700' : 'bg-cyan/10 text-cyan'}`}><FileText className="size-3.5" /></span><div><h3 className="text-xs font-semibold">Extracted document details</h3><p className="text-[10px] text-muted">Edit any value that does not match the original.</p></div></div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <ReviewField label="Document date" value={current.fields.documentDate} onChange={(value) => onUpdate(current.id, 'documentDate', value)} type="date" />
-            <ReviewField label="Supplier / customer / bank" value={current.fields.counterparty} onChange={(value) => onUpdate(current.id, 'counterparty', value)} />
-            <ReviewField label="Document / transaction reference" value={current.fields.reference} onChange={(value) => onUpdate(current.id, 'reference', value)} />
-            <ReviewField label="Description" value={current.fields.description} onChange={(value) => onUpdate(current.id, 'description', value)} />
-            <ReviewField label="Net amount (€)" value={current.fields.netAmount} onChange={(value) => onUpdate(current.id, 'netAmount', value)} type="number" />
-            <ReviewField label="VAT rate (%)" value={current.fields.vatRate} onChange={(value) => onUpdate(current.id, 'vatRate', value)} type="number" />
-            <ReviewField label="VAT amount (€)" value={current.fields.vatAmount} onChange={(value) => onUpdate(current.id, 'vatAmount', value)} type="number" />
-            <ReviewField label="Gross amount (€)" value={current.fields.grossAmount} onChange={(value) => onUpdate(current.id, 'grossAmount', value)} type="number" />
-            <ReviewField label="SKR03 debit account" value={current.fields.debitAccount} onChange={(value) => onUpdate(current.id, 'debitAccount', value)} />
-            <ReviewField label="SKR03 credit account" value={current.fields.creditAccount} onChange={(value) => onUpdate(current.id, 'creditAccount', value)} />
+              <span className="flex min-w-0 flex-col items-end gap-1">
+                <DocStatus status={item.status} />
+                <span className={`text-[10px] font-semibold tabular-nums ${item.confidence < 0.8 ? 'text-amber-700' : 'text-emerald-700'}`}>{Math.round(item.confidence * 100)}% confidence</span>
+              </span>
+            </button>
+          </li>;
+        })}</ul>
+          : <div className="p-5 text-center"><CheckCircle2 className="mx-auto size-6 text-green" /><p className="mt-2 text-xs text-muted">No client uploads are waiting for review.</p><Button size="sm" className="mt-3" onClick={() => onNavigate('uploads')}>View client uploads</Button></div>}
+        <details className="border-t hairline p-3 sm:p-4"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-medium [&::-webkit-details-marker]:hidden"><ShieldCheck className="size-4 text-cyan" />Review checklist</summary><p className="mt-2 pl-6 text-[11px] leading-4 text-muted">Verify the original, check extracted values and resolve every validation warning before approval.</p></details>
+      </Panel>
+      {current ? <Panel className={`min-w-0 overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : ''}`}>
+        <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'UPLOADED'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)} · Confidence {Math.round(current.confidence * 100)}%</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
+        {adminStyle && <div className="grid grid-cols-3 border-b hairline bg-slate-50/70 px-3 py-3 text-center sm:px-5">{[['01', 'Verify document'], ['02', 'Check extracted fields'], ['03', 'Choose an action']].map(([step, label], index) => <div key={step} className={`flex items-center justify-center gap-1.5 text-[9px] sm:gap-2 sm:text-[11px] ${index === 0 ? 'font-semibold text-blue-700' : 'text-slate-500'}`}><span className={`grid size-5 shrink-0 place-items-center rounded-full text-[9px] ${index === 0 ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{step}</span><span className="hidden sm:inline">{label}</span></div>)}</div>}
+        <div className="grid gap-4 p-3 sm:gap-5 sm:p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div>
+            <div className="mb-4 lg:hidden"><OriginalPreview document={current} url={originalUrl} /></div>
+            <div className={`mb-4 rounded-xl border p-3 text-xs leading-5 ${adminStyle ? 'border-amber-200 bg-amber-50/80 text-amber-900' : 'border-warn/20 bg-warn/5 text-muted'}`}><CircleAlert className={`mr-1.5 inline size-4 align-[-3px] ${adminStyle ? 'text-amber-600' : 'text-warn'}`} />{current.sample ? 'Illustrative sample values for this walkthrough.' : current.extractedText ? current.note : current.note ?? 'No extracted text is available.'} Verify every value against the original before approval.</div>
+            {current.clientNote && <div className="mb-4 rounded-xl border border-[#e8e2d2] bg-[#faf9f6] p-3 text-xs leading-5 text-[#0f1f3d]"><p className="font-semibold">Client note</p><p className="mt-1">{current.clientNote}</p></div>}
+            {current.clientRequest?.response && <div className="mb-4 rounded-xl border border-violet-200 bg-violet-50/80 p-3 text-xs leading-5 text-violet-950"><p className="font-semibold">Client response · pending staff review</p><p className="mt-1">{current.clientRequest.response}</p></div>}
+            <section className={`rounded-2xl border p-3 sm:p-4 ${adminStyle ? 'border-slate-200/80 bg-white' : 'hairline bg-bg/20'}`}>
+              <div className="mb-3 flex items-center gap-2"><span className={`grid size-7 place-items-center rounded-lg ${adminStyle ? 'bg-blue-50 text-blue-700' : 'bg-cyan/10 text-cyan'}`}><FileText className="size-3.5" /></span><div><h3 className="text-xs font-semibold">Extracted document details</h3><p className="text-[10px] text-muted">Edit any value that does not match the original.</p></div></div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <ReviewField label="Document date" value={current.fields.documentDate} onChange={(value) => onUpdate(current.id, 'documentDate', value)} type="date" />
+                <ReviewField label="Supplier / customer / bank" value={current.fields.counterparty} onChange={(value) => onUpdate(current.id, 'counterparty', value)} />
+                <ReviewField label="Document / transaction reference" value={current.fields.reference} onChange={(value) => onUpdate(current.id, 'reference', value)} />
+                <ReviewField label="Description" value={current.fields.description} onChange={(value) => onUpdate(current.id, 'description', value)} />
+                <ReviewField label="Net amount (€)" value={current.fields.netAmount} onChange={(value) => onUpdate(current.id, 'netAmount', value)} type="number" />
+                <ReviewField label="VAT rate (%)" value={current.fields.vatRate} onChange={(value) => onUpdate(current.id, 'vatRate', value)} type="number" />
+                <ReviewField label="VAT amount (€)" value={current.fields.vatAmount} onChange={(value) => onUpdate(current.id, 'vatAmount', value)} type="number" />
+                <ReviewField label="Gross amount (€)" value={current.fields.grossAmount} onChange={(value) => onUpdate(current.id, 'grossAmount', value)} type="number" />
+                <ReviewField label="SKR03 debit account" value={current.fields.debitAccount} onChange={(value) => onUpdate(current.id, 'debitAccount', value)} />
+                <ReviewField label="SKR03 credit account" value={current.fields.creditAccount} onChange={(value) => onUpdate(current.id, 'creditAccount', value)} />
+              </div>
+              {(issues.length > 0 || current.validationWarnings?.length) && <div role="alert" className="mt-4 rounded-lg border border-warn/20 bg-warn/5 p-3"><p className="text-xs font-semibold text-warn">Validation checks · manual review</p><ul className="mt-1 list-inside list-disc text-[11px] text-muted">{[...issues, ...(current.validationWarnings ?? [])].map((issue, index) => <li key={`${issue}-${index}`}>{issue}</li>)}</ul></div>}
+            </section>
           </div>
-          {(issues.length > 0 || current.validationWarnings?.length) && <div role="alert" className="mt-4 rounded-lg border border-warn/20 bg-warn/5 p-3"><p className="text-xs font-semibold text-warn">Validation checks · manual review</p><ul className="mt-1 list-inside list-disc text-[11px] text-muted">{[...issues, ...(current.validationWarnings ?? [])].map((issue, index) => <li key={`${issue}-${index}`}>{issue}</li>)}</ul></div>}
-          </section>
+          <aside className="min-w-0 space-y-3">
+            <div className="hidden lg:block"><OriginalPreview document={current} url={originalUrl} /></div>
+            <div className={`rounded-xl border p-4 ${adminStyle ? 'border-slate-200/80 bg-white' : 'hairline bg-bg/40'}`}><h3 className="text-xs font-semibold">Automatic checks</h3><CheckLine ok={issues.length === 0} label="Required fields present" /><CheckLine ok={!issues.some((issue) => issue.includes('gross amount'))} label="Net + VAT = gross" /><CheckLine ok={current.status !== 'action_required'} label="No open correction request" /><p className="mt-3 text-[10px] leading-4 text-muted">Real duplicate, balance, date and tax checks require the processing service.</p></div>
+            <div className={`space-y-2 rounded-xl border p-3 ${adminStyle ? 'border-slate-200/80 bg-slate-50/80' : 'hairline bg-bg/30'}`}>
+              <p className="px-1 text-[10px] font-semibold uppercase tracking-[.12em] text-muted">Review decision</p>
+              <Button variant="primary" className={`min-h-11 w-full ${adminStyle ? 'bg-blue-600 text-white hover:bg-blue-700' : ''}`} icon={<Check className="size-4" />} onClick={() => onApprove(current.id)} disabled={current.status !== 'review'}>Approve reviewed data</Button>
+              {current.status !== 'review' && canTransitionDocumentStatus(current.status, 'review') && <Button className="min-h-11 w-full" onClick={() => onReturnToReview(current.id)}>Return to staff review</Button>}
+              {current.clientId && <Button className="min-h-11 w-full" variant="danger" onClick={() => onReject(current.id)}>Reject & request replacement</Button>}
+              {current.clientId && <label className="block space-y-1.5 text-xs font-medium">Request reason for client<textarea value={requestReason} onChange={(event) => setRequestReason(event.target.value)} placeholder="Explain which details or a clearer copy are needed" className="min-h-24 w-full rounded-lg border hairline bg-bg/60 px-3 py-2 text-base sm:text-xs" /></label>}
+              <Button className="min-h-11 w-full whitespace-normal py-2" icon={<MessageSquareText className="size-4 shrink-0" />} onClick={() => onRequestCorrection(current.id, requestReason)} disabled={!canTransitionDocumentStatus(current.status, current.clientId ? 'needs_information' : 'action_required')}>Request information / clearer file</Button>
+            </div>
+            {current.reviewHistory && current.reviewHistory.length > 0 && <details className="rounded-lg border hairline p-3"><summary className="cursor-pointer text-xs font-medium">Review history ({current.reviewHistory.length})</summary><ul className="mt-2 space-y-2 text-[10px] text-muted">{current.reviewHistory.map((event, index) => <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleString()} · {event.action}: {event.details}</li>)}</ul></details>}
+            <p className="text-center text-[10px] leading-4 text-muted">Approval is saved in this browser’s shared demo storage; clients see the update here, not in a server-wide inbox.</p>
+          </aside>
         </div>
-        <aside className="min-w-0 space-y-3">
-          <div className="hidden lg:block"><OriginalPreview document={current} url={originalUrl} /></div>
-          <div className={`rounded-xl border p-4 ${adminStyle ? 'border-slate-200/80 bg-white' : 'hairline bg-bg/40'}`}><h3 className="text-xs font-semibold">Automatic checks</h3><CheckLine ok={issues.length === 0} label="Required fields present" /><CheckLine ok={!issues.some((issue) => issue.includes('gross amount'))} label="Net + VAT = gross" /><CheckLine ok={current.status !== 'action_required'} label="No open correction request" /><p className="mt-3 text-[10px] leading-4 text-muted">Real duplicate, balance, date and tax checks require the processing service.</p></div>
-          <div className={`space-y-2 rounded-xl border p-3 ${adminStyle ? 'border-slate-200/80 bg-slate-50/80' : 'hairline bg-bg/30'}`}>
-          <p className="px-1 text-[10px] font-semibold uppercase tracking-[.12em] text-muted">Review decision</p>
-          <Button variant="primary" className={`min-h-11 w-full ${adminStyle ? 'bg-blue-600 text-white hover:bg-blue-700' : ''}`} icon={<Check className="size-4" />} onClick={() => onApprove(current.id)} disabled={current.status !== 'review'}>Approve reviewed data</Button>
-          {current.status !== 'review' && canTransitionDocumentStatus(current.status, 'review') && <Button className="min-h-11 w-full" onClick={() => onReturnToReview(current.id)}>Return to staff review</Button>}
-          {current.clientId && <Button className="min-h-11 w-full" variant="danger" onClick={() => onReject(current.id)}>Reject & request replacement</Button>}
-          {current.clientId && <label className="block space-y-1.5 text-xs font-medium">Request reason for client<textarea value={requestReason} onChange={(event) => setRequestReason(event.target.value)} placeholder="Explain which details or a clearer copy are needed" className="min-h-24 w-full rounded-lg border hairline bg-bg/60 px-3 py-2 text-base sm:text-xs" /></label>}
-          <Button className="min-h-11 w-full whitespace-normal py-2" icon={<MessageSquareText className="size-4 shrink-0" />} onClick={() => onRequestCorrection(current.id, requestReason)} disabled={!canTransitionDocumentStatus(current.status, current.clientId ? 'needs_information' : 'action_required')}>Request information / clearer file</Button>
-          </div>
-          {current.reviewHistory && current.reviewHistory.length > 0 && <details className="rounded-lg border hairline p-3"><summary className="cursor-pointer text-xs font-medium">Review history ({current.reviewHistory.length})</summary><ul className="mt-2 space-y-2 text-[10px] text-muted">{current.reviewHistory.map((event, index) => <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleString()} · {event.action}: {event.details}</li>)}</ul></details>}
-          <p className="text-center text-[10px] leading-4 text-muted">Approval is saved in this browser’s shared demo storage; clients see the update here, not in a server-wide inbox.</p>
-        </aside>
-      </div>
-    </Panel> : queueDocuments.length > 0 ? <Panel className="grid min-h-32 place-items-center p-4 text-center sm:min-h-64 sm:p-6"><div><ClipboardCheck className="mx-auto size-7 text-muted" /><p className="mt-2 text-sm font-medium">Select a document to review</p><p className="mt-1 text-xs text-muted">Choose a document from the queue.</p></div></Panel> : null}
+      </Panel> : queueDocuments.length > 0 ? <Panel className="grid min-h-32 place-items-center p-4 text-center sm:min-h-64 sm:p-6"><div><ClipboardCheck className="mx-auto size-7 text-muted" /><p className="mt-2 text-sm font-medium">Select a document to review</p><p className="mt-1 text-xs text-muted">Choose a document from the queue.</p></div></Panel> : null}
     </div>
   </div>;
 }
@@ -3636,15 +3627,15 @@ function BankingPanel({ adminStyle, documents, bankLinks, onLink, onUnlink }: {
         const links = bankLinks.filter((link) => link.statementId === item.id);
         const transactions = Object.entries(item.extractedDetails ?? {}).filter(([key]) => /^Transaction \d+/i.test(key));
         const renderTransaction = ([transactionReference, description]: [string, string], compact: boolean) => {
-            const transactionLinks = links.filter((link) => link.transactionReference === transactionReference);
-            const selectionKey = `${item.id}::${transactionReference}`;
-            return <div key={`${compact ? 'mobile-' : 'desktop-'}${transactionReference}`} className={`space-y-2 rounded-xl border hairline bg-bg/30 p-3 ${compact ? '' : 'sm:ml-12'}`}><div><p className="text-[11px] font-semibold">{transactionReference}</p><p className="mt-1 break-words text-[11px] text-muted">{description}</p></div>
-              {transactionLinks.map((link) => {
-                const linkedDocument = documents.find((document) => document.id === link.accountingDocumentId);
-                return <div key={link.accountingDocumentId} className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><span className="min-w-0 truncate text-muted"><Link2 className="mr-1 inline size-3.5 text-blue-600" />{linkedDocument?.name ?? link.accountingDocumentId} · {linkedDocument ? formatAmount(linkedDocument.fields.grossAmount) : 'Record unavailable'}</span><button type="button" onClick={() => onUnlink(item.id, transactionReference, link.accountingDocumentId)} className="min-h-10 shrink-0 px-2 text-rose-700 hover:underline">Remove link</button></div>;
-              })}
-              <div className="flex flex-col gap-2 sm:flex-row"><select value={selectedRecords[selectionKey] ?? ''} onChange={(event) => setSelectedRecords((current) => ({ ...current, [selectionKey]: event.target.value }))} aria-label={`Choose accounting record for ${transactionReference}`} className="h-11 min-w-0 flex-1 rounded-xl border hairline bg-bg/50 px-3 text-sm sm:h-10 sm:text-xs"><option value="">Choose invoice, receipt, or cash record</option>{accountingDocuments.filter((record) => !transactionLinks.some((link) => link.accountingDocumentId === record.id)).map((record) => <option key={record.id} value={record.id}>{record.name} · {record.fields.counterparty} · {formatAmount(record.fields.grossAmount)}</option>)}</select><Button size="sm" className="min-h-11 w-full sm:min-h-9 sm:w-auto" disabled={!selectedRecords[selectionKey]} icon={<Link2 className="size-3.5" />} onClick={() => { const id = selectedRecords[selectionKey]; if (!id) return; onLink(item.id, transactionReference, id); setSelectedRecords((current) => ({ ...current, [selectionKey]: '' })); }}>Link record</Button></div>
-            </div>;
+          const transactionLinks = links.filter((link) => link.transactionReference === transactionReference);
+          const selectionKey = `${item.id}::${transactionReference}`;
+          return <div key={`${compact ? 'mobile-' : 'desktop-'}${transactionReference}`} className={`space-y-2 rounded-xl border hairline bg-bg/30 p-3 ${compact ? '' : 'sm:ml-12'}`}><div><p className="text-[11px] font-semibold">{transactionReference}</p><p className="mt-1 break-words text-[11px] text-muted">{description}</p></div>
+            {transactionLinks.map((link) => {
+              const linkedDocument = documents.find((document) => document.id === link.accountingDocumentId);
+              return <div key={link.accountingDocumentId} className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><span className="min-w-0 truncate text-muted"><Link2 className="mr-1 inline size-3.5 text-blue-600" />{linkedDocument?.name ?? link.accountingDocumentId} · {linkedDocument ? formatAmount(linkedDocument.fields.grossAmount) : 'Record unavailable'}</span><button type="button" onClick={() => onUnlink(item.id, transactionReference, link.accountingDocumentId)} className="min-h-10 shrink-0 px-2 text-rose-700 hover:underline">Remove link</button></div>;
+            })}
+            <div className="flex flex-col gap-2 sm:flex-row"><select value={selectedRecords[selectionKey] ?? ''} onChange={(event) => setSelectedRecords((current) => ({ ...current, [selectionKey]: event.target.value }))} aria-label={`Choose accounting record for ${transactionReference}`} className="h-11 min-w-0 flex-1 rounded-xl border hairline bg-bg/50 px-3 text-sm sm:h-10 sm:text-xs"><option value="">Choose invoice, receipt, or cash record</option>{accountingDocuments.filter((record) => !transactionLinks.some((link) => link.accountingDocumentId === record.id)).map((record) => <option key={record.id} value={record.id}>{record.name} · {record.fields.counterparty} · {formatAmount(record.fields.grossAmount)}</option>)}</select><Button size="sm" className="min-h-11 w-full sm:min-h-9 sm:w-auto" disabled={!selectedRecords[selectionKey]} icon={<Link2 className="size-3.5" />} onClick={() => { const id = selectedRecords[selectionKey]; if (!id) return; onLink(item.id, transactionReference, id); setSelectedRecords((current) => ({ ...current, [selectionKey]: '' })); }}>Link record</Button></div>
+          </div>;
         };
         return <div key={item.id} className={`space-y-3 border-b hairline px-3 py-3 transition-colors last:border-0 sm:px-5 sm:py-4 ${adminStyle ? 'hover:bg-slate-50/80' : 'hover:bg-ink/[.025]'}`}>
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2"><div className="flex min-w-0 items-center gap-2 sm:gap-3"><span className={`grid size-8 shrink-0 place-items-center rounded-xl sm:size-9 ${adminStyle ? 'bg-blue-50 text-blue-700' : 'bg-cyan/10 text-cyan'}`}><Banknote className="size-4" /></span><div className="min-w-0"><p className="truncate text-xs font-semibold">{item.fields.counterparty} · {item.fields.reference}</p><p className="mt-1 truncate text-[10px] text-muted sm:text-[11px]">{item.name} · {item.fields.documentDate} · {formatAmount(item.fields.grossAmount)}</p></div></div><Badge className="w-fit whitespace-nowrap text-[10px]" tone={links.length ? 'ok' : 'warn'}>{links.length ? `${links.length} linked` : 'Not linked'}</Badge></div>
@@ -3996,6 +3987,520 @@ function DocumentVisualViewer({
   );
 }
 
+interface ParsedOcrTransaction {
+  date: string;
+  bookingType: string;
+  description: string;
+  amount: string;
+  amountNum: number;
+  isCredit: boolean;
+}
+
+const OCR_NOISE_LINE_PATTERNS = [
+  /^S\s*Sparkasse/i,
+  /^Schwarzwald-Baar$/i,
+  /^Sparkasse\s+Schwarzwald-Baar\b/i,
+  /^Gerberstra(?:ß|ss)e\s+45\b/i,
+  /^\d{5}\s+Villingen-Schwenningen\b/i,
+  /^Anstalt\s+des\s+öffentlichen\s+Rechts\b/i,
+  /^HRA\s+\d+\b/i,
+  /^Sparkassen-Finanzgruppe\b/i,
+  /^Vorstand\b/i,
+  /\b(?:Arendt\s+Gruben|Florian\s+Klausmann)\b/i,
+  /\b(?:Telefon|Fax)\s+0\d+/i,
+  /\b(?:www\.|info@)spk-swb\.de\b/i,
+  /\bSWIFT-Adresse\s*\(BIC\)/i,
+  /\bBLZ\s+\d{3}\s*\d{3}\s*\d{2}\b/i,
+  /\bUmsatzsteuer-ID\s+DE\d+\b/i,
+  /^Kontoauszug\s+\d+\/\d{4}\b/i,
+  /^Firmenkonto\s+PLUS\b/i,
+  /^Datum\s+Erläuterung\s+Betrag\s+EUR\b/i,
+  /^Seite\s+\d+\s+von\s+\d+$/i,
+  /^---\s*PAGE\s+\d+(?:\s+OF\s+\d+)?\s*---$/i,
+];
+
+function cleanDisplayIban(raw?: string): string {
+  if (!raw) return '';
+  const compact = raw.replace(/\s+/g, '').toUpperCase();
+  const deMatch = compact.match(/^(DE\d{20})/);
+  return deMatch ? deMatch[1] : compact;
+}
+
+function normalizeBookingType(rawType: string): { bookingType: string; extraDesc: string } {
+  const trimmed = rawType.trim();
+  const wertMatch = trimmed.match(/^(Echtzeitüberweisung|Überweisung|Lastschriften?|Abrechnung(?:\s+\d{2}\.\d{2}\.\d{4})?)\s*\/\s*(Wert:\s*\d{2}\.\d{2}\.\d{4})$/i);
+  if (wertMatch) {
+    const baseType = wertMatch[1].replace(/\s+\d{2}\.\d{2}\.\d{4}$/, '').trim();
+    return { bookingType: baseType, extraDesc: wertMatch[2].trim() };
+  }
+  if (/^Abrechnung\s+\d{2}\.\d{2}\.\d{4}$/i.test(trimmed)) {
+    return { bookingType: 'Abrechnung', extraDesc: trimmed.replace(/^Abrechnung\s+/i, '').trim() };
+  }
+  if (/\/\/|Debitk\.|VISA\s+Debit/i.test(trimmed)) {
+    return { bookingType: 'Kartenzahlung', extraDesc: trimmed };
+  }
+  return { bookingType: trimmed, extraDesc: '' };
+}
+
+function parseGermanAmountToNumber(raw: string): number {
+  let s = raw.trim().replace(/(?:EUR|€)/gi, '').replace(/\s+/g, '');
+  let sign = 1;
+  if (s.endsWith('-')) {
+    sign = -1;
+    s = s.slice(0, -1);
+  } else if (s.endsWith('+')) {
+    s = s.slice(0, -1);
+  }
+  if (s.startsWith('-')) {
+    sign = -1;
+    s = s.slice(1);
+  } else if (s.startsWith('+')) {
+    s = s.slice(1);
+  }
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+  if (hasComma && hasDot) {
+    // Whichever separator appears last is the decimal separator
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (hasComma) {
+    s = s.replace(',', '.');
+  } else if (hasDot && /\.\d{3}$/.test(s)) {
+    // e.g. 1.234 without decimals
+    s = s.replace(/\./g, '');
+  }
+  const num = Number.parseFloat(s);
+  return Number.isFinite(num) ? sign * num : 0;
+}
+
+function parseBankTransactionsFromOcr(rawText: string): ParsedOcrTransaction[] {
+  if (!rawText) return [];
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const txList: ParsedOcrTransaction[] = [];
+  const dateHeaderRe = /^(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4})(?:\s+\d{2}\.\d{2}\.\d{4})?\s+(.+)$/;
+  const amtPattern = '(?:[+-]?\\d{1,3}(?:[.,]\\d{3})*[.,]\\d{2}[+-]?|[+-]?\\d+[.,]\\d{2}[+-]?)(?:\\s*(?:EUR|€))?';
+  const standaloneAmountRe = new RegExp(`^(${amtPattern})$`, 'i');
+  const trailingAmountRe = new RegExp(`^(.+?)\\s+(${amtPattern})$`, 'i');
+  const endSectionRe = /^(?:Kontostand\s+am|Rechnungsabschluss:|Hinweise\s+zum\s+Kontoauszug|Übertrag\s+auf\s+Blatt|Übertrag\s+von\s+Blatt)/i;
+
+  let current: { date: string; bookingType: string; descParts: string[]; amount: string | null } | null = null;
+  let inFooterNotes = false;
+
+  const flushCurrent = () => {
+    if (!current || !current.amount) {
+      current = null;
+      return;
+    }
+    const desc = current.descParts.join(' ').replace(/\s+/g, ' ').trim();
+    const num = parseGermanAmountToNumber(current.amount);
+    txList.push({
+      date: current.date,
+      bookingType: current.bookingType,
+      description: desc || current.bookingType,
+      amount: num.toFixed(2),
+      amountNum: num,
+      isCredit: num >= 0,
+    });
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (OCR_NOISE_LINE_PATTERNS.some((re) => re.test(line))) {
+      flushCurrent();
+      inFooterNotes = false;
+      continue;
+    }
+    if (endSectionRe.test(line)) {
+      flushCurrent();
+      if (/^(?:Rechnungsabschluss:|Hinweise\s+zum\s+Kontoauszug)/i.test(line)) {
+        inFooterNotes = true;
+      }
+      continue;
+    }
+
+    const headerMatch = line.match(dateHeaderRe);
+    if (headerMatch) {
+      inFooterNotes = false;
+      flushCurrent();
+      const date = headerMatch[1];
+      let rest = headerMatch[2].trim();
+      let inlineAmount: string | null = null;
+      const trailMatch = rest.match(trailingAmountRe);
+      if (trailMatch && !/\d{2}\.\d{2}\.\d{4}/.test(trailMatch[2])) {
+        rest = trailMatch[1].trim();
+        inlineAmount = trailMatch[2];
+      }
+      const normalized = normalizeBookingType(rest);
+      current = {
+        date,
+        bookingType: normalized.bookingType,
+        descParts: normalized.extraDesc ? [normalized.extraDesc] : [],
+        amount: inlineAmount,
+      };
+      continue;
+    }
+
+    if (inFooterNotes || !current) continue;
+
+    const amtMatch = line.match(standaloneAmountRe);
+    if (amtMatch && !current.amount) {
+      current.amount = amtMatch[1];
+      flushCurrent();
+      continue;
+    }
+
+    const trailMatch = line.match(trailingAmountRe);
+    if (trailMatch && !current.amount && !/\d{2}\.\d{2}\.\d{4}/.test(trailMatch[2])) {
+      current.descParts.push(trailMatch[1].trim());
+      current.amount = trailMatch[2];
+      flushCurrent();
+      continue;
+    }
+
+    current.descParts.push(line);
+  }
+
+  flushCurrent();
+  return txList;
+}
+
+function OcrReadableViewer({
+  record,
+  compact = false,
+  onCopyRaw,
+  copied,
+}: {
+  record: PaddleOcrRecord;
+  compact?: boolean;
+  onCopyRaw: () => void;
+  copied: boolean;
+}) {
+  const transactions = useMemo(() => parseBankTransactionsFromOcr(record.raw_text), [record.raw_text]);
+  const [tab, setTab] = useState<'transactions' | 'lines' | 'raw'>(
+    transactions.length >= 2 ? 'transactions' : 'lines'
+  );
+
+  useEffect(() => {
+    setTab(transactions.length >= 2 ? 'transactions' : 'lines');
+  }, [record.id, transactions.length]);
+
+  const formattedLines = useMemo(() => {
+    const rawLines = (record.raw_text || '').split(/\r?\n/);
+    const confByLine = new Map<number, number>();
+    for (const l of record.lines || []) {
+      confByLine.set(l.line_no, l.confidence);
+    }
+    let lineCounter = 0;
+    return rawLines.map((text, idx) => {
+      const trimmed = text.trim();
+      const isPageMarker = /^---\s*PAGE\s+\d+(?:\s+OF\s+\d+)?\s*---$/i.test(trimmed) || /^Seite\s+\d+\s+von\s+\d+$/i.test(trimmed);
+      if (trimmed && !isPageMarker) {
+        lineCounter += 1;
+      }
+      return {
+        key: idx,
+        lineNo: trimmed && !isPageMarker ? lineCounter : null,
+        text: text.replace(/\s{6,}/g, '   '),
+        isEmpty: !trimmed,
+        isPageMarker,
+        confidence: trimmed && !isPageMarker ? confByLine.get(lineCounter) : undefined,
+      };
+    });
+  }, [record.raw_text, record.lines]);
+
+  const maxHeightClass = compact ? 'max-h-72' : 'max-h-[380px]';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-lg border hairline bg-slate-100 p-0.5 text-[11px]">
+          {transactions.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => setTab('transactions')}
+              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${tab === 'transactions' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+            >
+              Transactions ({transactions.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setTab('lines')}
+            className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${tab === 'lines' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            Readable Lines ({record.lines_count})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('raw')}
+            className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${tab === 'raw' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            Raw Stream
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onCopyRaw}
+          className="text-blue-600 font-semibold hover:underline flex items-center gap-1 text-[11px]"
+        >
+          {copied ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+          {copied ? 'Copied!' : 'Copy Full Stream'}
+        </button>
+      </div>
+
+      {tab === 'transactions' && transactions.length >= 2 && (
+        <div className={`rounded-xl border hairline bg-white overflow-auto ${maxHeightClass}`}>
+          <table className="w-full text-left text-[11px] border-collapse">
+            <thead className="sticky top-0 z-10 bg-slate-100/95 backdrop-blur-xs text-[10px] font-bold uppercase tracking-wide text-slate-600 border-b hairline">
+              <tr>
+                <th className="px-3 py-2 whitespace-nowrap">Date</th>
+                <th className="px-3 py-2 whitespace-nowrap">Type</th>
+                <th className="px-3 py-2">Description / Counterparty</th>
+                <th className="px-3 py-2 text-right whitespace-nowrap">Amount (EUR)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {transactions.map((tx, idx) => (
+                <tr key={idx} className="hover:bg-slate-50/90 align-top">
+                  <td className="px-3 py-2 font-mono text-[10.5px] text-slate-700 whitespace-nowrap tabular-nums">
+                    {tx.date}
+                  </td>
+                  <td className="px-3 py-2 font-medium text-slate-800 whitespace-nowrap">
+                    {tx.bookingType}
+                  </td>
+                  <td className="px-3 py-2 text-slate-600 break-words leading-relaxed">
+                    {tx.description}
+                  </td>
+                  <td
+                    className={`px-3 py-2 text-right font-mono font-bold whitespace-nowrap tabular-nums ${tx.isCredit ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                  >
+                    {tx.isCredit ? '+' : ''}
+                    {tx.amountNum.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'lines' && (
+        <div className={`rounded-xl border border-slate-800 bg-slate-950 text-slate-100 overflow-auto font-mono text-[11px] ${maxHeightClass}`}>
+          <div className="divide-y divide-slate-800/60">
+            {formattedLines.map((item) => {
+              if (item.isEmpty) return null;
+              if (item.isPageMarker) {
+                return (
+                  <div
+                    key={item.key}
+                    className="bg-slate-900/95 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300 border-y border-slate-800"
+                  >
+                    {item.text.replace(/^-+\s*|\s*-+$/g, '')}
+                  </div>
+                );
+              }
+              return (
+                <div key={item.key} className="flex items-start gap-2.5 px-3 py-1 hover:bg-slate-900/70">
+                  <span className="w-8 shrink-0 select-none text-right text-[10px] text-slate-500 tabular-nums pt-0.5">
+                    {item.lineNo !== null ? String(item.lineNo).padStart(3, '0') : ''}
+                  </span>
+                  <span className="flex-1 whitespace-pre-wrap break-words leading-relaxed text-slate-100">
+                    {item.text}
+                  </span>
+                  {item.confidence !== undefined && (
+                    <span className="shrink-0 select-none text-[10px] text-emerald-400/90 tabular-nums pt-0.5">
+                      {(item.confidence * 100).toFixed(0)}%
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {tab === 'raw' && (
+        <pre className={`rounded-xl border border-slate-800 bg-slate-950 p-3.5 text-[11px] font-mono text-slate-100 overflow-auto whitespace-pre leading-relaxed ${maxHeightClass}`}>
+          {record.raw_text}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+interface XlsxSheetInput {
+  name: string;
+  headers: string[];
+  rows: (string | number)[][];
+}
+
+function escapeXml(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function colLetter(idx: number): string {
+  let n = idx + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function buildXlsxBlob(sheets: XlsxSheetInput[]): Blob {
+  const safeSheets = sheets.map((s, idx) => ({
+    ...s,
+    name: (s.name.replace(/[\\/?*[\]:]/g, ' ').trim() || `Sheet${idx + 1}`).slice(0, 31),
+  }));
+
+  const files: Record<string, Uint8Array> = {};
+
+  const contentTypeOverrides = safeSheets
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join('');
+
+  files['[Content_Types].xml'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    contentTypeOverrides +
+    `</Types>`
+  );
+
+  files['_rels/.rels'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+    `</Relationships>`
+  );
+
+  const sheetNodes = safeSheets
+    .map((s, i) => `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
+    .join('');
+
+  files['xl/workbook.xml'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<sheets>${sheetNodes}</sheets>` +
+    `</workbook>`
+  );
+
+  const wbRels = safeSheets
+    .map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+    )
+    .join('');
+
+  files['xl/_rels/workbook.xml.rels'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    wbRels +
+    `<Relationship Id="rId${safeSheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    `</Relationships>`
+  );
+
+  files['xl/styles.xml'] = strToU8(
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<fonts count="2">` +
+    `<font><sz val="10"/><name val="Calibri"/><color rgb="FF0F172A"/></font>` +
+    `<font><b/><sz val="10"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font>` +
+    `</fonts>` +
+    `<fills count="3">` +
+    `<fill><patternFill patternType="none"/></fill>` +
+    `<fill><patternFill patternType="gray125"/></fill>` +
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>` +
+    `</fills>` +
+    `<borders count="2">` +
+    `<border><left/><right/><top/><bottom/><diagonal/></border>` +
+    `<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom><diagonal/></border>` +
+    `</borders>` +
+    `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+    `<cellXfs count="4">` +
+    `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>` +
+    `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>` +
+    `<xf numFmtId="2" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>` +
+    `<xf numFmtId="1" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>` +
+    `</cellXfs>` +
+    `</styleSheet>`
+  );
+
+  safeSheets.forEach((sheet, idx) => {
+    const allRows = [sheet.headers, ...sheet.rows];
+    const colCount = Math.max(sheet.headers.length, ...sheet.rows.map((r) => r.length), 1);
+    const widths = Array.from({ length: colCount }, (_, c) => {
+      let maxLen = 10;
+      for (const row of allRows.slice(0, 200)) {
+        const val = row[c] === undefined || row[c] === null ? '' : String(row[c]);
+        maxLen = Math.max(maxLen, Math.min(54, val.length + 3));
+      }
+      return maxLen;
+    });
+
+    const colsXml = `<cols>${widths
+      .map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`)
+      .join('')}</cols>`;
+
+    const rowsXml = allRows
+      .map((row, rIdx) => {
+        const isHeader = rIdx === 0;
+        const cellsXml = Array.from({ length: colCount }, (_, cIdx) => {
+          const ref = `${colLetter(cIdx)}${rIdx + 1}`;
+          const rawVal = row[cIdx];
+          if (!isHeader && typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+            const numStyle = Number.isInteger(rawVal) ? '3' : '2';
+            return `<c r="${ref}" s="${numStyle}"><v>${rawVal}</v></c>`;
+          }
+          const str = rawVal === undefined || rawVal === null ? '' : String(rawVal);
+          const styleId = isHeader ? '1' : '0';
+          return `<c r="${ref}" t="inlineStr" s="${styleId}"><is><t xml:space="preserve">${escapeXml(str)}</t></is></c>`;
+        }).join('');
+        return `<row r="${rIdx + 1}"${isHeader ? ' ht="22" customHeight="1"' : ''}>${cellsXml}</row>`;
+      })
+      .join('');
+
+    files[`xl/worksheets/sheet${idx + 1}.xml`] = strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
+      colsXml +
+      `<sheetData>${rowsXml}</sheetData>` +
+      `</worksheet>`
+    );
+  });
+
+  const zipped = zipSync(files, { level: 6 });
+  return new Blob([Uint8Array.from(zipped)], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+}
+
 function PaddleOcrPanel({
   adminStyle,
   realClients,
@@ -4201,39 +4706,75 @@ function PaddleOcrPanel({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // DIRECT DOWNLOAD 2: PADDLEOCR RAW EXTRACTED TEXT (.txt)
+  // DIRECT DOWNLOAD 2: PADDLEOCR EXTRACTED TXT (.txt)
   const handleDownloadOcrText = (record: PaddleOcrRecord) => {
     const base = record.filename.replace(/\.[^/.]+$/, '');
+    const curr = record.entities.currency || 'EUR';
+    const transactions = parseBankTransactionsFromOcr(record.raw_text);
+    const totalCredits = transactions.filter((t) => t.isCredit).reduce((s, t) => s + t.amountNum, 0);
+    const totalDebits = transactions.filter((t) => !t.isCredit).reduce((s, t) => s + t.amountNum, 0);
+    const netMovement = totalCredits + totalDebits;
     const linesFormatted = record.lines
-      .map((l) => `[Line ${l.line_no} | Conf: ${(l.confidence * 100).toFixed(1)}%]: ${l.text}`)
+      .map((l) => `[Line ${String(l.line_no).padStart(3, '0')} | Page ${l.page} | Conf: ${(l.confidence * 100).toFixed(1).padStart(5, ' ')}%]: ${l.text}`)
       .join('\n');
-    const textContent = [
-      `# ====================================================================`,
-      `# FinTax PaddleOCR PP-OCRv4 Extracted Document Intelligence`,
-      `# Document Filename : ${record.filename}`,
-      `# Client Company    : ${clientNameFor(record.client_folder)} (${record.client_folder})`,
-      `# Category          : ${record.category} (${record.document_type || 'Standard'})`,
-      `# OCR Engine        : ${record.ocr_engine}`,
-      `# Avg Line Conf.    : ${(record.ocr_confidence * 100).toFixed(2)}%`,
-      `# Extracted At      : ${record.uploaded_at}`,
-      `# ====================================================================`,
-      ``,
-      `[PARSED ACCOUNTING ENTITIES]`,
-      `Counterparty / Aussteller : ${record.entities.counterparty || 'N/A'}`,
-      `Document Date / Belegdatum: ${record.entities.document_date || 'N/A'}`,
-      `Reference / Rechnungs-Nr. : ${record.entities.reference || 'N/A'}`,
-      `Net Amount (Netto)        : ${record.entities.net_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
-      `VAT Rate (MwSt %)         : ${record.entities.vat_rate || '0'}%`,
-      `VAT Amount (MwSt EUR)     : ${record.entities.vat_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
-      `Gross Amount (Brutto)     : ${record.entities.gross_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
-      `IBAN / Bankverbindung     : ${record.entities.iban || 'N/A'}`,
-      ``,
-      `[RAW OCR EXTRACTED TEXT STREAM]`,
-      record.raw_text,
-      ``,
-      `[LINE-BY-LINE RECOGNITION WITH CONFIDENCE SCORES]`,
-      linesFormatted,
-    ].join('\n');
+
+    const txSection =
+      transactions.length > 0
+        ? [
+          ``,
+          `[EXTRACTED TRANSACTIONS TABLE (${transactions.length} ROWS)]`,
+          `#   | Date       | Type                       | Amount (${curr})   | Description`,
+          `----+------------+----------------------------+----------------+----------------------------------------`,
+          ...transactions.map((tx, idx) => {
+            const numStr = String(idx + 1).padStart(3, ' ');
+            const dt = tx.date.padEnd(10, ' ');
+            const tp = tx.bookingType.slice(0, 26).padEnd(26, ' ');
+            const amt = `${tx.isCredit ? '+' : ''}${tx.amount}`.padStart(14, ' ');
+            return `${numStr} | ${dt} | ${tp} | ${amt} | ${tx.description}`;
+          }),
+          `----+------------+----------------------------+----------------+----------------------------------------`,
+          `TOTAL CREDITS (+) : +${totalCredits.toFixed(2)} ${curr} | TOTAL DEBITS (-) : ${totalDebits.toFixed(2)} ${curr} | NET MOVEMENT : ${netMovement >= 0 ? '+' : ''}${netMovement.toFixed(2)} ${curr}`,
+        ]
+        : [];
+
+    const textContent =
+      [
+        `# ====================================================================`,
+        `# FinTax PaddleOCR PP-OCRv4 Extracted Document Intelligence`,
+        `# Document Filename : ${record.filename}`,
+        `# Client Company    : ${clientNameFor(record.client_folder)} (${record.client_folder})`,
+        `# Category          : ${record.category} (${record.document_type || 'Standard'})`,
+        `# OCR Engine        : ${record.ocr_engine}`,
+        `# Avg Line Conf.    : ${(record.ocr_confidence * 100).toFixed(2)}%`,
+        `# Extracted At      : ${record.uploaded_at}`,
+        `# ====================================================================`,
+        ``,
+        `[PARSED ACCOUNTING ENTITIES]`,
+        `Counterparty / Aussteller : ${record.entities.counterparty || 'N/A'}`,
+        `Document Date / Belegdatum: ${record.entities.document_date || 'N/A'}`,
+        `Reference / Rechnungs-Nr. : ${record.entities.reference || 'N/A'}`,
+        `Net Amount (Netto)        : ${record.entities.net_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+        `VAT Rate (MwSt %)         : ${record.entities.vat_rate || '0'}%`,
+        `VAT Amount (MwSt EUR)     : ${record.entities.vat_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+        `Gross Amount (Brutto)     : ${record.entities.gross_amount || '0.00'} ${record.entities.currency || 'EUR'}`,
+        `IBAN / Bankverbindung     : ${cleanDisplayIban(record.entities.iban) || 'N/A'}`,
+        ...(transactions.length >= 2
+          ? [
+              `Transactions Detected     : ${transactions.length}`,
+              `Total Credits (+)         : +${transactions.filter((t) => t.isCredit).reduce((s, t) => s + t.amountNum, 0).toFixed(2)} ${record.entities.currency || 'EUR'}`,
+              `Total Debits (-)          : ${transactions.filter((t) => !t.isCredit).reduce((s, t) => s + t.amountNum, 0).toFixed(2)} ${record.entities.currency || 'EUR'}`,
+              `Net Statement Movement    : ${transactions.reduce((s, t) => s + t.amountNum, 0).toFixed(2)} ${record.entities.currency || 'EUR'}`,
+            ]
+          : []),
+        ...txSection,
+        ``,
+        `[RAW OCR EXTRACTED TEXT STREAM]`,
+        record.raw_text,
+        ``,
+        `[LINE-BY-LINE RECOGNITION WITH CONFIDENCE SCORES]`,
+        linesFormatted,
+        ``,
+      ].join('\n');
 
     const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -4246,28 +4787,18 @@ function PaddleOcrPanel({
     URL.revokeObjectURL(url);
   };
 
-  // DIRECT DOWNLOAD 3: PADDLEOCR STRUCTURED JSON (.json)
-  const handleDownloadOcrJson = (record: PaddleOcrRecord) => {
+  // DIRECT DOWNLOAD 3: PADDLEOCR ACCOUNTING WORKBOOK (.xlsx)
+  const handleDownloadOcrXlsx = (record: PaddleOcrRecord) => {
     const base = record.filename.replace(/\.[^/.]+$/, '');
-    const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${base}_PaddleOCR_Data.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
+    const curr = record.entities.currency || 'EUR';
+    const skr03Acc = record.category === 'Accounting' ? 'Konto 8400 (Erlöse 19% USt)' : 'Konto 4100 (Löhne und Gehälter)';
+    const skr03Contra = record.entities.iban ? 'Gegenkonto 1200 (Bank)' : 'Gegenkonto 1000 (Kasse)';
+    const transactions = parseBankTransactionsFromOcr(record.raw_text);
+    const totalCredits = transactions.filter((t) => t.isCredit).reduce((s, t) => s + t.amountNum, 0);
+    const totalDebits = transactions.filter((t) => !t.isCredit).reduce((s, t) => s + Math.abs(t.amountNum), 0);
+    const netMovement = totalCredits - totalDebits;
 
-  // DIRECT DOWNLOAD 4: PADDLEOCR ACCOUNTING CSV (.csv)
-  const handleDownloadOcrCsv = (record: PaddleOcrRecord) => {
-    const base = record.filename.replace(/\.[^/.]+$/, '');
-    const escapeCsv = (val: string | number | undefined) => {
-      const s = String(val ?? '');
-      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const headers = [
+    const summaryHeaders = [
       'Document',
       'Client Folder',
       'Company',
@@ -4275,104 +4806,153 @@ function PaddleOcrPanel({
       'Counterparty',
       'Date',
       'Reference',
-      'Net EUR',
+      `Net ${curr}`,
       'VAT Rate',
-      'VAT EUR',
-      'Gross EUR',
+      `VAT ${curr}`,
+      `Gross ${curr}`,
+      'Currency',
       'IBAN',
+      'Transactions Detected',
+      `Total Credits ${curr}`,
+      `Total Debits ${curr}`,
+      `Net Movement ${curr}`,
+      'SKR03 Account',
+      'SKR03 Contra',
+      'Status',
       'OCR Confidence',
       'Engine',
     ];
-    const row = [
-      escapeCsv(record.filename),
-      escapeCsv(record.client_folder),
-      escapeCsv(clientNameFor(record.client_folder)),
-      escapeCsv(record.category),
-      escapeCsv(record.entities.counterparty || ''),
-      escapeCsv(record.entities.document_date || ''),
-      escapeCsv(record.entities.reference || ''),
-      escapeCsv(record.entities.net_amount || '0.00'),
-      escapeCsv(`${record.entities.vat_rate}%`),
-      escapeCsv(record.entities.vat_amount || '0.00'),
-      escapeCsv(record.entities.gross_amount || '0.00'),
-      escapeCsv(record.entities.iban || ''),
-      escapeCsv(`${(record.ocr_confidence * 100).toFixed(1)}%`),
-      escapeCsv(record.ocr_engine),
+    const summaryRow: (string | number)[] = [
+      record.filename,
+      record.client_folder,
+      clientNameFor(record.client_folder),
+      record.category,
+      record.entities.counterparty || '',
+      record.entities.document_date || '',
+      record.entities.reference || '',
+      Number.parseFloat(record.entities.net_amount || '0') || 0,
+      `${record.entities.vat_rate || '0'}%`,
+      Number.parseFloat(record.entities.vat_amount || '0') || 0,
+      Number.parseFloat(record.entities.gross_amount || '0') || 0,
+      curr,
+      cleanDisplayIban(record.entities.iban),
+      transactions.length,
+      Number(totalCredits.toFixed(2)),
+      Number(totalDebits.toFixed(2)),
+      Number(netMovement.toFixed(2)),
+      skr03Acc,
+      skr03Contra,
+      record.status,
+      `${(record.ocr_confidence * 100).toFixed(1)}%`,
+      record.ocr_engine,
     ];
-    const csv = '\uFEFF' + headers.join(',') + '\n' + row.join(',');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${base}_PaddleOCR_SKR03.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
 
-  // BATCH DOWNLOAD: ALL CURRENTLY FILTERED RECORDS AS CSV
-  const handleDownloadBatchCsv = () => {
-    const escapeCsv = (val: string | number | undefined) => {
-      const s = String(val ?? '');
-      return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const headers = [
-      'Document',
-      'Client Folder',
-      'Company',
-      'Category',
-      'Counterparty',
-      'Date',
-      'Reference',
-      'Net EUR',
-      'VAT Rate',
-      'VAT EUR',
-      'Gross EUR',
-      'IBAN',
-      'OCR Confidence',
-      'Engine',
+    const sheets: XlsxSheetInput[] = [
+      {
+        name: 'Summary & Entities',
+        headers: summaryHeaders,
+        rows: [summaryRow],
+      },
     ];
-    const lines = [headers.join(',')];
-    for (const r of visibleRows) {
-      lines.push(
-        [
-          escapeCsv(r.filename),
-          escapeCsv(r.client_folder),
-          escapeCsv(clientNameFor(r.client_folder)),
-          escapeCsv(r.category),
-          escapeCsv(r.entities.counterparty || ''),
-          escapeCsv(r.entities.document_date || ''),
-          escapeCsv(r.entities.reference || ''),
-          escapeCsv(r.entities.net_amount || '0.00'),
-          escapeCsv(`${r.entities.vat_rate}%`),
-          escapeCsv(r.entities.vat_amount || '0.00'),
-          escapeCsv(r.entities.gross_amount || '0.00'),
-          escapeCsv(r.entities.iban || ''),
-          escapeCsv(`${(r.ocr_confidence * 100).toFixed(1)}%`),
-          escapeCsv(r.ocr_engine),
-        ].join(',')
-      );
+
+    if (transactions.length >= 2) {
+      const txRows: (string | number)[][] = transactions.map((tx, idx) => [
+        idx + 1,
+        tx.date,
+        tx.bookingType,
+        tx.description,
+        tx.isCredit ? Number(tx.amountNum.toFixed(2)) : 0,
+        !tx.isCredit ? Number(Math.abs(tx.amountNum).toFixed(2)) : 0,
+        Number(tx.amountNum.toFixed(2)),
+        tx.isCredit ? 'Credit (+)' : 'Debit (-)',
+      ]);
+      txRows.push([
+        '',
+        '',
+        'TOTALS',
+        `${transactions.length} transactions`,
+        Number(totalCredits.toFixed(2)),
+        Number(totalDebits.toFixed(2)),
+        Number(netMovement.toFixed(2)),
+        netMovement >= 0 ? 'Net Inflow' : 'Net Outflow',
+      ]);
+      sheets.push({
+        name: 'Transactions',
+        headers: ['#', 'Date', 'Booking Type', 'Description / Counterparty', `Credit (+) ${curr}`, `Debit (-) ${curr}`, `Net ${curr}`, 'Direction'],
+        rows: txRows,
+      });
     }
-    const csv = '\uFEFF' + lines.join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+
+    const lineRows = (record.lines && record.lines.length > 0
+      ? record.lines.map((l) => [l.line_no, l.page, `${(l.confidence * 100).toFixed(1)}%`, l.text])
+      : (record.raw_text || '')
+        .split(/\r?\n/)
+        .filter((l) => l.trim())
+        .map((text, idx) => [idx + 1, 1, `${(record.ocr_confidence * 100).toFixed(1)}%`, text]));
+
+    sheets.push({
+      name: 'OCR Lines',
+      headers: ['Line #', 'Page', 'Confidence', 'Extracted Text'],
+      rows: lineRows,
+    });
+
+    const blob = buildXlsxBlob(sheets);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `PaddleOCR_All_Records_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${base}_PaddleOCR_SKR03.xlsx`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(visibleRows, null, 2)], { type: 'application/json' });
+  // BATCH DOWNLOAD: ALL CURRENTLY FILTERED RECORDS AS XLSX
+  const handleDownloadBatchXlsx = () => {
+    const headers = [
+      'Document',
+      'Client Folder',
+      'Company',
+      'Category',
+      'Counterparty',
+      'Date',
+      'Reference',
+      'Net EUR',
+      'VAT Rate',
+      'VAT EUR',
+      'Gross EUR',
+      'Currency',
+      'IBAN',
+      'Status',
+      'OCR Confidence',
+      'Engine',
+    ];
+    const rows: (string | number)[][] = visibleRows.map((r) => [
+      r.filename,
+      r.client_folder,
+      clientNameFor(r.client_folder),
+      r.category,
+      r.entities.counterparty || '',
+      r.entities.document_date || '',
+      r.entities.reference || '',
+      Number.parseFloat(r.entities.net_amount || '0') || 0,
+      `${r.entities.vat_rate || '0'}%`,
+      Number.parseFloat(r.entities.vat_amount || '0') || 0,
+      Number.parseFloat(r.entities.gross_amount || '0') || 0,
+      r.entities.currency || 'EUR',
+      r.entities.iban || '',
+      r.status,
+      `${(r.ocr_confidence * 100).toFixed(1)}%`,
+      r.ocr_engine,
+    ]);
+    const blob = buildXlsxBlob([{ name: 'OCR Records', headers, rows }]);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `paddleocr_records_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `PaddleOCR_All_Records_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
@@ -4463,7 +5043,7 @@ function PaddleOcrPanel({
               ref={fileInputRef}
               onChange={handleTestUpload}
               className="hidden"
-              accept=".pdf,.png,.jpg,.jpeg,.webp"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tiff,.tif,.docx,.doc,.xlsx,.xlsm,.xls,.csv,.txt,.json,.xml"
             />
             <Button
               size="sm"
@@ -4482,9 +5062,8 @@ function PaddleOcrPanel({
                 type="button"
                 title="Side-by-Side Split Workspace"
                 onClick={() => setViewMode('split')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
-                  viewMode === 'split' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
-                }`}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${viewMode === 'split' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                  }`}
               >
                 <Split className="size-3.5" /> Split Workspace
               </button>
@@ -4492,9 +5071,8 @@ function PaddleOcrPanel({
                 type="button"
                 title="Table View"
                 onClick={() => setViewMode('table')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
-                  viewMode === 'table' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
-                }`}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${viewMode === 'table' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                  }`}
               >
                 <TableIcon className="size-3.5" /> Table
               </button>
@@ -4502,23 +5080,22 @@ function PaddleOcrPanel({
                 type="button"
                 title="Card Grid"
                 onClick={() => setViewMode('grid')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${
-                  viewMode === 'grid' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
-                }`}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors ${viewMode === 'grid' ? 'bg-white font-semibold text-blue-700 shadow-xs' : 'text-muted hover:text-slate-800'
+                  }`}
               >
                 <LayoutGrid className="size-3.5" /> Cards
               </button>
             </div>
 
-            {/* Batch Export */}
+            {/* Batch Export (.xlsx) */}
             <Button
               size="sm"
               variant="outline"
               icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
-              onClick={handleDownloadBatchCsv}
-              title="Download all visible records as CSV"
+              onClick={handleDownloadBatchXlsx}
+              title="Download all visible records as Excel (.xlsx)"
             >
-              Batch CSV
+              Batch .xlsx
             </Button>
 
             <Button
@@ -4612,11 +5189,10 @@ function PaddleOcrPanel({
                         }
                       }
                     }}
-                    className={`group relative rounded-xl p-3 transition-all cursor-pointer touch-manipulation active:scale-[0.99] ${
-                      activeRecord?.id === item.id
-                        ? 'bg-blue-50 border border-blue-300 shadow-sm ring-1 ring-blue-200'
-                        : 'hover:bg-white hover:shadow-xs border border-transparent'
-                    }`}
+                    className={`group relative rounded-xl p-3 transition-all cursor-pointer touch-manipulation active:scale-[0.99] ${activeRecord?.id === item.id
+                      ? 'bg-blue-50 border border-blue-300 shadow-sm ring-1 ring-blue-200'
+                      : 'hover:bg-white hover:shadow-xs border border-transparent'
+                      }`}
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <div className="min-w-0">
@@ -4709,9 +5285,9 @@ function PaddleOcrPanel({
                       size="sm"
                       variant="outline"
                       icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
-                      onClick={() => handleDownloadOcrCsv(activeRecord)}
+                      onClick={() => handleDownloadOcrXlsx(activeRecord)}
                     >
-                      CSV (.csv)
+                      XLSX (.xlsx)
                     </Button>
                     <Button
                       size="sm"
@@ -4758,9 +5334,8 @@ function PaddleOcrPanel({
                         <button
                           type="button"
                           onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
-                          className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${
-                            showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
-                          }`}
+                          className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
+                            }`}
                         >
                           {showBoundingBoxes ? 'Boxes: ON' : 'Boxes: OFF'}
                         </button>
@@ -4891,24 +5466,20 @@ function PaddleOcrPanel({
                         </span>
                       </div>
 
-                      {/* Raw OCR Text Collapsible/Stream */}
+                      {/* Formatted & Aligned OCR Output Viewer */}
                       <div className="border-t hairline pt-2.5">
                         <div className="flex items-center justify-between text-xs text-muted mb-1.5">
-                          <span className="font-medium text-[11px]">Extracted Text Stream ({activeRecord.lines_count} lines):</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyText(activeRecord.raw_text, 'split-raw')}
-                            className="text-blue-600 font-semibold hover:underline flex items-center gap-1 text-[11px]"
-                          >
-                            {copiedKey === 'split-raw' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />} Copy Full Stream
-                          </button>
+                          <span className="font-medium text-[11px]">Extracted OCR Content ({activeRecord.lines_count} lines):</span>
                         </div>
-                        <pre className="rounded-xl bg-slate-900 p-3 text-[10px] font-mono text-slate-100 max-h-36 overflow-y-auto leading-relaxed">
-                          {activeRecord.raw_text}
-                        </pre>
+                        <OcrReadableViewer
+                          record={activeRecord}
+                          compact
+                          onCopyRaw={() => handleCopyText(activeRecord.raw_text, 'split-raw')}
+                          copied={copiedKey === 'split-raw'}
+                        />
                       </div>
 
-                      {/* Direct Download Action Row */}
+                      {/* Direct Download Action Row (.txt & .xlsx only) */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t hairline pt-2.5">
                         <span className="text-[11px] font-semibold text-slate-700">Export OCR Extractions:</span>
                         <div className="flex items-center gap-1.5">
@@ -4924,17 +5495,9 @@ function PaddleOcrPanel({
                             size="sm"
                             variant="outline"
                             icon={<FileSpreadsheet className="size-3 text-emerald-600" />}
-                            onClick={() => handleDownloadOcrCsv(activeRecord)}
+                            onClick={() => handleDownloadOcrXlsx(activeRecord)}
                           >
-                            .csv
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            icon={<ArrowDownToLine className="size-3 text-indigo-600" />}
-                            onClick={() => handleDownloadOcrJson(activeRecord)}
-                          >
-                            .json
+                            .xlsx
                           </Button>
                         </div>
                       </div>
@@ -5070,10 +5633,10 @@ function PaddleOcrPanel({
                         </button>
                         <button
                           type="button"
-                          title="Download Accounting CSV (.csv)"
+                          title="Download Excel Workbook (.xlsx)"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleDownloadOcrCsv(item);
+                            handleDownloadOcrXlsx(item);
                           }}
                           className="grid size-8 place-items-center rounded-lg border hairline bg-white text-slate-600 hover:border-amber-400 hover:text-amber-700 transition-colors shadow-2xs"
                         >
@@ -5173,7 +5736,7 @@ function PaddleOcrPanel({
                     </button>
                     <button
                       type="button"
-                      title="Download OCR text"
+                      title="Download OCR text (.txt)"
                       onClick={(e) => {
                         e.stopPropagation();
                         handleDownloadOcrText(item);
@@ -5181,6 +5744,17 @@ function PaddleOcrPanel({
                       className="p-1 rounded text-slate-500 hover:text-emerald-700 hover:bg-slate-100"
                     >
                       <FileText className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Download OCR Excel (.xlsx)"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadOcrXlsx(item);
+                      }}
+                      className="p-1 rounded text-slate-500 hover:text-blue-700 hover:bg-slate-100"
+                    >
+                      <FileSpreadsheet className="size-3.5" />
                     </button>
                   </div>
                 </div>
@@ -5249,9 +5823,8 @@ function PaddleOcrPanel({
                       <button
                         type="button"
                         onClick={() => setShowBoundingBoxes(!showBoundingBoxes)}
-                        className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${
-                          showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
-                        }`}
+                        className={`rounded px-2 py-0.5 border text-[10px] font-semibold transition-colors ${showBoundingBoxes ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'bg-white border-slate-200 text-slate-600'
+                          }`}
                       >
                         {showBoundingBoxes ? 'OCR Boxes: ON' : 'OCR Boxes: OFF'}
                       </button>
@@ -5302,33 +5875,30 @@ function PaddleOcrPanel({
                     <button
                       type="button"
                       onClick={() => setInspectTab('entities')}
-                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
-                        inspectTab === 'entities'
-                          ? 'border-blue-600 text-blue-700 font-semibold'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
-                      }`}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${inspectTab === 'entities'
+                        ? 'border-blue-600 text-blue-700 font-semibold'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                        }`}
                     >
                       <FileText className="size-3.5" /> Form Entities
                     </button>
                     <button
                       type="button"
                       onClick={() => setInspectTab('text')}
-                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
-                        inspectTab === 'text'
-                          ? 'border-blue-600 text-blue-700 font-semibold'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
-                      }`}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${inspectTab === 'text'
+                        ? 'border-blue-600 text-blue-700 font-semibold'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                        }`}
                     >
                       <FileCode className="size-3.5" /> Raw OCR Text ({inspectModalRecord.lines_count})
                     </button>
                     <button
                       type="button"
                       onClick={() => setInspectTab('blocks')}
-                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${
-                        inspectTab === 'blocks'
-                          ? 'border-blue-600 text-blue-700 font-semibold'
-                          : 'border-transparent text-slate-500 hover:text-slate-800'
-                      }`}
+                      className={`flex items-center gap-1.5 pb-2 px-2.5 border-b-2 transition-colors ${inspectTab === 'blocks'
+                        ? 'border-blue-600 text-blue-700 font-semibold'
+                        : 'border-transparent text-slate-500 hover:text-slate-800'
+                        }`}
                     >
                       <ScanLine className="size-3.5" /> Line Coordinates
                     </button>
@@ -5458,41 +6028,33 @@ function PaddleOcrPanel({
                           size="sm"
                           variant="outline"
                           icon={<FileSpreadsheet className="size-3.5 text-emerald-600" />}
-                          onClick={() => handleDownloadOcrCsv(inspectModalRecord)}
+                          onClick={() => handleDownloadOcrXlsx(inspectModalRecord)}
                         >
-                          Download Accounting CSV
+                          Download Excel (.xlsx)
                         </Button>
                       </div>
                     </div>
                   )}
 
-                  {/* Tab 2: Raw Text Stream */}
+                  {/* Tab 2: Formatted & Raw Text Stream */}
                   {inspectTab === 'text' && (
                     <div className="space-y-2 flex-1 overflow-y-auto">
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-muted text-[11px]">Full Stream ({inspectModalRecord.lines_count} lines)</span>
-                        <div className="flex gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            icon={copiedKey === 'modal-raw' ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
-                            onClick={() => handleCopyText(inspectModalRecord.raw_text, 'modal-raw')}
-                          >
-                            {copiedKey === 'modal-raw' ? 'Copied!' : 'Copy'}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            icon={<Download className="size-3 text-blue-600" />}
-                            onClick={() => handleDownloadOcrText(inspectModalRecord)}
-                          >
-                            Download .txt
-                          </Button>
-                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Download className="size-3 text-blue-600" />}
+                          onClick={() => handleDownloadOcrText(inspectModalRecord)}
+                        >
+                          Download .txt
+                        </Button>
                       </div>
-                      <pre className="rounded-2xl border hairline bg-slate-950 p-4 font-mono text-xs text-slate-100 overflow-x-auto leading-relaxed max-h-[340px]">
-                        {inspectModalRecord.raw_text}
-                      </pre>
+                      <OcrReadableViewer
+                        record={inspectModalRecord}
+                        onCopyRaw={() => handleCopyText(inspectModalRecord.raw_text, 'modal-raw')}
+                        copied={copiedKey === 'modal-raw'}
+                      />
                     </div>
                   )}
 
@@ -5504,10 +6066,10 @@ function PaddleOcrPanel({
                         <Button
                           size="sm"
                           variant="outline"
-                          icon={<ArrowDownToLine className="size-3 text-indigo-600" />}
-                          onClick={() => handleDownloadOcrJson(inspectModalRecord)}
+                          icon={<FileSpreadsheet className="size-3 text-emerald-600" />}
+                          onClick={() => handleDownloadOcrXlsx(inspectModalRecord)}
                         >
-                          Download JSON
+                          Download .xlsx
                         </Button>
                       </div>
                       {inspectModalRecord.lines.map((line) => (
@@ -5540,8 +6102,8 @@ function PaddleOcrPanel({
                 <Button size="sm" variant="outline" icon={<FileText className="size-3.5" />} onClick={() => handleDownloadOcrText(inspectModalRecord)}>
                   Download OCR .txt
                 </Button>
-                <Button size="sm" variant="outline" icon={<FileSpreadsheet className="size-3.5" />} onClick={() => handleDownloadOcrCsv(inspectModalRecord)}>
-                  Download CSV
+                <Button size="sm" variant="outline" icon={<FileSpreadsheet className="size-3.5" />} onClick={() => handleDownloadOcrXlsx(inspectModalRecord)}>
+                  Download .xlsx
                 </Button>
                 <Button size="sm" variant="primary" onClick={() => setInspectModalRecord(null)}>
                   Close
@@ -5591,7 +6153,7 @@ function screenDescription(screen: Screen, role: DemoRole) {
     submissions: role === 'admin'
       ? 'Read submitted monthly periods, deterministic findings, and review timelines.'
       : 'Review submitted monthly periods, findings, and client follow-up requests.',
-    banking: 'Review statement samples and mark transaction matches for the demo.',
+    banking: 'Track every client’s money in and out, match receipts, and resolve missing documents.',
     correspondence: 'Track tax-office letters, owners and reply deadlines.',
     payroll: 'Organize payslips and employee records with a sensitive-data warning.',
     tasks: 'Manage recurring checklists and client reminders.',
@@ -5601,3 +6163,4 @@ function screenDescription(screen: Screen, role: DemoRole) {
   };
   return descriptions[screen];
 }
+

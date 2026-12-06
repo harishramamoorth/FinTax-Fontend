@@ -25,8 +25,16 @@ import { Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
-import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { uploadAccountingDriveFile, checkDriveStatus } from '@/services/driveFiles';
 import { readDemoSession } from '../../shared/demoAuth';
+import StatementUploadWizard from './StatementUploadWizard';
+import {
+  fetchSavedBankAccounts,
+  uploadMoneyStatement,
+  validateIbanMod97,
+  type MoneyStatementItem,
+  type SavedBankAccount,
+} from '@/services/moneyTracking';
 
 export type UploadAreaId = 'formation' | 'payroll' | 'accounting' | 'correspondence';
 
@@ -326,6 +334,57 @@ export default function ClientUploadInterface({
   const [uploadComplete, setUploadComplete] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [uploadedWarnings, setUploadedWarnings] = useState<Array<{ name: string; warning: string }>>([]);
+  const [driveConnected, setDriveConnected] = useState<boolean | null>(null); // null = checking
+
+  // Money-tracking structured fields for Bank statements & Cash Statement
+  const [savedAccounts, setSavedAccounts] = useState<SavedBankAccount[]>([]);
+  const [bankName, setBankName] = useState<string>('RAKBANK');
+  const [bankNameOther, setBankNameOther] = useState<string>('');
+  const [ibanInput, setIbanInput] = useState<string>('');
+  const [accountNo, setAccountNo] = useState<string>('');
+  const [cashMethod, setCashMethod] = useState<string>('Petty cash box');
+  const [cashMethodOther, setCashMethodOther] = useState<string>('');
+  const [custodian, setCustodian] = useState<string>('');
+  const [stmtCurrency, setStmtCurrency] = useState<'AED' | 'USD' | 'EUR'>('AED');
+  const [stmtMonth, setStmtMonth] = useState<string>(() => {
+    const mIdx = MONTH_NAMES.findIndex((m) => selectedMonth.toLowerCase().includes(m.toLowerCase()));
+    const mm = mIdx >= 0 ? String(mIdx + 1).padStart(2, '0') : '12';
+    return `${selectedYear}-${mm}`;
+  });
+  const [openingBalance, setOpeningBalance] = useState<string>('');
+  const [closingBalance, setClosingBalance] = useState<string>('');
+  const [uploadedStatementSummary, setUploadedStatementSummary] = useState<MoneyStatementItem | null>(null);
+
+  React.useEffect(() => {
+    const mIdx = MONTH_NAMES.findIndex((m) => targetMonth.toLowerCase().includes(m.toLowerCase()));
+    const mm = mIdx >= 0 ? String(mIdx + 1).padStart(2, '0') : '12';
+    const yMatch = targetMonth.match(/\b(20\d{2})\b/);
+    const yr = yMatch ? yMatch[1] : String(selectedYear);
+    setStmtMonth(`${yr}-${mm}`);
+  }, [targetMonth, selectedYear]);
+
+  React.useEffect(() => {
+    const sess = readDemoSession();
+    const folder = clientFolder || sess?.clientFolder || '07_002_haris';
+    fetchSavedBankAccounts(folder).then(setSavedAccounts).catch(() => setSavedAccounts([]));
+  }, [clientFolder]);
+
+  const isBankStmt = selectedArea === 'accounting' && selectedOption === 'Bank statements';
+  const isCashStmt = selectedArea === 'accounting' && selectedOption === 'Cash Statement';
+  const ibanValidation = validateIbanMod97(ibanInput);
+  const effectiveBankName = bankName === 'Other' ? bankNameOther.trim() : bankName.trim();
+  const effectiveCashMethod = cashMethod === 'Other' ? cashMethodOther.trim() : cashMethod.trim();
+  const isValidNum = (v: string) => v.trim() !== '' && !Number.isNaN(Number(v.trim()));
+  const isStatementFormValid = isBankStmt
+    ? Boolean(effectiveBankName && ibanValidation.valid && stmtMonth && isValidNum(openingBalance) && isValidNum(closingBalance))
+    : isCashStmt
+    ? Boolean(effectiveCashMethod && custodian.trim() && stmtMonth && isValidNum(openingBalance) && isValidNum(closingBalance))
+    : true;
+
+  // Check Drive connection once on mount
+  React.useEffect(() => {
+    checkDriveStatus().then((s) => setDriveConnected(s.connected)).catch(() => setDriveConnected(false));
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -342,6 +401,10 @@ export default function ClientUploadInterface({
   };
 
   const handleFilesAdded = (files: FileList | null) => {
+    if (!isStatementFormValid) {
+      setQueueError('Please complete all required statement fields above before adding files.');
+      return;
+    }
     if (!files || files.length === 0) return;
     setQueueError(null);
     const validItems: QueuedFile[] = [];
@@ -454,19 +517,54 @@ export default function ClientUploadInterface({
           const monthIdx = MONTH_NAMES.findIndex((m) => targetMonth.toLowerCase().includes(m.toLowerCase()));
           const uploadMonth = monthIdx >= 0 ? monthIdx + 1 : undefined;
 
-          const driveResult = await uploadAccountingDriveFile(
-            qf.file,
-            targetFolder,
-            backendCategory,
-            qf.selectedOption,
-            { year: uploadYear, month: uploadMonth }
-          );
-          if (driveResult?.id) {
-            docId = driveResult.id;
-          }
-          if (driveResult?.warning) {
-            warningNotice = driveResult.warning;
-            warningsFound.push({ name: qf.name, warning: driveResult.warning });
+          if (qf.area === 'accounting' && (qf.selectedOption === 'Bank statements' || qf.selectedOption === 'Cash Statement')) {
+            const form = new FormData();
+            form.append('file', qf.file);
+            form.append('client_id', targetFolder);
+            form.append('type', qf.selectedOption === 'Bank statements' ? 'bank' : 'cash');
+            form.append('month', stmtMonth);
+            form.append('currency', stmtCurrency);
+            form.append('opening_balance', openingBalance.trim());
+            form.append('closing_balance', closingBalance.trim());
+            if (qf.selectedOption === 'Bank statements') {
+              form.append('bank_name', effectiveBankName);
+              form.append('iban', ibanValidation.normalized);
+              form.append('account_no', accountNo.trim());
+            } else {
+              form.append('cash_method', effectiveCashMethod);
+              form.append('custodian', custodian.trim());
+            }
+            const stmtRes = await uploadMoneyStatement(form);
+            setUploadedStatementSummary(stmtRes);
+            if (stmtRes.drive_file_id) {
+              docId = stmtRes.drive_file_id;
+            }
+            if (stmtRes.balance_status === 'mismatch') {
+              const msg = `Balance mismatch: ${stmtRes.balance_diff} ${stmtRes.currency}`;
+              warningNotice = msg;
+              warningsFound.push({ name: qf.name, warning: msg });
+            } else if (stmtRes.iban_mismatch) {
+              const msg = `IBAN mismatch: typed ${stmtRes.iban}, file shows ${stmtRes.file_iban}`;
+              warningNotice = msg;
+              warningsFound.push({ name: qf.name, warning: msg });
+            }
+            // Refresh saved accounts
+            fetchSavedBankAccounts(targetFolder).then(setSavedAccounts).catch(() => {});
+          } else {
+            const driveResult = await uploadAccountingDriveFile(
+              qf.file,
+              targetFolder,
+              backendCategory,
+              qf.selectedOption,
+              { year: uploadYear, month: uploadMonth }
+            );
+            if (driveResult?.id) {
+              docId = driveResult.id;
+            }
+            if (driveResult?.warning) {
+              warningNotice = driveResult.warning;
+              warningsFound.push({ name: qf.name, warning: driveResult.warning });
+            }
           }
         } catch (err) {
           console.warn('Google Drive direct upload notice:', err);
@@ -543,10 +641,29 @@ export default function ClientUploadInterface({
     setUploadProgress(0);
     setQueueError(null);
     setUploadedWarnings([]);
+    setUploadedStatementSummary(null);
   };
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {/* Drive connection warning banner */}
+      {driveConnected === false && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 shadow-sm">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+          <div>
+            <span className="font-semibold">
+              {t3(portalLang, 'Google Drive not connected', 'Google Drive nicht verbunden', 'Google Drive غير متصل')}
+            </span>
+            {' — '}
+            {t3(
+              portalLang,
+              'Files will be saved locally on the server and synced to Drive when the connection is restored. Your uploads are not lost.',
+              'Dateien werden lokal auf dem Server gespeichert und mit Drive synchronisiert, sobald die Verbindung wiederhergestellt ist.',
+              'سيتم حفظ الملفات محلياً وسيتم مزامنتها مع Drive عند استعادة الاتصال. لم تُفقد ملفاتك.'
+            )}
+          </div>
+        </div>
+      )}
       {/* Target Period Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-sm">
         <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
@@ -711,6 +828,40 @@ export default function ClientUploadInterface({
             </p>
           </div>
 
+          {uploadedStatementSummary && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-left text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-800">
+                  {uploadedStatementSummary.type === 'bank'
+                    ? `${uploadedStatementSummary.bank_name} · ${uploadedStatementSummary.iban}`
+                    : `${uploadedStatementSummary.cash_method} · ${uploadedStatementSummary.custodian}`}
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    uploadedStatementSummary.status === 'Verified'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : uploadedStatementSummary.status === 'Needs attention'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-sky-100 text-sky-800'
+                  }`}
+                >
+                  {uploadedStatementSummary.status}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+                <div><span className="text-slate-500 block">Opening</span><strong>{uploadedStatementSummary.opening_balance} {uploadedStatementSummary.currency}</strong></div>
+                <div><span className="text-slate-500 block">Total In</span><strong className="text-emerald-700">+{uploadedStatementSummary.total_in}</strong></div>
+                <div><span className="text-slate-500 block">Total Out</span><strong className="text-rose-700">-{uploadedStatementSummary.total_out}</strong></div>
+                <div><span className="text-slate-500 block">Closing</span><strong>{uploadedStatementSummary.closing_balance} {uploadedStatementSummary.currency}</strong></div>
+              </div>
+              {uploadedStatementSummary.transactions_count !== undefined && (
+                <p className="text-[11px] text-slate-600">
+                  Extracted {uploadedStatementSummary.transactions_count} transaction(s) · Balance check: <strong>{uploadedStatementSummary.balance_status}</strong>
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 pt-2">
             <Button
               variant="outline"
@@ -848,6 +999,48 @@ export default function ClientUploadInterface({
             </div>
           </div>
 
+          {/* 3-STEP STATEMENT WIZARD FOR BANK & CASH STATEMENTS */}
+          {(isBankStmt || isCashStmt) ? (
+            <StatementUploadWizard
+              clientFolder={clientFolder || readDemoSession()?.clientFolder || '07_002_haris'}
+              stmtType={isBankStmt ? 'bank' : 'cash'}
+              defaultMonth={stmtMonth}
+              uploadedBy={readDemoSession()?.email || 'client@fintax.demo'}
+              onCompleted={(stmt) => {
+                const docTypeLabel = stmt.type === 'bank' ? 'Bank statements' : 'Cash Statement';
+                onUploadSuccess?.([
+                  {
+                    id: stmt.drive_file_id || stmt.id,
+                    name: stmt.filename,
+                    clientId: readDemoSession()?.email || 'client@fintax.demo',
+                    folder: stmt.client_id,
+                    category: stmt.type === 'bank' ? 'bank_statement' : 'cash_book',
+                    area: 'accounting',
+                    documentType: docTypeLabel,
+                    status: stmt.status === 'Needs attention' ? 'rejected' : 'processing',
+                    sample: false,
+                    confidence: 0.98,
+                    createdAt: new Date().toISOString(),
+                    sizeBytes: 0,
+                    note: `${stmt.month} · ${docTypeLabel}`,
+                    fields: {
+                      documentDate: stmt.period_to || `${stmt.month}-01`,
+                      counterparty: stmt.bank_name || stmt.custodian || '',
+                      reference: stmt.iban || stmt.cash_method || '',
+                      description: `${docTypeLabel} · ${stmt.currency} (${stmt.balance_status})`,
+                      netAmount: '',
+                      vatRate: '',
+                      vatAmount: '',
+                      grossAmount: stmt.closing_balance || '0.00',
+                      debitAccount: '',
+                      creditAccount: '',
+                    },
+                  },
+                ]);
+              }}
+            />
+          ) : (
+            <>
           {/* STEP 3: DRAG & DROP UPLOAD ZONE */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
@@ -856,15 +1049,32 @@ export default function ClientUploadInterface({
             <div
               onDragOver={(e) => {
                 e.preventDefault();
-                setDragOver(true);
+                if (isStatementFormValid) setDragOver(true);
               }}
               onDragLeave={() => setDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 sm:p-8 text-center cursor-pointer transition-all touch-manipulation active:scale-[0.99] ${
-                dragOver
-                  ? 'border-sky-500 bg-sky-50/70 scale-[0.99]'
-                  : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/50 shadow-sm'
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                if (!isStatementFormValid) {
+                  setQueueError('Complete all required statement fields above before dropping files.');
+                  return;
+                }
+                handleDrop(e);
+              }}
+              onClick={() => {
+                if (!isStatementFormValid) {
+                  setQueueError('Complete all required statement fields above before selecting files.');
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
+              aria-disabled={!isStatementFormValid}
+              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-5 sm:p-8 text-center transition-all touch-manipulation ${
+                !isStatementFormValid
+                  ? 'border-slate-200 bg-slate-100/80 opacity-60 cursor-not-allowed'
+                  : dragOver
+                  ? 'border-sky-500 bg-sky-50/70 scale-[0.99] cursor-pointer'
+                  : 'border-slate-300 bg-white hover:border-slate-400 hover:bg-slate-50/50 shadow-sm cursor-pointer active:scale-[0.99]'
               }`}
             >
               <input
@@ -1029,6 +1239,8 @@ export default function ClientUploadInterface({
                 </Button>
               </div>
             </div>
+          )}
+            </>
           )}
         </div>
       )}

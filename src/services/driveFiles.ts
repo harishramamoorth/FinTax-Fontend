@@ -499,6 +499,24 @@ export function checkClientDeletionWindow(uploadedAt?: string | number | Date | 
   };
 }
 
+export interface DriveStatusResult {
+  connected: boolean;
+  root_folder_id?: string;
+  error?: string | null;
+  message: string;
+}
+
+/** Check whether Google Drive is reachable from the backend. */
+export async function checkDriveStatus(): Promise<DriveStatusResult> {
+  try {
+    const res = await fetchWithBackendFallback('/api/drive/status', { method: 'GET' });
+    if (res.ok) return (await res.json()) as DriveStatusResult;
+    return { connected: false, message: `Drive status check returned ${res.status}` };
+  } catch (e) {
+    return { connected: false, message: `Drive status check failed: ${e}` };
+  }
+}
+
 export async function deleteAccountingDriveFile(fileId: string, role: string = 'client'): Promise<void> {
   const headers = getAuthHeaders({ 'x-user-role': role });
   let response: Response | null = null;
@@ -721,6 +739,50 @@ export async function backendStaffLogin(credentials: {
     };
   }>(response);
   return data;
+}
+
+export interface BackendStaffAccount {
+  id: string;
+  username: string;
+  email: string;
+  display_name: string;
+  role: 'staff' | 'admin' | string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export async function getBackendStaffAccounts(): Promise<BackendStaffAccount[]> {
+  const response = await fetchWithBackendFallback('/api/staff', {
+    headers: getAuthHeaders(),
+    cache: 'no-store',
+  });
+  return await readJson<BackendStaffAccount[]>(response);
+}
+
+export async function createBackendStaffAccount(payload: {
+  username: string;
+  email: string;
+  display_name: string;
+  password: string;
+  role?: string;
+}): Promise<BackendStaffAccount> {
+  const response = await fetchWithBackendFallback('/api/staff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify(payload),
+  });
+  return await readJson<BackendStaffAccount>(response);
+}
+
+export async function deleteBackendStaffAccount(staffId: string): Promise<void> {
+  const response = await fetchWithBackendFallback(`/api/staff/${encodeURIComponent(staffId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!response.ok && response.status !== 204 && response.status !== 404) {
+    const err = await response.json().catch(() => null);
+    throw new Error(err?.detail || `Failed to remove staff (${response.status})`);
+  }
 }
 
 export interface DatevBatchExportResult {

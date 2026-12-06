@@ -1,0 +1,385 @@
+import { fetchWithBackendFallback, getBackendBaseUrl } from './driveFiles';
+import { validateIbanCountryAware } from '@/lib/ibanAndCurrency';
+
+export type ClientHealthStatus = 'no_data' | 'waiting' | 'healthy' | 'needs_attention' | 'critical';
+
+export interface SavedBankAccount {
+  id: string;
+  type: 'bank' | 'cash';
+  country: string;
+  bank_name: string;
+  bic: string;
+  iban: string;
+  account_no: string;
+  currency: string;
+  cash_method: string;
+  custodian: string;
+}
+
+export interface MoneyStatementItem {
+  id: string;
+  client_id: string;
+  account_id: string;
+  type: 'bank' | 'cash';
+  country: string;
+  bank_name: string;
+  bic: string;
+  iban: string;
+  account_no: string;
+  cash_method: string;
+  custodian: string;
+  linked_bank_account_id: string;
+  currency: string;
+  month: string;
+  period_from: string;
+  period_to: string;
+  opening_balance: string;
+  closing_balance: string;
+  total_in: string;
+  total_out: string;
+  balance_status: 'verified' | 'mismatch' | 'pending';
+  balance_diff: string;
+  iban_mismatch: boolean;
+  file_iban: string;
+  file_url: string;
+  file_hash: string;
+  source: 'ocr' | 'csv' | 'manual';
+  client_note: string;
+  filename: string;
+  drive_file_id: string;
+  status: 'Received' | 'Needs attention' | 'Verified';
+  transactions_count?: number | null;
+  created_at: string;
+}
+
+export interface MoneyLinkedDocument {
+  match_id: string;
+  document_id: string;
+  filename: string;
+  vendor: string;
+  date: string;
+  file_url: string;
+  matched_amount: string;
+  match_type: 'auto' | 'manual';
+  status: 'confirmed' | 'suggested' | 'rejected';
+  score: number;
+}
+
+export interface MoneyTransactionItem {
+  id: string;
+  statement_id: string;
+  statement_file_url: string;
+  statement_filename: string;
+  date: string;
+  description: string;
+  counterparty: string;
+  amount_in: string;
+  amount_out: string;
+  currency: string;
+  matched_amount: string;
+  difference: string;
+  status: 'matched' | 'partial' | 'unmatched' | 'pending';
+  is_cash_withdrawal: boolean;
+  duplicate_flag: boolean;
+  note: string;
+  linked_documents: MoneyLinkedDocument[];
+  suggested_matches: MoneyLinkedDocument[];
+}
+
+export interface MoneyAlertItem {
+  id: string;
+  month: string;
+  statement_id?: string | null;
+  transaction_id?: string | null;
+  type: string;
+  severity: 'red' | 'yellow' | 'info';
+  message: string;
+  resolved: boolean;
+  resolved_by?: string;
+  note: string;
+  created_at: string;
+}
+
+export interface MoneyDocumentItem {
+  id: string;
+  filename: string;
+  document_type: string;
+  vendor: string;
+  date: string;
+  amount: string;
+  currency: string;
+  month: string;
+  file_url: string;
+  is_linked: boolean;
+}
+
+export interface MoneyAuditLogItem {
+  id: string;
+  actor_role: string;
+  actor_name: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  note: string;
+  before?: Record<string, any> | null;
+  after?: Record<string, any> | null;
+  created_at: string;
+}
+
+export interface AdminMoneyClientSummary {
+  client_id: string;
+  company_name: string;
+  health: ClientHealthStatus;
+  accounts_count: number;
+  expected_statements: number;
+  statements_count: number;
+  transactions_count: number;
+  open_alerts: number;
+  total_in: string;
+  total_out: string;
+  documented: string;
+  documented_pct: number;
+  unexplained: string;
+  currency: string;
+  last_upload_at: string;
+}
+
+export interface AdminClientMoneyDetail {
+  client_id: string;
+  currency: string;
+  health: ClientHealthStatus;
+  summary: {
+    total_in: string;
+    total_out: string;
+    documented: string;
+    unexplained: string;
+    progress_pct: number;
+  };
+  accounts: SavedBankAccount[];
+  statements: MoneyStatementItem[];
+  all_months: string[];
+  monthly_flow: Array<{ month: string; total_in: string; total_out: string }>;
+  top_counterparties: Array<{ name: string; total_out: string }>;
+  transactions: MoneyTransactionItem[];
+  alerts: MoneyAlertItem[];
+  documents: MoneyDocumentItem[];
+  audit_logs: MoneyAuditLogItem[];
+}
+
+export interface ClientMoneySummary {
+  client_id: string;
+  statements: MoneyStatementItem[];
+  expected_accounts_count: number;
+  received_accounts_count: number;
+  missing_accounts: Array<{ account_id: string; label: string; type: string }>;
+  alerts: MoneyAlertItem[];
+  documents_needed: Array<{
+    transaction_id: string;
+    date: string;
+    description: string;
+    amount: string;
+    currency: string;
+    explained_amount: string;
+    unexplained_amount: string;
+    status: string;
+  }>;
+}
+
+export interface StatementPreviewResult {
+  filename: string;
+  file_hash: string;
+  source: 'ocr' | 'csv' | 'manual';
+  file_iban: string;
+  duplicate: {
+    id: string;
+    filename: string;
+    month: string;
+    iban: string;
+    created_at: string;
+  } | null;
+  transactions: Array<{
+    date: string;
+    description: string;
+    amount_in: string;
+    amount_out: string;
+  }>;
+}
+
+export function validateIbanMod97(raw: string, expectedCountry?: string): { valid: boolean; normalized: string; error: string } {
+  const res = validateIbanCountryAware(raw, expectedCountry);
+  return { valid: res.valid, normalized: res.normalized, error: res.error };
+}
+
+export async function fetchSavedBankAccounts(clientId: string): Promise<SavedBankAccount[]> {
+  try {
+    const res = await fetchWithBackendFallback(`/api/money/saved-accounts?client_id=${encodeURIComponent(clientId)}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.accounts) ? data.accounts : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function previewStatementExtraction(form: FormData): Promise<StatementPreviewResult> {
+  const res = await fetchWithBackendFallback('/api/money/statements/extract-preview', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Extraction preview failed.' }));
+    throw new Error(err.detail || 'Extraction preview failed.');
+  }
+  return (await res.json()) as StatementPreviewResult;
+}
+
+export async function uploadMoneyStatement(form: FormData): Promise<MoneyStatementItem> {
+  const res = await fetchWithBackendFallback('/api/money/statements/upload', {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Statement upload failed.' }));
+    throw new Error(err.detail || 'Statement upload failed.');
+  }
+  const data = await res.json();
+  return data.statement as MoneyStatementItem;
+}
+
+export async function fetchClientMoneySummary(clientId: string, month?: string): Promise<ClientMoneySummary | null> {
+  try {
+    const qs = new URLSearchParams({ client_id: clientId });
+    if (month) qs.set('month', month);
+    const res = await fetchWithBackendFallback(`/api/money/client/summary?${qs.toString()}`);
+    if (!res.ok) return null;
+    return (await res.json()) as ClientMoneySummary;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoneyClientSummary[]> {
+  const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
+  const res = await fetchWithBackendFallback(`/api/money/admin/clients${qs}`, {
+    headers: { 'x-user-role': 'admin' },
+  });
+  if (!res.ok) throw new Error('Failed to load client money-tracking list.');
+  const data = await res.json();
+  return Array.isArray(data.clients) ? data.clients : [];
+}
+
+export async function fetchAdminClientMoneyDetail(
+  clientId: string,
+  filters?: { month?: string; iban?: string; type?: string; status?: string }
+): Promise<AdminClientMoneyDetail> {
+  const qs = new URLSearchParams();
+  if (filters?.month && filters.month !== 'all') qs.set('month', filters.month);
+  if (filters?.iban && filters.iban !== 'all') qs.set('iban', filters.iban);
+  if (filters?.type && filters.type !== 'all') qs.set('type', filters.type);
+  if (filters?.status && filters.status !== 'all') qs.set('status', filters.status);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetchWithBackendFallback(`/api/money/admin/client/${encodeURIComponent(clientId)}${query}`, {
+    headers: { 'x-user-role': 'admin' },
+  });
+  if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
+  return (await res.json()) as AdminClientMoneyDetail;
+}
+
+export async function markTransactionExplained(txId: string, note: string, actorName = 'Admin'): Promise<void> {
+  const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}/explain`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify({ note, actor_name: actorName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to mark explained.' }));
+    throw new Error(err.detail || 'Failed to mark explained.');
+  }
+}
+
+export async function editTransactionRow(
+  txId: string,
+  updates: { date?: string; description?: string; amount_in?: string; amount_out?: string; actor_name?: string }
+): Promise<void> {
+  const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to update transaction.' }));
+    throw new Error(err.detail || 'Failed to update transaction.');
+  }
+}
+
+export async function manualMatchTransaction(
+  txId: string,
+  documentId: string,
+  matchedAmount?: string,
+  actorName = 'Admin'
+): Promise<void> {
+  const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}/match`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify({ document_id: documentId, matched_amount: matchedAmount || null, actor_name: actorName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Manual match failed.' }));
+    throw new Error(err.detail || 'Manual match failed.');
+  }
+}
+
+export async function decideSuggestedMatch(matchId: string, decision: 'confirm' | 'reject', actorName = 'Admin'): Promise<void> {
+  const res = await fetchWithBackendFallback(`/api/money/admin/matches/${encodeURIComponent(matchId)}/decide`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify({ decision, actor_name: actorName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to decide suggested match.' }));
+    throw new Error(err.detail || 'Failed to decide suggested match.');
+  }
+}
+
+export async function requestMissingDocumentForAlert(alertId: string, note = '', actorName = 'Admin'): Promise<{ message_sent: string }> {
+  const res = await fetchWithBackendFallback(`/api/money/admin/alerts/${encodeURIComponent(alertId)}/request-document`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify({ note, actor_name: actorName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Request failed.' }));
+    throw new Error(err.detail || 'Request failed.');
+  }
+  return await res.json();
+}
+
+export async function bulkRequestMissingDocuments(
+  clientId: string,
+  transactionIds: string[],
+  note = '',
+  actorName = 'Admin'
+): Promise<{ message_sent: string; count: number }> {
+  const res = await fetchWithBackendFallback('/api/money/admin/transactions/bulk-request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    body: JSON.stringify({ client_id: clientId, transaction_ids: transactionIds, note, actor_name: actorName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Bulk request failed.' }));
+    throw new Error(err.detail || 'Bulk request failed.');
+  }
+  return await res.json();
+}
+
+export function getAdminMoneyExportUrl(clientId: string, month?: string): string {
+  const base = getBackendBaseUrl();
+  const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
+  return `${base}/api/money/admin/client/${encodeURIComponent(clientId)}/export.xlsx${qs}`;
+}
+
+export function getAdminMoneyPdfExportUrl(clientId: string, month?: string): string {
+  const base = getBackendBaseUrl();
+  const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
+  return `${base}/api/money/admin/client/${encodeURIComponent(clientId)}/export.pdf${qs}`;
+}

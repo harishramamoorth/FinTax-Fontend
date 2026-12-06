@@ -43,6 +43,7 @@ import {
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoCategory } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
+import { fetchClientMoneySummary, type ClientMoneySummary } from '@/services/moneyTracking';
 import { usePortalLanguage, localizeMonthName, isRtl } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
 import ClientUploadInterface, { type UploadAreaId, optionToDemoCategory } from './ClientUploadInterface';
@@ -244,7 +245,7 @@ export default function ClientMonthlyDashboard({
         t3(
           portalLang,
           'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
-          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+          'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 30 Minuten nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
           'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
         )
       );
@@ -693,6 +694,14 @@ export default function ClientMonthlyDashboard({
     }
   };
 
+  const [clientMoneySummary, setClientMoneySummary] = useState<ClientMoneySummary | null>(null);
+
+  useEffect(() => {
+    const sess = readDemoSession();
+    const folder = sess?.clientFolder || '07_002_haris';
+    fetchClientMoneySummary(folder).then(setClientMoneySummary).catch(() => setClientMoneySummary(null));
+  }, [allDocuments.length]);
+
   // Switch month and activate focused workspace
   const handleSelectMonth = (monthName: string) => {
     setSelectedMonth(monthName);
@@ -703,6 +712,79 @@ export default function ClientMonthlyDashboard({
 
   return (
     <div className="space-y-4">
+      {/* Client Money Tracking: Statements, Alerts & Documents Needed (own data only) */}
+      {clientMoneySummary && (clientMoneySummary.alerts.length > 0 || clientMoneySummary.documents_needed.length > 0 || clientMoneySummary.missing_accounts.length > 0) && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50/70 p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 text-amber-700" />
+              <h3 className="text-xs font-bold text-amber-950">
+                Money Tracking: Statements, Alerts &amp; Documents Needed
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              <span className="rounded-full bg-white border border-amber-200 px-2.5 py-0.5 text-slate-800">
+                Statements: {clientMoneySummary.received_accounts_count}/{Math.max(clientMoneySummary.expected_accounts_count, clientMoneySummary.received_accounts_count)} received
+              </span>
+              <span className="rounded-full bg-amber-200/80 px-2.5 py-0.5 text-amber-950">
+                {clientMoneySummary.alerts.length} Alert(s) · {clientMoneySummary.documents_needed.length} Need Receipts
+              </span>
+            </div>
+          </div>
+
+          {clientMoneySummary.missing_accounts.length > 0 && (
+            <div className="rounded-xl border border-sky-200 bg-white px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span className="text-slate-700">
+                <strong>Missing statements:</strong> {clientMoneySummary.missing_accounts.map((m) => m.label).join(', ')}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => { handleSelectMonth(selectedMonth); setShowUploadDropzone(true); }}>
+                Upload Statement
+              </Button>
+            </div>
+          )}
+
+          {clientMoneySummary.alerts.length > 0 && (
+            <div className="space-y-1.5">
+              {clientMoneySummary.alerts.slice(0, 4).map((al) => (
+                <div key={al.id} className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs">
+                  <span className="font-medium text-slate-800">{al.message}</span>
+                  <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${al.severity === 'red' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {al.month || 'General'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {clientMoneySummary.documents_needed.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-white overflow-hidden">
+              <div className="bg-slate-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200">
+                Documents Needed (Unexplained Transactions)
+              </div>
+              <div className="divide-y divide-slate-100">
+                {clientMoneySummary.documents_needed.slice(0, 6).map((tx) => (
+                  <div key={tx.transaction_id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-mono text-[11px] text-slate-500 mr-2">{tx.date}</span>
+                      <span className="font-medium text-slate-800">{tx.description}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-bold text-rose-700 tabular-nums">{tx.unexplained_amount} {tx.currency} unexplained</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${tx.status === 'partial' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'}`}>
+                        {tx.status}
+                      </span>
+                      <Button size="sm" variant="outline" onClick={() => { handleSelectMonth(selectedMonth); setShowUploadDropzone(true); }}>
+                        Upload
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Submission or In-Place Notification Banner */}
       {submissionNotice && (
         <motion.div
@@ -1694,7 +1776,7 @@ export default function ClientMonthlyDashboard({
                                 title={t3(
                                   portalLang,
                                   'Locked: Clients can only delete files within 30 minutes of upload. Contact administrator to remove this file.',
-                                  'Gesperrt: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte Berater kontaktieren.',
+                                  'Gesperrt: Mandanten können Dateien nur innerhalb von 30 Minuten nach Upload löschen. Bitte Berater kontaktieren.',
                                   'مغلق: يمكن للعملاء حذف الملفات فقط خلال 4 ساعات من الرفع. يرجى الاتصال بالمسؤول.'
                                 )}
                               >
@@ -1865,3 +1947,4 @@ export default function ClientMonthlyDashboard({
     </div>
   );
 }
+

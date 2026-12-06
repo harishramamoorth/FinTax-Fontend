@@ -193,7 +193,7 @@ export default function ClientDashboardPage({
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
 
   const handleDeleteDoc = async (docId: string, docName: string) => {
-    // 4-hour client deletion window rule
+    // 30-minute client deletion window rule
     const existingDoc = clientDocs.find((d) => d.id === docId);
     if (existingDoc) {
       const windowStatus = checkClientDeletionWindow(existingDoc.createdAt);
@@ -202,8 +202,8 @@ export default function ClientDashboardPage({
           t3(
             portalLang,
             'Deletion window expired: Clients may only delete documents within 30 minutes of upload. Please contact your accountant or administrator to delete this document.',
-            'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 4 Stunden nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
-            'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 4 ساعات من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
+            'Löschfrist abgelaufen: Mandanten können Dateien nur innerhalb von 30 Minuten nach Upload löschen. Bitte kontaktieren Sie Ihren Berater.',
+            'انتهت مهلة الحذف: يمكن للعملاء حذف المستندات فقط خلال 30 دقيقة من رفعها. يرجى التواصل مع المسؤول أو المحاسب لحذفها.'
           )
         );
         return;
@@ -1313,3 +1313,4 @@ export default function ClientDashboardPage({
     </div>
   );
 }
+
