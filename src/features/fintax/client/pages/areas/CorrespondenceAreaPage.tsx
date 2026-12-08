@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
 import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 import { t3 } from '../../clientPageUtils';
 import {
   useClientAreaRecords,

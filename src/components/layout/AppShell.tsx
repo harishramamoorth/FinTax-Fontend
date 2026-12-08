@@ -13,26 +13,10 @@ import { portalText, usePortalLanguage } from '@/features/fintax/shared/portalLa
 import PrivacyNotice from '@/features/fintax/shared/PrivacyNotice';
 import { hasPrivacyConsent, recordPrivacyConsent } from '@/features/fintax/shared/privacyConsent';
 
-const DEFAULT_PORTAL_USER: FinTaxUser = {
-  id: 'usr-client-1',
-  username: 'clientdemo',
-  email: 'client@fintax.demo',
-  role: 'client',
-  client_id: 'cli-1',
-  client_number: 'FT-2026-101',
-  company_name: 'Muster GmbH',
-  must_change_password: false,
-  enabled: true,
-  assigned_client_ids: [],
-};
-
 export function AppShell({ children }: { children?: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [signedOut, setSignedOut] = useState(false);
-  const [privacyConsent, setPrivacyConsent] = useState<{ accountId: string; accepted: boolean } | null>({
-    accountId: 'portal:usr-client-1',
-    accepted: true,
-  });
+  const [privacyConsent, setPrivacyConsent] = useState<{ accountId: string; accepted: boolean } | null>(null);
   const [privacyError, setPrivacyError] = useState('');
   const language = usePortalLanguage((state) => state.language);
   const setLanguage = usePortalLanguage((state) => state.setLanguage);
@@ -72,7 +56,13 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
   if (account.isError && account.error instanceof ApiError && account.error.status === 401) {
     return <FinTaxLogin />;
   }
-  const user = account.data?.user || DEFAULT_PORTAL_USER;
+  if (account.isLoading) {
+    return <main className="grid min-h-screen place-items-center" role="status">{t('loadingSignIn')}</main>;
+  }
+  if (account.isError) {
+    return <main className="grid min-h-screen place-items-center p-6"><p role="alert" className="text-sm text-bad">{errorMessage(account.error)}</p></main>;
+  }
+  const user = account.data.user;
   if (user.must_change_password) {
     return <FinTaxLogin user={user} />;
   }

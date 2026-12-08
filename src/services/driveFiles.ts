@@ -597,6 +597,7 @@ export interface BackendClientAccount {
   id: string;
   company_name: string;
   username: string;
+  client_number?: string;
   password?: string;
   email?: string;
   advisor_id: string;

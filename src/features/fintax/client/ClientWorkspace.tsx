@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import {
@@ -17,12 +17,11 @@ import {
   DEMO_CATEGORIES, type DemoCategory, type DemoDocument,
 } from '../shared/demoWorkflow';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
-import { clientProfileFor } from '../shared/clientDemoData';
 import { readDemoSession } from '../shared/demoAuth';
 import { checklistBlockers, folderPathForCategory, isChecklistComplete } from '../shared/storage/periods';
 import type { MonthlyPeriod } from '../shared/storage/models';
 import { getAccountingDriveFiles } from '@/services/driveFiles';
-import type { AssistantLanguage } from './clientAssistant';
+import type { AssistantLanguage } from './domain/clientAssistant';
 import LocalizedFinTaxLogo from '../shared/LocalizedFinTaxLogo';
 import { AREA_CHECKBOXES, uploadTypeForCategory } from './clientUploadTypes';
 import { createClientUploadQueue, type QueuedClientUpload } from './clientUploadQueue';
@@ -31,9 +30,9 @@ import type { ClientDocumentFilter } from './pages/ClientDocumentHistoryPage';
 import { areaOf } from './clientUi';
 import { t3 } from './clientPageUtils';
 import { usePortalLanguage, localizeMonthName } from '../shared/portalLanguage';
+import { clientProfileFromSession } from './domain/clientProfile';
 import safeStorage from '@/lib/safeStorage';
 
-import HelpBot from '../shared/HelpBot';
 
 function validationWarnings(document: DemoDocument): string[] {
   const warnings = [...(document.validationWarnings ?? [])];
@@ -105,9 +104,9 @@ export default function ClientWorkspace({
   const quotaWarning = useDemoDocumentsStore((state) => state.quotaWarning);
   const respondToRequest = useDemoDocumentsStore((state) => state.respondToRequest);
   const activeClientEmail = clientEmail;
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string | null>(null);
-  const activeClient = clientProfileFor(activeClientEmail);
   const session = readDemoSession();
+  const activeClient = clientProfileFromSession(session, activeClientEmail, clientFolder);
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string | null>(null);
   const resolvedClientFolder = clientFolder?.trim() || (
     session?.email?.trim().toLowerCase() === activeClientEmail.trim().toLowerCase()
       ? session.clientFolder?.trim()
@@ -224,10 +223,8 @@ export default function ClientWorkspace({
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null);
   const navigationWasOpenRef = useRef(false);
   const [homeNavigationSignal, setHomeNavigationSignal] = useState(0);
-  const [demoBannerVisible, setDemoBannerVisible] = useState(false);
   const [headerScrolled, setHeaderScrolled] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [helpBotLoaded, setHelpBotLoaded] = useState(false);
   const [helpBotOpenSignal, setHelpBotOpenSignal] = useState(0);
   const [uploadArea, setUploadArea] = useState<'formation' | 'payroll' | 'accounting' | 'correspondence'>('accounting');
   const [uploadNote, setUploadNote] = useState('');
@@ -253,7 +250,6 @@ export default function ClientWorkspace({
   const darkMode = themeMode === 'system' ? systemDarkMode : themeMode === 'dark';
   const [uploadError, setUploadError] = useState('');
   const [notice, setNotice] = useState('');
-  const [dragOver, setDragOver] = useState(false);
   const [filter, setFilter] = useState<ClientDocumentFilter>('all');
   const [responses, setResponses] = useState<Record<string, string>>({});
   const [notApplicableReasons, setNotApplicableReasons] = useState<Record<string, string>>({});
@@ -334,7 +330,6 @@ export default function ClientWorkspace({
   }, []);
 
   const openHelpGuide = () => {
-    setHelpBotLoaded(true);
     setHelpBotOpenSignal((signal) => signal + 1);
   };
 
@@ -577,7 +572,7 @@ export default function ClientWorkspace({
         folder: folderPathForCategory(selectedCategory, activePeriod.year, activePeriod.month, queuedUpload.area), mime: file.type,
         sizeBytes: file.size, createdAt: new Date().toISOString(), status: 'processing', confidence: 0,
         fields: emptyDemoFields(), sample: false, clientSaved: false, clientId: activeClientEmail, currency: activeClient.currency, workflowStage: 'received', detectedLanguage: 'Detecting locally',
-        validationWarnings: [], reviewHistory: [{ at: new Date().toISOString(), action: 'Received', details: 'Added in the browser-only demo session.' }],
+        validationWarnings: [], reviewHistory: [{ at: new Date().toISOString(), action: 'Received', details: 'Uploaded from the client workspace.' }],
         file, processingProgress: 0, note: 'The original is being saved to this browser’s IndexedDB.', clientNote: uploadNote.trim() || undefined, replacementFor: targetReplacement, area: queuedUpload.area, previousVersions: previousVersions.length ? previousVersions : undefined,
       };
       if (targetReplacement) {
@@ -792,12 +787,6 @@ export default function ClientWorkspace({
     setQueuedUploads([]);
     void processFiles(uploads);
   };
-  const handleDrop = (e: DragEvent<HTMLElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setDragOver(false);
-    queueFiles(e.dataTransfer.files);
-  };
   const openCamera = () => {
     setCameraLoading(true);
     setCameraError('');
@@ -882,16 +871,7 @@ export default function ClientWorkspace({
       data-client-portal
       className="client-portal relative h-[100dvh] overflow-x-hidden overflow-y-auto bg-[var(--portal-page,#F5F7F6)] text-[var(--portal-ink,#10231C)]"
       dir={lang === 'ar' ? 'rtl' : 'ltr'}
-      onDragEnter={(event) => { if (event.dataTransfer.types.includes('Files')) setDragOver(true); }}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
-      onDragLeave={(event) => { if (event.target === event.currentTarget) setDragOver(false); }}
-      onDrop={handleDrop}
     >
-      {demoBannerVisible && <div role="status" className="client-demo-banner relative z-40 flex h-7 items-center justify-center gap-1 border-b border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-tint,#E4F4EE)] px-8 text-center text-[10px] font-medium text-[var(--portal-ink,#10231C)] sm:h-auto sm:px-4 sm:py-1.5 sm:text-xs">
-        <span className="font-semibold text-[var(--portal-primary,#0E7A5A)]">INFO:</span><span className="truncate">{t3(lang, 'Documents sync securely with your FinTax advisor team.', 'Dokumente werden sicher mit Ihrem FinTax-Team synchronisiert.', 'تتم مزامنة المستندات بأمان مع فريق FinTax.')}</span>
-        <button type="button" aria-label="Dismiss notice" onClick={() => setDemoBannerVisible(false)} className="absolute end-1 grid size-6 place-items-center rounded text-[var(--portal-muted,#5A6B65)] hover:bg-black/5"><X className="size-3.5" /></button>
-      </div>}
-
       <div className="client-portal-shell mx-auto flex min-h-screen w-full max-w-[1540px]">
         {/* DESKTOP PERMANENT SIDEBAR (248px white sidebar matching Ink & Emerald spec) */}
         <aside
@@ -1279,7 +1259,7 @@ export default function ClientWorkspace({
                     </div>
                 </div>
 
-                {/* Footer with Help & Log out (No duplicate Muster GmbH card!) */}
+                {/* Footer with Help & Log out */}
                 <div className="client-navigation-footer shrink-0 border-t border-[var(--portal-line,#E3E9E6)] pt-3">
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -1321,6 +1301,7 @@ export default function ClientWorkspace({
           clientFolder={resolvedClientFolder}
           activeClient={activeClient}
           activeClientEmail={activeClientEmail}
+          helpBotOpenSignal={helpBotOpenSignal}
           documents={documents}
           clientPeriods={clientPeriods}
           activePeriod={activePeriod}
@@ -1346,18 +1327,6 @@ export default function ClientWorkspace({
           onLanguageChange={handleLanguageChange}
           onOpenHelp={openHelpGuide}
         />
-
-        {mounted && typeof document !== 'undefined' && createPortal(
-          <HelpBot
-            role="client"
-            launcherVisible={false}
-            openSignal={helpBotOpenSignal}
-            activeClient={activeClient}
-            documents={documents}
-            onNavigateTab={goToDashboardTab}
-          />,
-          document.body
-        )}
 
         {mounted && typeof document !== 'undefined' && cameraOpen && createPortal(
           <div data-theme={darkMode ? 'dark' : 'light'} className="client-camera-backdrop fixed inset-0 z-[95] grid place-items-center bg-[#0B1220]/80 p-4" onMouseDown={(event) => {
@@ -1458,7 +1427,7 @@ export default function ClientWorkspace({
           <nav
             aria-label={t3(lang, 'Primary navigation', 'Hauptnavigation', 'التنقل الرئيسي')}
             style={{ touchAction: 'manipulation', pointerEvents: 'auto' }}
-            className="client-bottom-nav cp-dock fixed bottom-0 inset-x-0 z-50 h-[84px] bg-[var(--portal-card,#FFFFFF)] border-t border-[var(--portal-line,#E3E9E6)] px-1.5 pt-2 pb-[env(safe-area-inset-bottom)] min-[1025px]:hidden pointer-events-auto"
+            className="client-bottom-nav cp-dock fixed bottom-0 inset-x-0 z-50 h-[calc(76px+env(safe-area-inset-bottom))] bg-[var(--portal-card,#FFFFFF)] border-t border-[var(--portal-line,#E3E9E6)] px-1.5 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] min-[1025px]:hidden pointer-events-auto"
           >
             <ul className="mx-auto grid max-w-lg grid-cols-4 items-start" style={{ pointerEvents: 'auto' }}>
               <li className="flex justify-center" style={{ pointerEvents: 'auto' }}>
@@ -1467,7 +1436,7 @@ export default function ClientWorkspace({
                   onClick={() => goToDashboardTab('months')}
                   aria-current={dashboardTab === 'months' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-[13px] transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
+                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
                     dashboardTab === 'months'
                       ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
                       : 'text-[var(--portal-muted,#5A6B65)]'
@@ -1485,7 +1454,7 @@ export default function ClientWorkspace({
                   aria-label={t3(lang, 'All 7 areas', 'Alle 7 Bereiche', 'جميع الأقسام')}
                   aria-current={dashboardTab === 'areas' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-[13px] transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
+                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
                     dashboardTab === 'areas'
                       ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
                       : 'text-[var(--portal-muted,#5A6B65)]'
@@ -1502,7 +1471,7 @@ export default function ClientWorkspace({
                   onClick={() => goToDashboardTab('tasks')}
                   aria-current={dashboardTab === 'tasks' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-[13px] transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
+                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
                     dashboardTab === 'tasks'
                       ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
                       : 'text-[var(--portal-muted,#5A6B65)]'
@@ -1526,7 +1495,7 @@ export default function ClientWorkspace({
                   onClick={() => goToDashboardTab('settings')}
                   aria-current={dashboardTab === 'settings' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[44px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-[13px] transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
+                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
                     dashboardTab === 'settings'
                       ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
                       : 'text-[var(--portal-muted,#5A6B65)]'

@@ -14,11 +14,9 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from '@/lib/navigation';
 import safeStorage from '@/lib/safeStorage';
-import type { DemoRole, DemoClientAccount } from './demoAccounts';
-import type { DemoDocument } from './demoWorkflow';
-import { clientProfileFor } from './clientDemoData';
-import { answerClientQuestion, type AssistantAction } from '../client/clientAssistant';
-import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
+import type { DemoDocument } from '../../shared/demoWorkflow';
+import type { ClientProfile } from '../domain/clientProfile';
+import { answerClientQuestion, type AssistantAction } from '../domain/clientAssistant';
 
 type Language = 'en' | 'de' | 'ar';
 type Destination = { path: string; screen?: string; target: string };
@@ -34,17 +32,17 @@ interface HelpMessage {
 
 const translations = {
   en: {
-    title: 'FinTax demo guide',
-    subtitle: 'Help using this project & records',
-    placeholder: 'Ask how to use the demo or about records…',
+    title: 'FinTax Assistant',
+    subtitle: 'Help with your workspace and records',
+    placeholder: 'Ask about your workspace or records…',
     send: 'Send',
     close: 'Close help',
     open: 'Open FinTax Assistant',
-    welcome: "Hi! I can guide you around this fictional FinTax demo and answer questions about your financial records, invoices, bank statements, and payroll.",
+    welcome: 'Hi! I can help you use your FinTax workspace and find information in your available records.',
     startTour: 'Start 4-step tour',
     next: 'Next tour step',
     dismiss: 'Dismiss tour',
-    refusal: 'I can help with invoices, bank statements, payroll, or demo navigation — try one of these:',
+    refusal: 'I can help with invoices, bank statements, payroll, or workspace navigation — try one of these:',
     takeMe: 'Take me there',
     quick: [
       'How do I upload?',
@@ -56,17 +54,17 @@ const translations = {
     ],
   },
   de: {
-    title: 'FinTax Demo-Guide',
-    subtitle: 'Hilfe zu Belegen & Demo',
-    placeholder: 'Fragen zur Demo oder zu Belegen…',
+    title: 'FinTax Assistent',
+    subtitle: 'Hilfe zu Arbeitsbereich und Belegen',
+    placeholder: 'Fragen zu Arbeitsbereich oder Belegen…',
     send: 'Senden',
     close: 'Hilfe schließen',
     open: 'FinTax Assistent öffnen',
-    welcome: 'Hallo! Ich führe Sie durch diese FinTax-Demo und beantworte Fragen zu Ihren Finanzdaten, Rechnungen, Bankauszügen und Lohn.',
+    welcome: 'Hallo! Ich helfe Ihnen bei der Nutzung Ihres FinTax-Arbeitsbereichs und beim Auffinden verfügbarer Unterlagen.',
     startTour: '4-Schritte-Tour starten',
     next: 'Nächster Tour-Schritt',
     dismiss: 'Tour beenden',
-    refusal: 'Ich kann bei Rechnungen, Bankauszügen, Lohn oder der Demo-Bedienung helfen — versuchen Sie eine dieser Fragen:',
+    refusal: 'Ich kann bei Rechnungen, Bankauszügen, Lohn oder der Navigation helfen — versuchen Sie eine dieser Fragen:',
     takeMe: 'Dorthin wechseln',
     quick: [
       'Wie lade ich etwas hoch?',
@@ -78,17 +76,17 @@ const translations = {
     ],
   },
   ar: {
-    title: 'دليل FinTax التجريبي',
+    title: 'مساعد FinTax',
     subtitle: 'المساعدة في استخدام المنصة والسجلات',
-    placeholder: 'اسأل عن استخدام المنصة أو السجلات…',
+    placeholder: 'اسأل عن مساحة العمل أو السجلات…',
     send: 'إرسال',
     close: 'إغلاق المساعدة',
     open: 'فتح مساعد FinTax',
-    welcome: 'مرحبًا! يمكنني إرشادك خلال هذا العرض التوضيحي لـ FinTax والإجابة عن استفساراتك حول السجلات المالية والفواتير وكشوف الحسابات والرواتب.',
+    welcome: 'مرحبًا! يمكنني مساعدتك في استخدام مساحة FinTax والعثور على المعلومات في السجلات المتاحة.',
     startTour: 'ابدأ الجولة ذات الخطوات الأربع',
     next: 'الخطوة التالية',
     dismiss: 'إنهاء الجولة',
-    refusal: 'يمكنني المساعدة في الفواتير وكشوف الحسابات والرواتب واستخدام النظام — جرّب أحد الأسئلة التالية:',
+    refusal: 'يمكنني المساعدة في الفواتير وكشوف الحسابات والرواتب والتنقل — جرّب أحد الأسئلة التالية:',
     takeMe: 'انتقل إلى الصفحة',
     quick: [
       'كيف أرفع مستنداً؟',
@@ -105,20 +103,20 @@ const TOUR_STEPS: Record<Language, string[]> = {
   en: [
     'Step 1 of 4: The client dashboard shows the selected month, checklist, staff requests, and deadlines.',
     'Step 2 of 4: Open All 7 areas to browse document categories and their current status.',
-    'Step 3 of 4: Documents are stored only in this browser. OCR is a local helper and must be checked against the original.',
-    'Step 4 of 4: Finish month sends the checklist and documents to the demo staff review queue.',
+    'Step 3 of 4: Documents are stored in your FinTax workspace. Check extracted details against the original.',
+    'Step 4 of 4: Submitting a month sends its checklist and documents to the FinTax team for review.',
   ],
   de: [
     'Schritt 1 von 4: Das Client-Dashboard zeigt Monat, Checkliste, Rückfragen und Fristen.',
     'Schritt 2 von 4: Öffnen Sie „Alle 7 Bereiche“, um Dokumentkategorien und ihren aktuellen Status anzusehen.',
-    'Schritt 3 von 4: Dokumente bleiben in diesem Browser. OCR ist eine lokale Hilfe und muss mit dem Original verglichen werden.',
-    'Schritt 4 von 4: „Monat abschließen“ sendet Checkliste und Dokumente in die Demo-Prüfung.',
+    'Schritt 3 von 4: Dokumente werden in Ihrem FinTax-Arbeitsbereich gespeichert. Prüfen Sie erkannte Angaben anhand des Originals.',
+    'Schritt 4 von 4: Beim Einreichen eines Monats werden Checkliste und Dokumente zur Prüfung an FinTax gesendet.',
   ],
   ar: [
     'الخطوة 1 من 4: تعرض لوحة العميل الشهر المحدد والقائمة والطلبات والمواعيد.',
     'الخطوة 2 من 4: افتح «جميع الأقسام السبعة» لتصفح فئات المستندات وحالتها الحالية.',
-    'الخطوة 3 من 4: تُحفظ الملفات في هذا المتصفح فقط. OCR أداة محلية ويجب التحقق من نتائجها.',
-    'الخطوة 4 من 4: يؤدي إنهاء الشهر إلى إرسال الملفات والقائمة إلى مراجعة فريق العرض.',
+    'الخطوة 3 من 4: تُحفظ الملفات في مساحة FinTax. تحقق من التفاصيل المستخرجة بمقارنتها بالأصل.',
+    'الخطوة 4 من 4: يؤدي إرسال الشهر إلى مشاركة القائمة والملفات مع فريق FinTax للمراجعة.',
   ],
 };
 
@@ -129,7 +127,7 @@ const CLIENT_TOUR_DESTINATIONS: Destination[] = [
   { path: '/client/dashboard', target: 'client-month' },
 ];
 
-function guideAnswer(question: string, role: DemoRole, language: Language): { text: string; destination?: Destination } {
+function guideAnswer(question: string, language: Language): { text: string; destination?: Destination } {
   const value = question.toLowerCase();
   const phrases = language === 'de' ? {
     upload: /upload|hochlad|foto|kamera|scan/,
@@ -182,17 +180,9 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
     destination: { path: '/client/dashboard', target: 'client-month' },
   };
   if (phrases.review.test(value)) {
-    if (role === 'client') return {
+    return {
       text: language === 'de' ? 'Das FinTax-Team prüft eingereichte Monate, kann Rückfragen senden und den Monat nach der Prüfung freigeben.' : language === 'ar' ? 'يراجع فريق FinTax الأشهر المرسلة، وقد يطلب توضيحات ثم يعتمد الشهر بعد المراجعة.' : 'FinTax staff review submitted months, may request clarification, and can approve the month after review.',
       destination: { path: '/client/dashboard', target: 'client-month' },
-    };
-    return {
-      text: language === 'de'
-        ? 'Öffnen Sie „Review queue“, um Belege zu prüfen, Daten zu validieren und Einträge freizugeben.'
-        : language === 'ar'
-          ? 'افتح «قائمة المراجعة» لفحص المستندات والتحقق من البيانات واعتماد الإدخالات.'
-          : 'Open Review queue to check documents, validate accounting data, and approve entries.',
-      destination: { path: `/demo/${role}`, screen: 'review', target: 'review-queue' },
     };
   }
   if (phrases.ocr.test(value)) return {
@@ -204,10 +194,10 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
   };
   if (phrases.login.test(value)) return {
     text: language === 'de'
-      ? 'Wählen Sie auf der Startseite Client, Staff oder Admin und verwenden Sie „Continue as Demo User“. Die Demo nutzt fiktive Profile und keine echten Konten.'
+      ? 'Melden Sie sich mit den Zugangsdaten an, die Sie von FinTax erhalten haben.'
       : language === 'ar'
-        ? 'في صفحة البداية اختر Client أو Staff أو Admin ثم «Continue as Demo User». يستخدم العرض ملفات وهمية وليس حسابات حقيقية.'
-        : 'On the start page choose Client, Staff, or Admin and select Continue as Demo User. The demo uses fictional profiles, not real accounts.',
+        ? 'سجّل الدخول باستخدام بيانات الاعتماد التي زودك بها FinTax.'
+        : 'Sign in using the client credentials provided by FinTax.',
   };
   if (phrases.language.test(value)) return {
     text: language === 'de'
@@ -222,7 +212,6 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
 }
 
 export default function HelpBot({
-  role,
   launcherVisible = true,
   openSignal = 0,
   activeClient,
@@ -230,10 +219,9 @@ export default function HelpBot({
   onNavigateTab,
   onOpenDocument,
 }: {
-  role: DemoRole;
   launcherVisible?: boolean;
   openSignal?: number;
-  activeClient?: DemoClientAccount;
+  activeClient?: ClientProfile;
   documents?: DemoDocument[];
   onNavigateTab?: (tab: 'months' | 'areas' | 'upload' | 'documents' | 'tasks') => void;
   onOpenDocument?: (documentId: string) => void;
@@ -258,10 +246,13 @@ export default function HelpBot({
   const [tourStep, setTourStep] = useState<number | null>(null);
   const [messages, setMessages] = useState<HelpMessage[]>([]);
 
-  const addAssistantQuestion = useDemoDocumentsStore((state) => state.addAssistantQuestion);
-
-  const profile = clientProfileFor(activeClient?.email || 'muster@example.demo');
-  const clientDocs = documents ?? useDemoDocumentsStore.getState().documents;
+  const profile = {
+    company: activeClient?.company || activeClient?.name || 'Client workspace',
+    currency: activeClient?.currency,
+    period: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+    missingDocuments: [],
+  };
+  const clientDocs = documents ?? [];
 
   const text = translations[language];
   const rtl = language === 'ar';
@@ -304,7 +295,7 @@ export default function HelpBot({
         returnFocusRef.current = null;
         if (returnTarget?.isConnected) {
           returnTarget.focus();
-        } else if (role === 'client') {
+        } else {
           const selector = window.matchMedia('(min-width: 1025px)').matches
             ? '#client-desktop-sidebar [data-help-trigger]'
             : '.client-mobile-topbar [data-help-trigger]';
@@ -344,7 +335,7 @@ export default function HelpBot({
       document.removeEventListener('keydown', trapFocus);
       document.removeEventListener('pointerdown', outsideClick);
     };
-  }, [open, role]);
+  }, [open]);
 
   const openGuide = () => {
     if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
@@ -364,46 +355,45 @@ export default function HelpBot({
   }, [openSignal]);
 
   useEffect(() => {
-    if (role === 'client') document.dispatchEvent(new CustomEvent('fintax-helpbot-state', { detail: open }));
-  }, [open, role]);
+    document.dispatchEvent(new CustomEvent('fintax-helpbot-state', { detail: open }));
+  }, [open]);
 
   const send = (question: string) => {
     const userText = question.trim();
     if (!userText) return;
 
     // First check guide Answer
-    const guideResult = guideAnswer(userText, role, language);
+    const guideResult = guideAnswer(userText, language);
 
-    // If client role, check intelligent records answer
-    if (role === 'client') {
-      const isRecordQuery = /invoice|rechnung|فواتير|bank|konto|auszug|بنك|payroll|lohn|gehalt|رواتب|missing|fehlend|ناقص|unpaid|offen|غير مدفوع|tax|steuer|ضرائب|vat|mwst|ضريبة|task|aufgabe|مهام|statement|summary|übersicht|ملخص|ask|accountant|berater|مستشار/.test(userText.toLowerCase());
+    const isRecordQuery = /invoice|rechnung|فواتير|bank|konto|auszug|بنك|payroll|lohn|gehalt|رواتب|missing|fehlend|ناقص|unpaid|offen|غير مدفوع|tax|steuer|ضرائب|vat|mwst|ضريبة|task|aufgabe|مهام|statement|summary|übersicht|ملخص|ask|accountant|berater|مستشار/.test(userText.toLowerCase());
 
-      if (isRecordQuery || guideResult.text === translations[language].refusal) {
-        const clientRecords = clientDocs.filter((d) => d.clientId === profile.email || !d.clientId);
-        const recordAnswer = answerClientQuestion(
-          userText,
-          language,
-          profile,
-          clientRecords,
-          profile.tasks
-        );
+    if (isRecordQuery || guideResult.text === translations[language].refusal) {
+      const clientRecords = clientDocs.filter(
+        (document) => document.clientId === activeClient?.email || !document.clientId,
+      );
+      const recordAnswer = answerClientQuestion(
+        userText,
+        language,
+        profile,
+        clientRecords,
+        [],
+      );
 
-        if (recordAnswer && recordAnswer.answer) {
-          setMessages((current) => [
-            ...current,
-            { id: crypto.randomUUID(), role: 'user', text: userText },
-            {
-              id: crypto.randomUUID(),
-              role: 'guide',
-              text: recordAnswer.answer,
-              references: recordAnswer.references,
-              actions: recordAnswer.actions,
-              destination: guideResult.destination,
-            },
-          ]);
-          setDraft('');
-          return;
-        }
+      if (recordAnswer && recordAnswer.answer) {
+        setMessages((current) => [
+          ...current,
+          { id: crypto.randomUUID(), role: 'user', text: userText },
+          {
+            id: crypto.randomUUID(),
+            role: 'guide',
+            text: recordAnswer.answer,
+            references: recordAnswer.references,
+            actions: recordAnswer.actions,
+            destination: guideResult.destination,
+          },
+        ]);
+        setDraft('');
+        return;
       }
     }
 
@@ -421,52 +411,28 @@ export default function HelpBot({
         onOpenDocument(action.documentId);
       }
       if (onNavigateTab) {
-        onNavigateTab(role === 'client' ? 'months' : 'documents');
-      } else if (role === 'client') {
+        onNavigateTab('months');
+      } else {
         navigate('/client/dashboard');
       }
       setOpen(false);
     } else if (action.type === 'upload') {
       if (onNavigateTab) {
         onNavigateTab('upload');
-      } else if (role === 'client') {
-        navigate('/client/dashboard');
       } else {
-        navigate(`/demo/${role}`);
+        navigate('/client/dashboard');
       }
       setOpen(false);
     } else if (action.type === 'view_tasks') {
       if (onNavigateTab) {
-        onNavigateTab('months');
+        onNavigateTab('tasks');
       } else {
         navigate('/client/dashboard');
       }
       setOpen(false);
     } else if (action.type === 'ask_accountant') {
-      addAssistantQuestion({
-        id: `q-${Date.now()}`,
-        clientId: profile.email,
-        question: messages[messages.length - 2]?.text || action.label,
-        answer: messages[messages.length - 1]?.text || '',
-        references: messages[messages.length - 1]?.references || [],
-        createdAt: new Date().toISOString(),
-        replies: [],
-      });
-
-      const confirmedText = language === 'de'
-        ? 'Ihre Frage wurde an Ihren Steuerberater weitergeleitet. Sie erhalten eine Benachrichtigung im Korrespondenzbereich.'
-        : language === 'ar'
-          ? 'تم تحويل سؤالك إلى مستشارك الضريبي. ستتلقى تحديثًا في مساحة المراسلات.'
-          : 'Your question has been forwarded to your tax advisor. You will receive an update in the correspondence workspace.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: 'guide',
-          text: confirmedText,
-        },
-      ]);
+      onNavigateTab?.('tasks');
+      setOpen(false);
     }
   };
 
@@ -476,7 +442,7 @@ export default function HelpBot({
       id: crypto.randomUUID(),
       role: 'guide',
       text: TOUR_STEPS[language][0],
-      ...(role === 'client' ? { destination: CLIENT_TOUR_DESTINATIONS[0] } : {}),
+      destination: CLIENT_TOUR_DESTINATIONS[0],
     }]);
   };
 
@@ -488,7 +454,7 @@ export default function HelpBot({
       setMessages((current) => [...current, {
         id: crypto.randomUUID(),
         role: 'guide',
-        text: language === 'de' ? 'Tour abgeschlossen. Wählen Sie eine Frage oder stellen Sie eine weitere Frage zur Bedienung.' : language === 'ar' ? 'اكتملت الجولة. اختر سؤالًا أو اسأل عن استخدام العرض.' : 'Tour complete. Choose a quick question or ask how to use another part of the demo.',
+        text: language === 'de' ? 'Tour abgeschlossen. Wählen Sie eine Frage oder stellen Sie eine weitere Frage zur Bedienung.' : language === 'ar' ? 'اكتملت الجولة. اختر سؤالًا أو اسأل عن استخدام مساحة العمل.' : 'Tour complete. Choose a question or ask how to use another part of your workspace.',
       }]);
       return;
     }
@@ -497,7 +463,7 @@ export default function HelpBot({
       id: crypto.randomUUID(),
       role: 'guide',
       text: TOUR_STEPS[language][next],
-      ...(role === 'client' ? { destination: CLIENT_TOUR_DESTINATIONS[next] } : {}),
+      destination: CLIENT_TOUR_DESTINATIONS[next],
     }]);
   };
 
@@ -523,31 +489,21 @@ export default function HelpBot({
     send(draft);
   };
 
-  const quickReplies = role === 'client'
-    ? text.quick
-    : role === 'staff'
-      ? language === 'de' ? ['Monatsprüfung öffnen', 'Dokument prüfen', 'Rückfrage senden'] : language === 'ar' ? ['مراجعة الشهر', 'فحص المستند', 'إرسال طلب'] : ['Review a submitted month', 'Check a document', 'Request clarification']
-      : language === 'de' ? ['Übersicht öffnen', 'Admin-Ansicht', 'Demo-Rollen'] : language === 'ar' ? ['عرض النظرة العامة', 'عرض المسؤول', 'أدوار العرض'] : ['View overview', 'Admin read-only view', 'Demo roles'];
-
-  const showClientLauncher = launcherVisible;
+  const quickReplies = text.quick;
 
   return (
-    <div data-client-portal={role === 'client' ? '' : undefined} className={role === 'client' ? 'client-portal' : undefined}>
+    <div data-client-portal="" className="client-portal">
       {/* ─── FLOATING ACTION LAUNCHER (Right Bottom matching user screenshot) ─── */}
-      {showClientLauncher && (
+      {launcherVisible && (
         <button
           ref={launcherRef}
           type="button"
           aria-label={text.open}
           aria-expanded={open}
           onClick={openGuide}
-          className={`helpbot-launcher ${role === 'client' ? 'client-helpbot-launcher' : ''} fixed bottom-[calc(env(safe-area-inset-bottom)+76px)] right-4 z-40 md:bottom-6 md:right-6 grid size-12 md:size-13 place-items-center rounded-full bg-[#0B7F99] text-white shadow-[0_8px_25px_rgba(11,127,153,0.38)] ring-4 ring-white/90 hover:scale-105 active:scale-95 transition-all cursor-pointer touch-manipulation select-none`}
+          className="helpbot-launcher client-helpbot-launcher fixed bottom-[calc(env(safe-area-inset-bottom)+84px)] right-4 z-40 min-[1025px]:bottom-6 min-[1025px]:right-6 grid size-12 min-[1025px]:size-13 place-items-center rounded-full bg-[#0B7F99] text-white shadow-[0_8px_25px_rgba(11,127,153,0.38)] ring-4 ring-white/90 hover:scale-105 active:scale-95 transition-all cursor-pointer touch-manipulation select-none"
         >
-          {role === 'client' ? (
-            <span aria-hidden="true" className="text-xl font-bold leading-none select-none">?</span>
-          ) : (
-            <MessageSquareText className="size-5.5" />
-          )}
+          <span aria-hidden="true" className="text-xl font-bold leading-none select-none">?</span>
           {!safeStorage.getItem('fintax-helpbot-seen-v1') && (
             <span className="absolute -right-0.5 -top-0.5 size-3 rounded-full border-2 border-white bg-amber-400" />
           )}
@@ -577,7 +533,7 @@ export default function HelpBot({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={reducedMotion ? undefined : { opacity: 0, y: 18, scale: 0.98 }}
               transition={{ duration: reducedMotion ? 0 : 0.18 }}
-              className={`helpbot-panel fixed inset-x-0 bottom-0 z-[71] flex h-[min(90dvh,700px)] flex-col overflow-hidden rounded-t-3xl border border-[#e8e2d2] bg-white shadow-2xl md:inset-x-auto md:bottom-22 md:right-5 md:h-[580px] md:w-[400px] md:rounded-3xl ${role === 'client' ? 'client-helpbot-panel' : ''}`}
+              className="helpbot-panel client-helpbot-panel fixed inset-x-0 bottom-0 z-[71] flex h-[min(90dvh,700px)] flex-col overflow-hidden rounded-t-3xl border border-[#e8e2d2] bg-white shadow-2xl md:inset-x-auto md:bottom-22 md:right-5 md:h-[580px] md:w-[400px] md:rounded-3xl"
             >
               {/* Header: Exact layout from user screenshot */}
               <header className="flex items-center gap-3 border-b border-[#e8e2d2] bg-[#f7f4ec] px-4 py-3">

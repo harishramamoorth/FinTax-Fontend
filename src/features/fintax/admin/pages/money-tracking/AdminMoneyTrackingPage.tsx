@@ -22,12 +22,14 @@ import {
   X,
 } from 'lucide-react';
 import { Button, Panel } from '@/components/ui/primitives';
-import StatementUploadWizard from '../../client/components/StatementUploadWizard';
+import StatementUploadWizard from '../../../client/components/StatementUploadWizard';
 import { formatMoneyLocale, maskIban } from '@/lib/ibanAndCurrency';
 import {
   bulkRequestMissingDocuments,
   decideSuggestedMatch,
   editTransactionRow,
+  fetchAdminClientBookkeepingFile,
+  fetchAdminClientBookkeepingRecords,
   fetchAdminClientMoneyDetail,
   fetchAdminMoneyClients,
   getAdminMoneyExportUrl,
@@ -35,6 +37,7 @@ import {
   manualMatchTransaction,
   markTransactionExplained,
   requestMissingDocumentForAlert,
+  type AdminClientBookkeepingRecord,
   type AdminClientMoneyDetail,
   type AdminMoneyClientSummary,
   type ClientHealthStatus,
@@ -107,7 +110,7 @@ function txStatusBadge(status: MoneyTransactionItem['status']) {
   );
 }
 
-export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { adminName?: string }) {
+export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminName?: string }) {
   const [clients, setClients] = useState<AdminMoneyClientSummary[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminClientMoneyDetail | null>(null);
@@ -123,7 +126,9 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
   const [sortBy, setSortBy] = useState<'priority' | 'unexplained' | 'alerts'>('priority');
 
   // Detail Tabs & Filters
-  const [detailTab, setDetailTab] = useState<'overview' | 'statements' | 'transactions' | 'documents' | 'alerts'>('overview');
+  const [detailTab, setDetailTab] = useState<
+    'overview' | 'statements' | 'transactions' | 'documents' | 'client_bookkeeping' | 'alerts'
+  >('overview');
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [filterIban, setFilterIban] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
@@ -149,6 +154,10 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
   const [actionBusy, setActionBusy] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadModalType, setUploadModalType] = useState<'bank' | 'cash'>('bank');
+  const [clientBookkeeping, setClientBookkeeping] = useState<AdminClientBookkeepingRecord[]>([]);
+  const [clientBookkeepingLoading, setClientBookkeepingLoading] = useState(false);
+  const [clientBookkeepingError, setClientBookkeepingError] = useState<string | null>(null);
+  const [downloadingClientFileId, setDownloadingClientFileId] = useState<string | null>(null);
 
   const loadClients = async () => {
     setLoading(true);
@@ -181,15 +190,49 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
     }
   };
 
+  const loadClientBookkeeping = async (cid: string) => {
+    setClientBookkeepingLoading(true);
+    setClientBookkeepingError(null);
+    try {
+      setClientBookkeeping(await fetchAdminClientBookkeepingRecords(cid));
+    } catch (err) {
+      setClientBookkeepingError(
+        err instanceof Error ? err.message : 'Failed to load client bookkeeping submissions.',
+      );
+    } finally {
+      setClientBookkeepingLoading(false);
+    }
+  };
+
+  const downloadClientBookkeepingFile = async (fileId: string, fileName?: string) => {
+    setDownloadingClientFileId(fileId);
+    setClientBookkeepingError(null);
+    try {
+      const blob = await fetchAdminClientBookkeepingFile(fileId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName || 'client-bookkeeping-file';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setClientBookkeepingError(err instanceof Error ? err.message : 'Failed to download client file.');
+    } finally {
+      setDownloadingClientFileId(null);
+    }
+  };
+
   useEffect(() => {
     void loadClients();
   }, [masterMonth]);
 
   useEffect(() => {
-    if (selectedClientId) {
-      void loadClientDetail(selectedClientId);
-    }
+    if (selectedClientId) void loadClientDetail(selectedClientId);
   }, [selectedClientId, filterMonth, filterIban, filterType, filterStatus]);
+
+  useEffect(() => {
+    if (selectedClientId) void loadClientBookkeeping(selectedClientId);
+  }, [selectedClientId]);
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -217,9 +260,17 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
     });
   }, [detail, txSearch]);
 
+  const filteredClientBookkeeping = useMemo(
+    () =>
+      clientBookkeeping.filter(
+        (record) => filterMonth === 'all' || !record.data.period || record.data.period === filterMonth,
+      ),
+    [clientBookkeeping, filterMonth],
+  );
+
   const activeTx = useMemo(
     () => (detail?.transactions || []).find((t) => t.id === activeTxId) || null,
-    [detail, activeTxId]
+    [detail, activeTxId],
   );
 
   const availableIbans = useMemo(() => {
@@ -351,7 +402,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
     };
   }, [detail]);
 
-  // MASTER VIEW: CLEAN CLIENT CARDS
+  // ==================== MASTER VIEW ====================
   if (!selectedClientId) {
     return (
       <div className="space-y-4">
@@ -391,13 +442,13 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
         <Panel className="p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <span className="grid size-10 place-items-center rounded-2xl bg-blue-50 text-blue-600 border border-blue-100">
+              <span className="grid size-10 place-items-center rounded-2xl bg-[#13332B] text-white">
                 <Wallet className="size-5" />
               </span>
               <div>
-                <h2 className="text-base font-bold text-slate-900">Clients</h2>
+                <h2 className="text-base font-bold text-slate-900">Money Tracking — Clients</h2>
                 <p className="text-xs text-muted">
-                  Clients needing attention appear first. Click any client to check their money in, money out, and missing receipts.
+                  Clients needing attention appear first. Click any client to check money in, money out, and missing receipts.
                 </p>
               </div>
             </div>
@@ -419,9 +470,9 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                   key={pill.id}
                   type="button"
                   onClick={() => setHealthFilter(pill.id)}
-                  className={`rounded-full px-3 py-1 font-semibold transition ${
+                  className={`min-h-[34px] rounded-full px-3 py-1 font-semibold transition ${
                     healthFilter === pill.id
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-[#13332B] text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
@@ -446,7 +497,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                 value={masterMonth === 'all' ? '' : masterMonth}
                 onChange={(e) => setMasterMonth(e.target.value || 'all')}
                 className="h-9 rounded-xl border hairline bg-white px-3"
-                title="Filter by month (clear for all months)"
+                title="Filter by month"
               />
               <select value={sortBy} onChange={(e) => setSortBy(e.target.value as any)} className="h-9 rounded-xl border hairline bg-white px-3">
                 <option value="priority">Priority First</option>
@@ -461,7 +512,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
           <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800">{error}</div>
         )}
 
-        {/* Clean Separated Client Cards (Active vs Waiting) */}
+        {/* Client Cards */}
         <div className="space-y-5">
           {loading ? (
             <Panel className="p-8 text-center text-xs text-muted">Loading client money tracking...</Panel>
@@ -486,11 +537,10 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                       setSelectedClientId(c.client_id);
                     }}
                     className={`p-4 sm:p-5 cursor-pointer transition hover:shadow-md ${
-                      c.health === 'critical' ? 'border-rose-200/90 hover:border-rose-300' : 'hover:border-blue-300'
+                      c.health === 'critical' ? 'border-rose-200/90 hover:border-rose-300' : 'hover:border-emerald-300'
                     }`}
                   >
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      {/* Left: Client Identity & Status */}
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-sm font-bold text-slate-900">{c.company_name}</h3>
@@ -511,7 +561,6 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                         </p>
                       </div>
 
-                      {/* Middle: Clear Money Flow Summary */}
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-5 items-center text-xs">
                         <div>
                           <span className="block text-[10px] text-muted">Money In</span>
@@ -545,12 +594,11 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                         </div>
                       </div>
 
-                      {/* Right: Clear Call To Action */}
                       <div className="shrink-0 flex justify-end">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                             hasActivity
-                              ? 'bg-slate-900 text-white hover:bg-slate-800'
+                              ? 'bg-[#13332B] text-white hover:bg-[#1a4439]'
                               : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
@@ -589,7 +637,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
     );
   }
 
-  // DETAIL VIEW: BREADCRUMB + HEADER CARDS + 5 TABS + SIDE PANEL
+  // ==================== DETAIL VIEW ====================
   const companyLabel = clients.find((c) => c.client_id === selectedClientId)?.company_name || selectedClientId;
 
   return (
@@ -600,7 +648,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
             <button
               type="button"
               onClick={() => setSelectedClientId(null)}
-              className="inline-flex items-center gap-1 font-bold text-[#0B7F99] hover:underline"
+              className="inline-flex min-h-[34px] items-center gap-1 font-bold text-[#1E7A4F] hover:underline"
             >
               <ArrowLeft className="size-3.5" /> All Clients
             </button>
@@ -613,7 +661,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                 setSelectedClientId(e.target.value);
               }}
               aria-label="Switch client"
-              className="h-8 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-900"
+              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-900"
             >
               {clients.map((c) => (
                 <option key={c.client_id} value={c.client_id}>
@@ -640,23 +688,26 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
               href={getAdminMoneyExportUrl(selectedClientId, filterMonth)}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
             >
-              <FileSpreadsheet className="size-3.5" /> Export Excel (.xlsx)
+              <FileSpreadsheet className="size-3.5" /> Excel (.xlsx)
             </a>
             <a
               href={getAdminMoneyPdfExportUrl(selectedClientId, filterMonth)}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
             >
-              <FileText className="size-3.5" /> Export PDF Report
+              <FileText className="size-3.5" /> PDF Report
             </a>
             <Button
               size="sm"
               variant="outline"
               icon={<RefreshCw className={`size-3.5 ${detailLoading ? 'animate-spin' : ''}`} />}
-              onClick={() => void loadClientDetail(selectedClientId)}
+              onClick={() => {
+                void loadClientDetail(selectedClientId);
+                void loadClientBookkeeping(selectedClientId);
+              }}
             >
               Refresh
             </Button>
@@ -688,20 +739,21 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
         </div>
 
         {/* Detail Navigation Tabs */}
-        <div className="flex flex-wrap gap-1.5 pt-2 border-t hairline text-xs">
+        <div className="flex items-center gap-1.5 overflow-x-auto pt-2 border-t hairline text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
             { id: 'overview', label: 'Overview' },
             { id: 'statements', label: `Statements (${detail?.statements.length ?? 0})` },
             { id: 'transactions', label: `Transactions (${detail?.transactions.length ?? 0})` },
             { id: 'documents', label: `Receipts & Invoices (${detail?.documents.length ?? 0})` },
+            { id: 'client_bookkeeping', label: `Client Bookkeeping (${filteredClientBookkeeping.length})` },
             { id: 'alerts', label: `Issues & Log (${detail?.alerts.length ?? 0})` },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setDetailTab(t.id as any)}
-              className={`rounded-xl px-3 py-1.5 font-bold transition ${
-                detailTab === t.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 font-bold transition ${
+                detailTab === t.id ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {t.label}
@@ -724,25 +776,29 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
         <Panel className="p-8 text-center text-xs text-muted">Loading client money tracking data...</Panel>
       ) : (
         <>
-          {/* Prominent Statement / Balance Mismatch Warning */}
-          {detail.alerts.some((a) => !a.resolved && (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch')) && (
+          {/* Statement Mismatch Warning */}
+          {detail.alerts.some(
+            (a) =>
+              !a.resolved &&
+              (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch'),
+          ) && (
             <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3.5 text-xs text-rose-950 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-bold text-rose-800">
                   <AlertTriangle className="size-4 shrink-0" />
                   <span>Statement Balance or Continuity Mismatch Detected</span>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setDetailTab('statements')}
-                >
+                <Button size="sm" variant="outline" onClick={() => setDetailTab('statements')}>
                   Inspect Statements
                 </Button>
               </div>
               <div className="space-y-1.5">
                 {detail.alerts
-                  .filter((a) => !a.resolved && (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch'))
+                  .filter(
+                    (a) =>
+                      !a.resolved &&
+                      (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch'),
+                  )
                   .map((al) => (
                     <div key={al.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/80 border border-rose-200 px-3 py-2">
                       <span className="font-medium text-rose-900">{al.message}</span>
@@ -756,11 +812,13 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
           )}
 
           {/* Guided Workflow Next-Step Banner */}
-          <div className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
-            detail.summary.progress_pct >= 100 && detail.alerts.every((a) => a.resolved)
-              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-              : 'border-blue-200 bg-blue-50/70 text-slate-800'
-          }`}>
+          <div
+            className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+              detail.summary.progress_pct >= 100 && detail.alerts.every((a) => a.resolved)
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                : 'border-blue-200 bg-blue-50/70 text-slate-800'
+            }`}
+          >
             <div className="space-y-0.5">
               <p className="font-bold">
                 {detail.summary.progress_pct >= 100 && detail.alerts.every((a) => a.resolved)
@@ -789,11 +847,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                 </Button>
               )}
               {detail.alerts.some((a) => !a.resolved) && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setDetailTab('alerts')}
-                >
+                <Button size="sm" variant="outline" onClick={() => setDetailTab('alerts')}>
                   View Alerts ({detail.alerts.filter((a) => !a.resolved).length})
                 </Button>
               )}
@@ -818,7 +872,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
               <span className="text-[11px] text-muted">Missing Receipts</span>
               <p className="mt-1 text-lg font-bold text-rose-700 tabular-nums">{formatMoneyLocale(detail.summary.unexplained, detail.currency)}</p>
             </Panel>
-            <Panel className="p-3.5">
+            <Panel className="p-3.5 col-span-2 sm:col-span-1">
               <span className="text-[11px] text-muted">Completion</span>
               <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{detail.summary.progress_pct}%</p>
               <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
@@ -892,7 +946,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
             </div>
           )}
 
-          {/* TAB 2: STATEMENTS + EXPECTED CHECKLIST */}
+          {/* TAB 2: STATEMENTS */}
           {detailTab === 'statements' && (
             <div className="space-y-4">
               {detail.accounts.length > 0 && detail.all_months.length > 0 && (
@@ -982,7 +1036,91 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
             </div>
           )}
 
-          {/* TAB 3: TRANSACTIONS LEDGER + RIGHT SIDE PANEL */}
+          {/* CLIENT BOOKKEEPING SUBMISSIONS TAB */}
+          {detailTab === 'client_bookkeeping' && (
+            <section className="space-y-3">
+              <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950">
+                These are source entries and files submitted in the client bookkeeping area. They are shown for office review and are not yet part of the reconciliation ledger.
+              </div>
+              {clientBookkeepingError && (
+                <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+                  {clientBookkeepingError}
+                </div>
+              )}
+              {clientBookkeepingLoading ? (
+                <Panel className="p-8 text-center text-xs text-muted">Loading client bookkeeping submissions...</Panel>
+              ) : filteredClientBookkeeping.length === 0 ? (
+                <Panel className="p-8 text-center text-xs text-muted">No client bookkeeping entries found for this period.</Panel>
+              ) : (
+                <div className="space-y-2">
+                  {filteredClientBookkeeping.map((record) => {
+                    const isAccount = record.record_type === 'bank_account';
+                    const group = record.data.document_group || '';
+                    const amount = Number(record.data.amount);
+                    const fileId = record.data.file_id;
+                    const label = isAccount
+                      ? `${record.data.bank_name || 'Bank account'} ···· ${record.data.last4 || '----'}`
+                      : ({
+                          bank_statement: 'Bank statement',
+                          receipt: 'Bank receipt',
+                          bank_month_submitted: 'Bank month submitted',
+                          cash_entry: 'Cash entry',
+                          z_report: 'Cash Z-report',
+                          cash_receipt: 'Cash receipt',
+                          cash_book_page: 'Cash book page',
+                        } as Record<string, string>)[group] || 'Cash bookkeeping submission';
+
+                    return (
+                      <Panel key={record.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-slate-900">{label}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isAccount ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {isAccount ? 'Account registered' : 'Awaiting reconciliation'}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-muted">
+                            {record.data.period || new Date(record.created_at).toLocaleDateString()} · {record.data.drive_path || record.status}
+                          </p>
+                          {record.data.file_name && <p className="mt-1 truncate text-xs text-slate-700">{record.data.file_name}</p>}
+                          {record.data.notes && <p className="mt-1 text-xs text-slate-600">{record.data.notes}</p>}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {Number.isFinite(amount) && record.data.amount !== undefined && (
+                            <span
+                              className={`text-sm font-bold tabular-nums ${
+                                record.data.direction === 'expense' ? 'text-rose-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {record.data.direction === 'expense' ? '−' : '+'}
+                              {formatMoneyLocale(Math.abs(amount), detail.currency)}
+                            </span>
+                          )}
+                          {fileId && (
+                            <button
+                              type="button"
+                              disabled={downloadingClientFileId === fileId}
+                              onClick={() => void downloadClientBookkeepingFile(fileId, record.data.file_name)}
+                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-bold text-blue-700 hover:bg-blue-50"
+                            >
+                              <Download className="size-3.5" />
+                              {downloadingClientFileId === fileId ? 'Downloading…' : 'File'}
+                            </button>
+                          )}
+                        </div>
+                      </Panel>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* TAB 3: TRANSACTIONS LEDGER + SIDE PANEL */}
           {detailTab === 'transactions' && (
             <div className="grid gap-4 lg:grid-cols-3">
               <div className={activeTx ? 'lg:col-span-2 space-y-3' : 'lg:col-span-3 space-y-3'}>
@@ -1018,7 +1156,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                         onClick={() => setFilterStatus(st.id)}
                         className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                           filterStatus === st.id
-                            ? 'bg-slate-900 text-white'
+                            ? 'bg-[#13332B] text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
@@ -1071,7 +1209,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                                   checked={selectedTxIds.includes(tx.id)}
                                   onChange={(e) => {
                                     setSelectedTxIds((prev) =>
-                                      e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id)
+                                      e.target.checked ? [...prev, tx.id] : prev.filter((id) => id !== tx.id),
                                     );
                                   }}
                                 />
@@ -1138,7 +1276,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                     ))}
                   </div>
 
-                  {/* Suggested Matches (Accept / Reject) */}
+                  {/* Suggested Matches */}
                   {activeTx.suggested_matches.length > 0 && (
                     <div className="space-y-2">
                       <h5 className="text-xs font-bold text-blue-800">Suggested Matches (60–89%)</h5>
@@ -1159,22 +1297,43 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
 
                   {/* Actions */}
                   <div className="flex flex-wrap gap-2 pt-2 border-t hairline">
-                    <Button size="sm" variant="outline" icon={<Link2 className="size-3" />} onClick={() => {
-                      setMatchTx(activeTx);
-                      setMatchDocId(detail.documents[0]?.id || '');
-                      setMatchAmount(activeTx.difference);
-                    }}>Manual Match</Button>
-                    <Button size="sm" variant="outline" icon={<ShieldCheck className="size-3 text-emerald-600" />} onClick={() => {
-                      setExplainTx(activeTx);
-                      setExplainNote('');
-                    }}>Mark Explained</Button>
-                    <Button size="sm" variant="outline" icon={<Edit3 className="size-3" />} onClick={() => {
-                      setEditTx(activeTx);
-                      setEditDate(activeTx.date);
-                      setEditDesc(activeTx.description);
-                      setEditIn(activeTx.amount_in);
-                      setEditOut(activeTx.amount_out);
-                    }}>Edit Row</Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Link2 className="size-3" />}
+                      onClick={() => {
+                        setMatchTx(activeTx);
+                        setMatchDocId(detail.documents[0]?.id || '');
+                        setMatchAmount(activeTx.difference);
+                      }}
+                    >
+                      Manual Match
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<ShieldCheck className="size-3 text-emerald-600" />}
+                      onClick={() => {
+                        setExplainTx(activeTx);
+                        setExplainNote('');
+                      }}
+                    >
+                      Mark Explained
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Edit3 className="size-3" />}
+                      onClick={() => {
+                        setEditTx(activeTx);
+                        setEditDate(activeTx.date);
+                        setEditDesc(activeTx.description);
+                        setEditIn(activeTx.amount_in);
+                        setEditOut(activeTx.amount_out);
+                      }}
+                    >
+                      Edit Row
+                    </Button>
                   </div>
                 </Panel>
               )}
@@ -1285,7 +1444,7 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                   onClick={() => setExplainNote(preset)}
                   className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                     explainNote === preset
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-[#13332B] text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
@@ -1340,7 +1499,6 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
             {(detail?.documents.length ?? 0) === 0 ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
                 <p className="font-semibold">No supporting invoices or receipts have been uploaded for this client yet.</p>
-                <p className="text-[11px]">You can mark this transaction as Explained (e.g. bank fee, salary, owner draw) or close and request missing documents from the client.</p>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1379,15 +1537,14 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
           </div>
         </div>
       )}
-      {/* Upload Statement for Selected Client Modal */}
+
+      {/* Upload Statement Modal */}
       {uploadModalOpen && selectedClientId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto">
           <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl space-y-4 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2 border-b hairline pb-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Upload Statement for {companyLabel}
-                </h3>
+                <h3 className="text-sm font-bold text-slate-900">Upload Statement for {companyLabel}</h3>
                 <p className="text-[11px] text-muted">
                   Saved directly to <span className="font-mono">{selectedClientId}</span> and checked for balance &amp; continuity mismatches.
                 </p>
@@ -1397,14 +1554,14 @@ export default function AdminMoneyTrackingPanel({ adminName = 'Admin' }: { admin
                   <button
                     type="button"
                     onClick={() => setUploadModalType('bank')}
-                    className={`rounded-lg px-2.5 py-1 font-semibold ${uploadModalType === 'bank' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                    className={`rounded-lg px-2.5 py-1 font-semibold ${uploadModalType === 'bank' ? 'bg-[#13332B] text-white' : 'text-slate-600'}`}
                   >
                     Bank
                   </button>
                   <button
                     type="button"
                     onClick={() => setUploadModalType('cash')}
-                    className={`rounded-lg px-2.5 py-1 font-semibold ${uploadModalType === 'cash' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                    className={`rounded-lg px-2.5 py-1 font-semibold ${uploadModalType === 'cash' ? 'bg-[#13332B] text-white' : 'text-slate-600'}`}
                   >
                     Cash
                   </button>

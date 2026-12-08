@@ -1,6 +1,6 @@
 import React from 'react';
 import type { PortalLanguage } from '../../../../shared/portalLanguage';
-import type { AssistantLanguage } from '../../../clientAssistant';
+import type { AssistantLanguage } from '../../../domain/clientAssistant';
 import {
   normalizeWorkflowStatus,
   presentItemStatus,

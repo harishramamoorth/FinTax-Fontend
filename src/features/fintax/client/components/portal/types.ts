@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 
 export type UploadAreaId = 'formation' | 'contracts' | 'correspondence' | 'accounting' | 'payroll';
 

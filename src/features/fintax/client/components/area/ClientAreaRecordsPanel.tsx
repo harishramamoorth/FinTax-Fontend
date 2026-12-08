@@ -1,7 +1,7 @@
 'use client';
 
 import type { ClientPortalAreaKey } from '../portal/types';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 import { t3 } from '../../clientPageUtils';
 import { useClientAreaRecords } from '../../api/clientAreaQueries';
 import { EmptyState, StatusBadge } from './AreaPrimitives';

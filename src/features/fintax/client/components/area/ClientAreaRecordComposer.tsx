@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { useCreateClientAreaRecord } from '../../api/clientAreaQueries';
 import type { JsonObject } from '../../api/clientAreaApi';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 import { t3 } from '../../clientPageUtils';
 import type { ClientPortalAreaKey } from '../portal/types';
 

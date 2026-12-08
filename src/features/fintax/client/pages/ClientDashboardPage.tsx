@@ -4,7 +4,6 @@ import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowUpRight,
   Calendar,
   Download,
@@ -20,23 +19,23 @@ import {
 import { Button } from '@/components/ui/primitives';
 import {
   getAccountingDriveFiles,
-  getBackendBaseUrl,
   type DriveFile,
 } from '@/services/driveFiles';
 import { ensureLiveEventsConnected } from '@/services/liveEvents';
-import type { AssistantLanguage } from '../clientAssistant';
-import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
+import type { AssistantLanguage } from '../domain/clientAssistant';
+import type { DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
-import type { ClientDemoProfile } from '../../shared/clientDemoData';
+import type { ClientProfile } from '../domain/clientProfile';
+import { mapDriveFilesToClientDocuments } from '../domain/clientDocuments';
 import { t3 } from '../clientPageUtils';
 import { usePortalLanguage } from '../../shared/portalLanguage';
 import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
 import ClientSettingsView from '../components/ClientSettingsView';
+import ClientHelpBot from '../components/ClientHelpBot';
 import KanzleiClientPortal, { type ClientPortalAreaKey } from '../components/KanzleiClientPortal';
 import ClientHomeDashboard from '../components/portal/ClientHomeDashboard';
 import ClientMessagesPage from './ClientMessagesPage';
 import { usePortalSync } from '../api/portalSync';
-import { inferDocumentType } from '../components/AccountingDriveFilesPanel';
 import { readDemoSession } from '../../shared/demoAuth';
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
@@ -69,10 +68,11 @@ export const AREA_DOCUMENT_TYPES: Record<string, string[]> = {
 };
 
 interface ClientDashboardPageProps {
-  activeClient: ClientDemoProfile;
+  activeClient: ClientProfile;
   activeClientEmail: string;
   activeTab?: ClientDashboardTab;
   homeNavigationSignal?: number;
+  helpBotOpenSignal?: number;
   onTabChange?: (tab: ClientDashboardTab) => void;
   advisorFirm?: string;
   advisorId?: string;
@@ -120,6 +120,7 @@ export default function ClientDashboardPage({
   greeting,
   activeTab: activeTabProp,
   homeNavigationSignal = 0,
+  helpBotOpenSignal = 0,
   onTabChange: onTabChangeProp,
   darkMode,
   onToggleTheme,
@@ -294,107 +295,10 @@ export default function ClientDashboardPage({
   }, [liveVaultFiles, resolvedClientFolder]);
 
   // Map & deduplicate live Vault files
-  const syncedClientDocs = useMemo(() => {
-    if (liveVaultFiles.length === 0) return [];
-    const seen = new Map<string, DemoDocument>();
-
-    for (const file of liveVaultFiles) {
-      const catLower = (file.category || '').toLowerCase();
-      const isContract = ['contract', 'lease', 'loan', 'rent', 'vertrag', 'miet'].some((term) =>
-        catLower.includes(term),
-      );
-      const area: ClientArea =
-        catLower.includes('formation') || catLower.includes('company')
-          ? 'formation'
-          : catLower.includes('payroll')
-            ? 'payroll'
-            : catLower.includes('correspondence') || catLower.includes('letter')
-              ? 'correspondence'
-              : 'accounting';
-
-      const inferredCat: DemoCategory = isContract
-        ? 'contract'
-        : area === 'formation'
-          ? 'company_formation'
-          : area === 'payroll'
-            ? 'payroll'
-            : area === 'correspondence'
-              ? 'correspondence'
-              : 'bank_statement';
-
-      const docType = inferDocumentType(file);
-      const mapped: DemoDocument = {
-        id: file.id,
-        name: file.filename,
-        clientId: activeClientEmail,
-        periodId: file.month
-          ? `${activeClientEmail}:${file.year}-${String(file.month).padStart(2, '0')}`
-          : undefined,
-        category: inferredCat,
-        area,
-        documentType: docType,
-        sizeBytes: file.size_bytes,
-        mime: file.mime_type || 'application/pdf',
-        createdAt: file.uploaded_at,
-        updatedAt: file.uploaded_at,
-        status: file.warning
-          ? 'action_required'
-          : file.is_csv ||
-              file.pipeline_status === 'ready_for_export' ||
-              file.pipeline_status === 'exported'
-            ? 'approved'
-            : file.pipeline_status === 'needs_review'
-              ? 'review'
-              : 'processing',
-        workflowStage: file.warning
-          ? 'staff_review'
-          : file.is_csv ||
-              file.pipeline_status === 'ready_for_export' ||
-              file.pipeline_status === 'exported'
-            ? 'completed'
-            : file.pipeline_status === 'needs_review'
-              ? 'staff_review'
-              : file.pipeline_status === 'extracted' || file.pipeline_status === 'mapped'
-                ? 'checks'
-                : undefined,
-        clientSaved: true,
-        sample: false,
-        confidence: 0,
-        note: file.warning ? `Action needed: ${file.warning}` : docType,
-        validationWarnings: file.warning ? [file.warning] : [],
-        clientRequest: file.warning
-          ? { reason: file.warning, createdAt: file.uploaded_at }
-          : undefined,
-        contentUrl:
-          file.content_url ||
-          (file.id ? `${getBackendBaseUrl()}/api/files/${file.id}/content` : undefined),
-        fields: {
-          documentDate: '',
-          reference: '',
-          grossAmount: '',
-          vatRate: '',
-          vatAmount: '',
-          netAmount: '',
-          counterparty: '',
-          description: docType,
-          debitAccount: '',
-          creditAccount: '',
-        },
-      };
-
-      const key = (mapped.name || '').trim().toLowerCase();
-      const existing = seen.get(key);
-      if (!existing) {
-        seen.set(key, mapped);
-      } else {
-        const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-        const docTime = new Date(mapped.updatedAt || mapped.createdAt || 0).getTime();
-        if (docTime > existingTime) seen.set(key, mapped);
-      }
-    }
-
-    return Array.from(seen.values());
-  }, [liveVaultFiles, activeClientEmail]);
+  const syncedClientDocs = useMemo(
+    () => mapDriveFilesToClientDocuments(liveVaultFiles, activeClientEmail),
+    [liveVaultFiles, activeClientEmail],
+  );
 
   // Checklist rows synced with activePeriod or live vault documents
   const enrichedChecklistRows = useMemo(() => {
@@ -512,23 +416,37 @@ export default function ClientDashboardPage({
         )}
       </AnimatePresence>
 
-      {/* MOBILE COMPACT ACTION BAR (Only visible on < lg when inside sub-views so home screen stays uncluttered) */}
-      {activeTab === 'months' && dashboardView !== 'home' && (
+      {activeTabProp !== 'areas' && activeTab === 'months' && (
         <div className="flex lg:hidden items-center justify-between gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => handleViewSwitch('home')}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-800 shadow-2xs active:scale-95 transition"
+          <nav
+            aria-label={t3(portalLang, 'Dashboard views', 'Dashboard-Ansichten', 'طرق عرض لوحة التحكم')}
+            className="inline-flex min-h-10 items-center rounded-xl border border-slate-200 bg-white p-1 shadow-2xs"
           >
-            <ArrowLeft className="size-4 text-teal-600" />
-            <span>{t3(portalLang, 'Overview', 'Übersicht', 'الرئيسية')}</span>
-          </button>
-
+            {([
+              ['home', t3(portalLang, 'Overview', 'Übersicht', 'الرئيسية')],
+              ['monthly', t3(portalLang, '12 Months', '12 Monate', '12 شهرًا')],
+            ] as const).map(([view, label]) => {
+              const selected = dashboardView === view;
+              return (
+                <button
+                  key={view}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => handleViewSwitch(view)}
+                  className={`min-h-8 rounded-lg px-3 text-xs font-bold transition active:scale-95 ${
+                    selected ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
           <button
             type="button"
             onClick={triggerManualSync}
             aria-label={t3(portalLang, 'Refresh sync', 'Aktualisieren', 'تحديث')}
-            className="flex size-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 active:scale-95 transition"
+            className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 active:scale-95 transition"
           >
             <RefreshCw className={`size-4 ${isRefreshing ? 'animate-spin text-teal-600' : ''}`} />
           </button>
@@ -770,42 +688,6 @@ export default function ClientDashboardPage({
         )}
       </AnimatePresence>
 
-      {/* FLOATING 3-ITEM MOBILE VIEW PILL (Non-duplicative: switches only Overview / 7 Areas / 12 Months) */}
-      <div className="fixed bottom-3 inset-x-0 z-40 flex justify-center px-4 pb-[env(safe-area-inset-bottom)] pointer-events-none lg:hidden">
-        <nav
-          aria-label={t3(portalLang, 'View switcher', 'Ansicht wechseln', 'تبديل العرض')}
-          className="pointer-events-auto inline-flex items-center gap-1 rounded-2xl border border-slate-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-md"
-        >
-          {viewTabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === 'months' && dashboardView === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  if (activeTab !== 'months') handleTabChange('months');
-                  handleViewSwitch(tab.id);
-                }}
-                className={`relative z-10 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors active:scale-95 ${
-                  active ? 'text-white' : 'text-slate-600'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="mobileFloatingPill"
-                    transition={{ type: 'spring', stiffness: 450, damping: 34 }}
-                    className="absolute inset-0 -z-10 rounded-xl bg-slate-900 shadow-xs"
-                  />
-                )}
-                <Icon className={`size-4 ${active ? 'text-teal-400' : 'text-slate-500'}`} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
       {/* INSPECT DOCUMENT MODAL */}
       <AnimatePresence>
         {previewDoc && (
@@ -926,6 +808,27 @@ export default function ClientDashboardPage({
           </div>
         )}
       </AnimatePresence>
+
+      <ClientHelpBot
+        launcherVisible
+        openSignal={helpBotOpenSignal}
+        activeClient={activeClient}
+        documents={syncedClientDocs}
+        onNavigateTab={(tab) => {
+          if (tab === 'areas') {
+            handleViewSwitch('portal');
+          } else if (tab === 'tasks') {
+            handleTabChange('tasks');
+          } else {
+            handleTabChange('months');
+            setDashboardView('home');
+          }
+        }}
+        onOpenDocument={(documentId) => {
+          const document = syncedClientDocs.find((item) => item.id === documentId);
+          if (document) setPreviewDoc(document);
+        }}
+      />
     </div>
   );
 }

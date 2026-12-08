@@ -10,11 +10,6 @@ export default function FinTaxDashboard() {
   const t = (key: Parameters<typeof portalText>[1]) => portalText(language, key);
   const account = useQuery({ queryKey: ['fintax-user'], queryFn: api.me, staleTime: 30_000 });
   const user = account.data?.user;
-  const client = useQuery({
-    queryKey: ['fintax-client-home'],
-    queryFn: api.clientHome,
-    enabled: user?.role === 'client',
-  });
   const clients = useQuery({
     queryKey: ['fintax-clients'],
     queryFn: api.clients,
@@ -32,7 +27,7 @@ export default function FinTaxDashboard() {
       <div>
         <p className="text-sm font-medium text-cyan">FinTax Consulting</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">
-          {t('welcome')}, {user?.role === 'client' ? client.data?.company_name || user.company_name || user.username : user?.username}
+          {t('welcome')}, {user?.role === 'client' ? user.company_name || user.username : user?.username}
         </h1>
         <p className="mt-2 text-sm text-muted">
           {user?.role === 'client'

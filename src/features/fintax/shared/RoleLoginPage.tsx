@@ -66,7 +66,7 @@ const loginTranslations = {
     clientDemo: 'Your company username',
     staffDemo: 'Use the account provided by your administrator',
     adminDemo: 'Use the account provided by your administrator',
-    clientPassword: 'demo: client123',
+    clientPassword: 'Enter your account password',
     staffPassword: 'Enter your account password',
     adminPassword: 'Enter your account password',
     showPassword: 'Show password',
@@ -76,7 +76,6 @@ const loginTranslations = {
     invalidUsername: 'Username was not recognized.',
     invalidPassword: 'Password is incorrect.',
     loginFailure: 'Sign in could not be completed. Please try again.',
-    demoNotice: 'Demo access. Fictional data stored in this browser.',
     language: 'Language selector',
     workspace: 'FinTax Workspace',
     features: ['Secure document workspace', 'Clear requests and follow-ups', 'Connected accounting team'],
@@ -133,7 +132,7 @@ const loginTranslations = {
     clientDemo: 'Ihr Unternehmensbenutzername',
     staffDemo: 'Verwenden Sie das von Ihrem Administrator bereitgestellte Konto',
     adminDemo: 'Verwenden Sie Ihr Administratorkonto',
-    clientPassword: 'Demo: client123',
+    clientPassword: 'Geben Sie Ihr Kontopasswort ein',
     staffPassword: 'Geben Sie Ihr Kontopasswort ein',
     adminPassword: 'Geben Sie Ihr Kontopasswort ein',
     showPassword: 'Passwort anzeigen',
@@ -143,7 +142,6 @@ const loginTranslations = {
     invalidUsername: 'Benutzername wurde nicht erkannt.',
     invalidPassword: 'Das Passwort ist falsch.',
     loginFailure: 'Anmeldung nicht möglich. Bitte versuchen Sie es erneut.',
-    demoNotice: 'Demo-Zugang. Fiktive Daten werden in diesem Browser gespeichert.',
     language: 'Sprachauswahl',
     workspace: 'FinTax-Arbeitsbereich',
     features: ['Sicherer Dokumentenbereich', 'Klare Anfragen und Rückmeldungen', 'Verbundenes Buchhaltungsteam'],
@@ -200,7 +198,7 @@ const loginTranslations = {
     clientDemo: 'اسم المستخدم للشركة',
     staffDemo: 'استخدم الحساب الذي زودك به المسؤول',
     adminDemo: 'استخدم الحساب الذي زودك به المسؤول',
-    clientPassword: 'تجريبي: client123',
+    clientPassword: 'أدخل كلمة مرور حسابك',
     staffPassword: 'أدخل كلمة مرور حسابك',
     adminPassword: 'أدخل كلمة مرور حسابك',
     showPassword: 'إظهار كلمة المرور',
@@ -210,7 +208,6 @@ const loginTranslations = {
     invalidUsername: 'لم يتم التعرف على اسم المستخدم.',
     invalidPassword: 'كلمة المرور غير صحيحة.',
     loginFailure: 'تعذر تسجيل الدخول. يرجى المحاولة مرة أخرى.',
-    demoNotice: 'دخول تجريبي. تُخزَّن البيانات الوهمية في هذا المتصفح.',
     language: 'اختيار اللغة',
     workspace: 'مساحة عمل FinTax',
     features: ['مساحة مستندات آمنة', 'طلبات ومتابعات واضحة', 'فريق محاسبة متصل'],
@@ -619,11 +616,6 @@ export default function RoleLoginPage({
                 </button>
               </div>
 
-              {clientPortal && (
-                <p className="mt-4 text-center text-[11px] leading-5 text-muted">
-                  {text.demoNotice}
-                </p>
-              )}
             </form>
           </div>
 

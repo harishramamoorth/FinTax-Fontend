@@ -1,4 +1,4 @@
-import { fetchWithBackendFallback, getBackendBaseUrl } from './driveFiles';
+import { fetchWithBackendFallback, getBackendBaseUrl, getClientAuthToken } from './driveFiles';
 import { validateIbanCountryAware } from '@/lib/ibanAndCurrency';
 
 export type ClientHealthStatus = 'no_data' | 'waiting' | 'healthy' | 'needs_attention' | 'critical';
@@ -166,6 +166,30 @@ export interface AdminClientMoneyDetail {
   audit_logs: MoneyAuditLogItem[];
 }
 
+export interface AdminClientBookkeepingRecord {
+  id: string;
+  record_type: 'bank_account' | 'bookkeeping_submission';
+  status: string;
+  data: {
+    account_id?: string;
+    amount?: string | number;
+    bank_name?: string;
+    cash_method?: string;
+    count?: string | number;
+    custodian?: string;
+    direction?: string;
+    document_group?: string;
+    drive_path?: string;
+    file_id?: string;
+    file_name?: string;
+    label?: string;
+    last4?: string;
+    notes?: string;
+    period?: string;
+  };
+  created_at: string;
+}
+
 export interface ClientMoneySummary {
   client_id: string;
   statements: MoneyStatementItem[];
@@ -283,6 +307,41 @@ export async function fetchAdminClientMoneyDetail(
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
   return (await res.json()) as AdminClientMoneyDetail;
+}
+
+export async function fetchAdminClientBookkeepingRecords(
+  clientId: string,
+): Promise<AdminClientBookkeepingRecord[]> {
+  const query = new URLSearchParams({ client_folder: clientId });
+  const token = getClientAuthToken();
+  const res = await fetchWithBackendFallback(
+    `/api/client/areas/staff/fibu/records?${query.toString()}`,
+    {
+      headers: {
+        'x-user-role': 'admin',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Failed to load client bookkeeping submissions.' }));
+    throw new Error(error.detail || 'Failed to load client bookkeeping submissions.');
+  }
+  const data = await res.json() as { records?: AdminClientBookkeepingRecord[] };
+  return Array.isArray(data.records) ? data.records : [];
+}
+
+export async function fetchAdminClientBookkeepingFile(fileId: string): Promise<Blob> {
+  const token = getClientAuthToken();
+  const res = await fetchWithBackendFallback(
+    `/api/files/${encodeURIComponent(fileId)}/staff-content`,
+    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Failed to download client file.' }));
+    throw new Error(error.detail || 'Failed to download client file.');
+  }
+  return res.blob();
 }
 
 export async function markTransactionExplained(txId: string, note: string, actorName = 'Admin'): Promise<void> {

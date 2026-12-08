@@ -23,14 +23,14 @@ import {
   Download,
 } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
-import type { ClientDemoProfile } from '../../shared/clientDemoData';
+import type { ClientProfile } from '../domain/clientProfile';
 import { usePortalLanguage } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
 import { readClientCapabilities, saveClientCapabilities, readPortalItems } from '../../shared/portalSync';
 import safeStorage from '@/lib/safeStorage';
 
 interface ClientSettingsViewProps {
-  activeClient: ClientDemoProfile;
+  activeClient: ClientProfile;
   activeClientEmail: string;
   advisorFirm?: string;
   advisorId?: string;

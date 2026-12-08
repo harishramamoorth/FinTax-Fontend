@@ -20,43 +20,27 @@ const ClientWorkspace = dynamic(() => import('@/features/fintax/client/ClientWor
   ),
 });
 
-const DEFAULT_CLIENT_SESSION: DemoSession = {
-  role: 'client',
-  userName: 'Muster GmbH',
-  email: 'client@fintax.demo',
-  advisorId: '7',
-  advisorFirm: 'FinTax Consulting',
-  privacyAccepted: true,
-};
-
 export default function ClientDashboardPage() {
   const router = useRouter();
-  const [session, setSession] = useState<DemoSession>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        return readDemoSession() || DEFAULT_CLIENT_SESSION;
-      } catch {
-        return DEFAULT_CLIENT_SESSION;
-      }
-    }
-    return DEFAULT_CLIENT_SESSION;
-  });
+  const [session, setSession] = useState<DemoSession | null>(null);
   const [privacyError, setPrivacyError] = useState('');
   const language = usePortalLanguage((state) => state.language);
   const setLanguage = usePortalLanguage((state) => state.setLanguage);
 
   useEffect(() => {
     try {
-      const s = readDemoSession() || DEFAULT_CLIENT_SESSION;
-      if (s) {
-        if (s.role !== 'client') {
-          router.replace(s.role === 'staff' ? '/staff/dashboard' : '/admin/dashboard');
-          return;
-        }
-        setSession(s);
+      const current = readDemoSession();
+      if (!current) {
+        router.replace('/login');
+        return;
       }
+      if (current.role !== 'client') {
+        router.replace(current.role === 'staff' ? '/staff/dashboard' : '/admin/dashboard');
+        return;
+      }
+      setSession(current);
     } catch {
-      setSession(DEFAULT_CLIENT_SESSION);
+      router.replace('/login');
     }
   }, [router]);
 
@@ -65,18 +49,26 @@ export default function ClientDashboardPage() {
     router.replace('/login');
   };
 
+  if (!session) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-50" role="status">
+        <span className="size-8 animate-spin rounded-full border-4 border-slate-200 border-t-[#0B7F99]" />
+        <span className="sr-only">Checking your client session…</span>
+      </div>
+    );
+  }
+
   if (!session.privacyAccepted) {
     return (
       <PrivacyNotice
         language={language}
         onLanguageChange={setLanguage}
         firm={session.advisorFirm ?? 'FinTax Consulting'}
-        demo
         requireEveryLogin={false}
         error={privacyError}
         onAccept={() => {
           try {
-            recordPrivacyConsent(`demo:${session.email}`, true, {
+            recordPrivacyConsent(session.email, true, {
               firm: session.advisorFirm ?? 'FinTax Consulting',
               textVersion: '1.0.0',
             });

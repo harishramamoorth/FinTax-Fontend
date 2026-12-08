@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { FileText, Paperclip, Send, X } from 'lucide-react';
 import type { PortalLanguage } from '../../../../shared/portalLanguage';
 import type { PortalItem, PortalItemAttachment } from '../../../../shared/portalSync';
-import type { AssistantLanguage } from '../../../clientAssistant';
+import type { AssistantLanguage } from '../../../domain/clientAssistant';
 import { t3 } from '../../../clientPageUtils';
 import { submitClientReply } from '../../../api/portalApi';
 import { getClientStatusMessage } from '../../../domain/clientMessages';

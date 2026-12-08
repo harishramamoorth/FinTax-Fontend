@@ -1,7 +1,7 @@
 import React from 'react';
 import type { PortalLanguage } from '../../../../shared/portalLanguage';
 import type { PortalItem } from '../../../../shared/portalSync';
-import type { AssistantLanguage } from '../../../clientAssistant';
+import type { AssistantLanguage } from '../../../domain/clientAssistant';
 import { t3 } from '../../../clientPageUtils';
 import { ui } from '../../../clientUi';
 

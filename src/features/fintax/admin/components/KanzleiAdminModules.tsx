@@ -41,6 +41,11 @@ export const ADMIN_SCREEN_DESCRIPTIONS: Record<string, { title: string; summary:
     summary:
       'Main list of all active clients. It is the former “Mandanten Onboarding Tracker” integrated into the web app. Shows at a glance how complete each client’s master data is, whether items from the app are waiting, and whether to-dos or invoices are overdue.',
   },
+  'company-details': {
+    title: 'Company details from the client app',
+    summary:
+      'Review company master-data submissions, attachments, deadlines, assigned staff, client-facing status, and the processing history in one dedicated workspace.',
+  },
   client: {
     title: 'Client page (Mandant & Company details)',
     summary:
@@ -61,10 +66,20 @@ export const ADMIN_SCREEN_DESCRIPTIONS: Record<string, { title: string; summary:
     summary:
       'Documents awaiting staff verification, classification, or client follow-up before final bookkeeping approval.',
   },
-  correspondence: {
-    title: 'Items from the app – Correspondence & Contracts',
+  bookkeeping: {
+    title: 'Bookkeeping from the client app',
     summary:
-      'Letters from authorities (tax office, health insurers, pension insurance, employment agency, BG, city, customs, IHK) and running business contracts uploaded by clients, with client request type (info only / check / reply / objection).',
+      'Review client bookkeeping submissions, bank statements, receipts, and cash records.',
+  },
+  correspondence: {
+    title: 'Correspondence from the client app',
+    summary:
+      'Letters from authorities (tax office, health insurers, pension insurance, employment agency, BG, city, customs, IHK) submitted by clients, with client request type (info only / check / reply / objection).',
+  },
+  contracts: {
+    title: 'Contracts from the client app',
+    summary:
+      'Review client-submitted contracts, deadlines, accounting details, and follow-up history.',
   },
   payroll: {
     title: 'Payroll (Lohnbuchhaltung)',

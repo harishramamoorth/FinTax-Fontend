@@ -2,14 +2,18 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   FileUp,
+  FolderOpen,
   Paperclip,
   Plus,
   ScanLine,
   Search,
+  Send,
   Settings2,
   Users,
   Wallet,
@@ -17,14 +21,13 @@ import {
 } from 'lucide-react';
 import { Button, Panel } from '@/components/ui/primitives';
 import {
-  AdminAppItemsPanel,
   AdminCrmPanel,
   AdminInvoicesPanel,
   AdminScreenDescriptionBanner,
-} from './KanzleiAdminModules';
+} from '../../components/KanzleiAdminModules';
 import { createBackendClientAccount } from '@/services/driveFiles';
 import type { DemoRoleAssignment } from '@/stores/demoDocumentsStore';
-import type { DemoDocument } from '../../shared/demoWorkflow';
+import type { DemoDocument } from '../../../shared/demoWorkflow';
 import {
   markSubmissionReviewed,
   PORTAL_SYNC_EVENT,
@@ -32,7 +35,7 @@ import {
   readClientSubmissions,
   type ClientPortalSubmission,
   type SyncArea,
-} from '../../shared/portalSync';
+} from '../../../shared/portalSync';
 
 interface KanzleiDocDef {
   key: string;
@@ -60,6 +63,16 @@ const K_DOCS: KanzleiDocDef[] = [
   { key: 'd_bgpin', label: 'BG PIN', nrLabel: 'PIN', linkedTask: 't_bgpin' },
   { key: 'd_betrieb', label: 'Company number', nrLabel: 'AfA-Nr.', linkedTask: 't_betrieb' },
 ];
+
+const RECEIVED_APP_PAGES = [
+  { screen: 'uploads', label: 'Client uploads', summary: 'Review files and information submitted from the client app.' },
+  { screen: 'company-details', label: 'Company details', summary: 'Process company master-data submissions and documents.' },
+  { screen: 'review', label: 'Review queue', summary: 'Verify documents and request corrections.' },
+  { screen: 'correspondence', label: 'Correspondence', summary: 'Process letters and client requests.' },
+  { screen: 'contracts', label: 'Contracts', summary: 'Review client-submitted contracts and deadlines.' },
+  { screen: 'payroll', label: 'Payroll', summary: 'Process payroll items and monthly payslips.' },
+  { screen: 'bookkeeping', label: 'Bookkeeping', summary: 'Review bank, receipt, and cash submissions.' },
+] as const;
 
 const K_TASKS: KanzleiTaskDef[] = [
   { key: 't_agenda', label: 'Master data in Agenda' },
@@ -105,6 +118,8 @@ interface KanzleiClientRecord {
   bnr: string;
   team: string;
   status: 'aktiv' | 'archiv';
+  overdueInvoices: number;
+  openInvoiceEur: number;
   comment: string;
   checks: Record<string, boolean>;
   values: Record<string, string>;
@@ -137,6 +152,8 @@ function buildInitialClients(roleAssignments: DemoRoleAssignment[]): KanzleiClie
         bnr: '',
         team: 'M. Niazi',
         status: c.active === false ? 'archiv' : 'aktiv',
+        overdueInvoices: idx === 0 ? 2 : 0,
+        openInvoiceEur: idx === 0 ? 1666 : 0,
         comment: '',
         checks: {
           d_ausweis: true,
@@ -152,7 +169,7 @@ function buildInitialClients(roleAssignments: DemoRoleAssignment[]): KanzleiClie
     {
       kd: 750,
       clientFolder: '07_002_haris',
-      name: 'Muster GmbH',
+      name: 'Muster Gastro GmbH',
       art: 'kunde',
       rf: 'GmbH',
       branch: 'Hospitality',
@@ -161,7 +178,7 @@ function buildInitialClients(roleAssignments: DemoRoleAssignment[]): KanzleiClie
       ort: 'Hanau',
       fa: 'Finanzamt Hanau',
       stnr: '035 228 61234',
-      mail: 'info@muster-gmbh.de',
+      mail: 'info@muster-gastro.de',
       mob: '0151 1111111',
       grd: '01.03.2022',
       sofort: true,
@@ -169,6 +186,8 @@ function buildInitialClients(roleAssignments: DemoRoleAssignment[]): KanzleiClie
       bnr: '12345678',
       team: 'M. Niazi',
       status: 'aktiv',
+      overdueInvoices: 2,
+      openInvoiceEur: 1666.0,
       comment: '',
       checks: {
         d_ausweis: true,
@@ -196,7 +215,7 @@ function clientProgress(c: KanzleiClientRecord): number {
   return Math.round((done / OVERVIEW_COLS.length) * 100);
 }
 
-export default function KanzleiAdminDashboard({
+export default function AdminOverviewDashboard({
   documents,
   roleAssignments,
   reviewCount,
@@ -218,12 +237,12 @@ export default function KanzleiAdminDashboard({
 
   // Filters & sorting
   const [search, setSearch] = useState('');
-  const [progressFilter, setProgressFilter] = useState<'all' | 'ok' | 'warn' | 'bad'>('all');
+  const [progressFilter, setProgressFilter] = useState<'all' | 'ok' | 'warn' | 'bad' | 'dunning'>('all');
   const [sortBy, setSortBy] = useState<{ col: 'kd' | 'name' | 'pc'; dir: 1 | -1 }>({ col: 'kd', dir: 1 });
   const [showArchive, setShowArchive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // + New Client Modal state (from HTML modal())
+  // + New Client Modal state
   const [newClientOpen, setNewClientOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newKd, setNewKd] = useState('');
@@ -235,7 +254,7 @@ export default function KanzleiAdminDashboard({
   const [newMob, setNewMob] = useState('');
   const [creatingClient, setCreatingClient] = useState(false);
 
-  // Firm-wide settings state (from HTML vSettings())
+  // Firm-wide settings state
   const [stageDays, setStageDays] = useState({
     erinnerung: 7,
     m1: 14,
@@ -247,6 +266,22 @@ export default function KanzleiAdminDashboard({
   const [pushOverdue, setPushOverdue] = useState(true);
   const [teamMail, setTeamMail] = useState(true);
   const [fridayCutoff, setFridayCutoff] = useState('12:00');
+
+  // Portal sync & quick query state
+  const [portalSubmissions, setPortalSubmissions] = useState<ClientPortalSubmission[]>(() => readClientSubmissions());
+  const [askClientKey, setAskClientKey] = useState<string>('');
+  const [askClientArea, setAskClientArea] = useState<SyncArea>('fibu');
+  const [askClientText, setAskClientText] = useState<string>('');
+
+  useEffect(() => {
+    const refreshSubmissions = () => setPortalSubmissions(readClientSubmissions());
+    window.addEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
+    window.addEventListener('storage', refreshSubmissions);
+    return () => {
+      window.removeEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
+      window.removeEventListener('storage', refreshSubmissions);
+    };
+  }, []);
 
   const activeClients = useMemo(() => clients.filter((c) => c.status === 'aktiv'), [clients]);
   const archivedClients = useMemo(() => clients.filter((c) => c.status === 'archiv'), [clients]);
@@ -267,6 +302,7 @@ export default function KanzleiAdminDashboard({
       if (progressFilter === 'ok') return p === 100;
       if (progressFilter === 'warn') return p > 0 && p < 100;
       if (progressFilter === 'bad') return p === 0;
+      if (progressFilter === 'dunning') return c.overdueInvoices >= flagMin;
       return true;
     });
     return [...list].sort((a, b) => {
@@ -274,7 +310,7 @@ export default function KanzleiAdminDashboard({
       const vb = sortBy.col === 'kd' ? b.kd : sortBy.col === 'pc' ? clientProgress(b) : b.name.toLowerCase();
       return (va > vb ? 1 : va < vb ? -1 : 0) * sortBy.dir;
     });
-  }, [activeClients, search, progressFilter, sortBy]);
+  }, [activeClients, search, progressFilter, sortBy, flagMin]);
 
   const kpiStats = useMemo(() => {
     const complete = activeClients.filter((c) => clientProgress(c) === 100).length;
@@ -283,33 +319,23 @@ export default function KanzleiAdminDashboard({
       return p > 0 && p < 100;
     }).length;
     const open = activeClients.filter((c) => clientProgress(c) === 0).length;
-    return { active: activeClients.length, complete, inProg, open, reviewCount };
-  }, [activeClients, reviewCount]);
+    const dunningFlagged = activeClients.filter((c) => c.overdueInvoices >= flagMin).length;
+    return { active: activeClients.length, complete, inProg, open, dunningFlagged, reviewCount };
+  }, [activeClients, flagMin, reviewCount]);
 
   const appItemsForClient = (c: KanzleiClientRecord) => {
     const email = c.mail.toLowerCase().trim();
     const folder = c.clientFolder.toLowerCase().trim();
-    return documents.filter((d) => {
+    const docMatches = documents.filter((d) => {
       const cid = (d.clientId || '').toLowerCase().trim();
       const open = ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(d.status);
       return open && ((email && cid === email) || (folder && cid === folder));
     }).length;
+    const subMatches = portalSubmissions.filter(
+      (s) => s.status === 'new' && folder && s.clientKey.toLowerCase() === folder,
+    ).length;
+    return docMatches + subMatches;
   };
-
-  const [portalSubmissions, setPortalSubmissions] = useState<ClientPortalSubmission[]>(() => readClientSubmissions());
-  const [askClientKey, setAskClientKey] = useState<string>('');
-  const [askClientArea, setAskClientArea] = useState<SyncArea>('fibu');
-  const [askClientText, setAskClientText] = useState<string>('');
-
-  useEffect(() => {
-    const refreshSubmissions = () => setPortalSubmissions(readClientSubmissions());
-    window.addEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
-    window.addEventListener('storage', refreshSubmissions);
-    return () => {
-      window.removeEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
-      window.removeEventListener('storage', refreshSubmissions);
-    };
-  }, []);
 
   const toggleDocCheck = (kd: number, key: string) => {
     setClients((prev) =>
@@ -407,6 +433,8 @@ export default function KanzleiAdminDashboard({
       bnr: '',
       team: 'M. Niazi',
       status: 'aktiv',
+      overdueInvoices: 0,
+      openInvoiceEur: 0,
       comment: '',
       checks: {},
       values: {},
@@ -421,7 +449,7 @@ export default function KanzleiAdminDashboard({
     setNewOrt('');
     setNewMail('');
     setNewMob('');
-    setNotice(`Client "${created.name}" created (KdNr ${created.kd}).`);
+    setNotice(`Client "${created.name}" created (KdNr ${created.kd}) with Drive template folders.`);
   };
 
   const selectedClient = useMemo(
@@ -429,10 +457,11 @@ export default function KanzleiAdminDashboard({
     [clients, selectedKd],
   );
 
-  // CLIENT DETAIL VIEW (matching HTML vClient)
+  // ==================== CLIENT DETAIL VIEW ====================
   if (selectedClient) {
     const pct = clientProgress(selectedClient);
     const barColor = pct === 100 ? 'bg-emerald-600' : pct > 0 ? 'bg-amber-500' : 'bg-rose-600';
+    const isFlagged = selectedClient.overdueInvoices >= flagMin;
 
     return (
       <div className="space-y-4">
@@ -441,7 +470,7 @@ export default function KanzleiAdminDashboard({
             Back to Client Overview
           </Button>
           {notice && (
-            <span className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-medium text-emerald-800">
+            <span className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-800">
               {notice}
             </span>
           )}
@@ -450,14 +479,28 @@ export default function KanzleiAdminDashboard({
         <AdminScreenDescriptionBanner screenKey="client" />
 
         {/* Client Header Card */}
-        <Panel className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center gap-4">
-            <span className="grid size-13 shrink-0 place-items-center rounded-2xl bg-emerald-50 text-emerald-700 font-bold text-lg px-3.5 py-3">
+        <Panel className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            <span className="grid size-12 sm:size-13 shrink-0 place-items-center rounded-2xl bg-[#13332B] text-white font-bold text-base sm:text-lg">
               {selectedClient.name.split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()}
             </span>
             <div className="min-w-0 flex-1">
-              <h2 className="text-xl font-bold text-slate-900">{selectedClient.name}</h2>
-              <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className={`text-lg sm:text-xl font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>
+                  {selectedClient.name}
+                </h2>
+                {isFlagged && (
+                  <button
+                    type="button"
+                    onClick={() => setClientTab('invoices')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100"
+                  >
+                    <AlertTriangle className="size-3.5 text-rose-600" />
+                    Dunning: please clarify ({selectedClient.overdueInvoices} overdue · €{selectedClient.openInvoiceEur.toFixed(2)})
+                  </button>
+                )}
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700">KdNr {selectedClient.kd}</span>
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-slate-600">{selectedClient.clientFolder}</span>
                 <span className={`rounded-md px-2 py-0.5 font-semibold ${selectedClient.status === 'aktiv' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
@@ -467,29 +510,29 @@ export default function KanzleiAdminDashboard({
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">{selectedClient.branch}</span>
               </div>
             </div>
-            <div className="text-right">
-              <span className="text-3xl font-bold tabular-nums text-slate-900">{pct}%</span>
-              <div className="mt-1 h-2 w-28 rounded-full bg-slate-100 overflow-hidden">
+            <div className="text-right ml-auto sm:ml-0">
+              <span className="text-2xl sm:text-3xl font-bold tabular-nums text-slate-900">{pct}%</span>
+              <div className="mt-1 h-2 w-24 sm:w-28 rounded-full bg-slate-100 overflow-hidden">
                 <div className={`h-full ${barColor}`} style={{ width: `${pct}%` }} />
               </div>
             </div>
           </div>
 
-          {/* App Items Bar (from HTML vClient abar) */}
+          {/* App Items Bar */}
           <div className="flex flex-wrap items-center gap-1.5 border-t hairline pt-3 text-xs">
             <span className="font-semibold text-muted mr-1">App items:</span>
             {([
-              ['a_stamm', 'Company details', 1, 'red', () => setClientTab('app')],
-              ['a_vert', 'Contracts', 1, 'blue', () => onNavigate('correspondence')],
+              ['a_stamm', 'Company details', 1, 'red', () => onNavigate('company-details')],
+              ['a_vert', 'Contracts', 1, 'blue', () => onNavigate('contracts')],
               ['a_post', 'Correspondence', 1, 'red', () => onNavigate('correspondence')],
-              ['a_fibu', 'Bookkeeping', 1, 'blue', () => onNavigate('banking')],
+              ['a_fibu', 'Bookkeeping', 1, 'blue', () => onNavigate('bookkeeping')],
               ['a_lohn', 'Payroll', 1, 'blue', () => onNavigate('payroll')],
             ] as const).map(([key, label, count, tone, action]) => (
               <button
                 key={key}
                 type="button"
                 onClick={action}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <span>{label}</span>
                 <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold text-white ${tone === 'red' ? 'bg-[#B8372B]' : 'bg-[#2B5FA8]'}`}>
@@ -499,7 +542,7 @@ export default function KanzleiAdminDashboard({
             ))}
           </div>
 
-          {/* Kanzlei Action Bar linking to real FinTax Modules & Drive */}
+          {/* Kanzlei Action Bar */}
           <div className="flex flex-wrap items-center gap-2 border-t hairline pt-3 text-xs">
             <span className="font-semibold text-muted mr-1">Actions:</span>
             <Button size="sm" variant="primary" icon={<Wallet className="size-3.5" />} onClick={() => onNavigate('banking')}>
@@ -517,7 +560,7 @@ export default function KanzleiAdminDashboard({
             <Button size="sm" variant="outline" onClick={() => onNavigate('tasks')}>
               To-dos &amp; Deadlines
             </Button>
-            <div className="ml-auto flex items-center gap-2">
+            <div className="w-full sm:w-auto sm:ml-auto flex items-center justify-end gap-2 pt-1 sm:pt-0">
               <span className="text-[11px] font-semibold text-slate-500">🔒 Admin:</span>
               {selectedClient.status === 'aktiv' ? (
                 <Button
@@ -547,7 +590,7 @@ export default function KanzleiAdminDashboard({
           </div>
         </Panel>
 
-        {/* Entry points & sub-tabs (Company details, CRM, Invoices, App Items, To-dos, Money Tracking) */}
+        {/* Sub-tabs */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-1.5">
           <div className="flex flex-wrap gap-1">
             {([
@@ -560,7 +603,7 @@ export default function KanzleiAdminDashboard({
                 key={id}
                 type="button"
                 onClick={() => setClientTab(id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-bold transition ${
                   clientTab === id ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
@@ -572,14 +615,14 @@ export default function KanzleiAdminDashboard({
             <button
               type="button"
               onClick={() => onNavigate('tasks')}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               To-dos →
             </button>
             <button
               type="button"
               onClick={() => onNavigate('banking')}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               Money Tracking →
             </button>
@@ -588,169 +631,168 @@ export default function KanzleiAdminDashboard({
 
         {clientTab === 'crm' && <AdminCrmPanel clientKd={selectedClient.kd} clientName={selectedClient.name} />}
         {clientTab === 'invoices' && <AdminInvoicesPanel filterKd={selectedClient.kd} />}
-        {clientTab === 'app' && <AdminAppItemsPanel actorName="FinTax Admin" actorRole="admin" />}
+        {clientTab === 'app' && <ReceivedFromAppLinks onNavigate={onNavigate} />}
 
         {clientTab === 'master' && (
           <>
-        {/* Documents & Internal Tasks Checklists (exact Kanzlei v2 fields) */}
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Panel className="overflow-hidden">
-            <div className="border-b hairline px-4 py-3 font-bold text-sm text-slate-900">
-              Documents (Master Data)
-            </div>
-            <div className="divide-y divide-slate-100">
-              {K_DOCS.map((doc) => {
-                const checked = Boolean(selectedClient.checks[doc.key]);
-                const sk = doc.linkedTask ? doc.linkedTask.replace('t_', '') : '';
-                const src = sk ? selectedClient.sources[sk] : '';
-                return (
-                  <div
-                    key={doc.key}
-                    className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs ${
-                      highlightField === doc.key ? 'bg-amber-50' : ''
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span className="font-medium text-slate-800">{doc.label}</span>
-                      {checked && src && (
-                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${src === 'intern' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'}`}>
-                          {src === 'intern' ? 'obtained internally' : 'from client'}
-                        </span>
-                      )}
-                      {checked && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('uploads')}
-                          className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-[#2B5FA8] hover:underline"
-                          title="Open in Google Drive / Client Uploads"
-                        >
-                          📄 {doc.key.replace('d_', '')}.pdf
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {doc.nrLabel && (
-                        <input
-                          type="text"
-                          value={selectedClient.values[doc.key] || ''}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setClients((prev) =>
-                              prev.map((c) => (c.kd === selectedClient.kd ? { ...c, values: { ...c.values, [doc.key]: val } } : c)),
-                            );
-                          }}
-                          placeholder={doc.nrLabel}
-                          aria-label={doc.label}
-                          className="h-8 w-36 rounded-lg border border-slate-200 px-2 text-xs"
-                        />
-                      )}
-                      <span className="w-14 text-right text-[11px] text-muted">{checked ? 'Present' : 'Missing'}</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={checked}
-                        onClick={() => toggleDocCheck(selectedClient.kd, doc.key)}
-                        className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'}`}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Panel className="overflow-hidden">
+                <div className="border-b hairline px-4 py-3 font-bold text-sm text-slate-900">
+                  Documents (Master Data)
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {K_DOCS.map((doc) => {
+                    const checked = Boolean(selectedClient.checks[doc.key]);
+                    const sk = doc.linkedTask ? doc.linkedTask.replace('t_', '') : '';
+                    const src = sk ? selectedClient.sources[sk] : '';
+                    return (
+                      <div
+                        key={doc.key}
+                        className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs ${
+                          highlightField === doc.key ? 'bg-amber-50' : ''
+                        }`}
                       >
-                        <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </Panel>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-medium text-slate-800">{doc.label}</span>
+                          {checked && src && (
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${src === 'intern' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                              {src === 'intern' ? 'obtained internally' : 'from client'}
+                            </span>
+                          )}
+                          {checked && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('uploads')}
+                              className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-[#2B5FA8] hover:underline"
+                              title="Open in Google Drive / Client Uploads"
+                            >
+                              📄 {doc.key.replace('d_', '')}.pdf
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 ml-auto">
+                          {doc.nrLabel && (
+                            <input
+                              type="text"
+                              value={selectedClient.values[doc.key] || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setClients((prev) =>
+                                  prev.map((c) => (c.kd === selectedClient.kd ? { ...c, values: { ...c.values, [doc.key]: val } } : c)),
+                                );
+                              }}
+                              placeholder={doc.nrLabel}
+                              aria-label={doc.label}
+                              className="h-8 w-32 sm:w-36 rounded-lg border border-slate-200 px-2 text-xs"
+                            />
+                          )}
+                          <span className="w-14 text-right text-[11px] text-muted">{checked ? 'Present' : 'Missing'}</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={checked}
+                            onClick={() => toggleDocCheck(selectedClient.kd, doc.key)}
+                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'}`}
+                          >
+                            <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Panel>
 
-          <Panel className="overflow-hidden">
-            <div className="border-b hairline px-4 py-3 font-bold text-sm text-slate-900">
-              Internal Tasks
-            </div>
-            <div className="divide-y divide-slate-100">
-              {K_TASKS.map((task) => {
-                const checked = Boolean(selectedClient.checks[task.key]);
-                const sk = task.linkedDoc ? task.key.replace('t_', '') : '';
-                const lockedByClient = Boolean(task.linkedDoc && checked && selectedClient.sources[sk] === 'mandant');
-                return (
-                  <div
-                    key={task.key}
-                    className={`flex items-center justify-between gap-2 px-4 py-2.5 text-xs ${
-                      highlightField === task.key ? 'bg-amber-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-800">{task.label}</span>
-                      {lockedByClient && (
-                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                          from client
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-12 text-right text-[11px] text-muted">{checked ? 'Done' : 'Open'}</span>
-                      <button
-                        type="button"
-                        role="switch"
-                        disabled={lockedByClient}
-                        aria-checked={checked}
-                        onClick={() => toggleTaskCheck(selectedClient.kd, task.key)}
-                        className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'} ${lockedByClient ? 'opacity-50 cursor-not-allowed' : ''}`}
+              <Panel className="overflow-hidden">
+                <div className="border-b hairline px-4 py-3 font-bold text-sm text-slate-900">
+                  Internal Tasks
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {K_TASKS.map((task) => {
+                    const checked = Boolean(selectedClient.checks[task.key]);
+                    const sk = task.linkedDoc ? task.key.replace('t_', '') : '';
+                    const lockedByClient = Boolean(task.linkedDoc && checked && selectedClient.sources[sk] === 'mandant');
+                    return (
+                      <div
+                        key={task.key}
+                        className={`flex items-center justify-between gap-2 px-4 py-2.5 text-xs ${
+                          highlightField === task.key ? 'bg-amber-50' : ''
+                        }`}
                       >
-                        <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-slate-800">{task.label}</span>
+                          {lockedByClient && (
+                            <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              from client
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="w-12 text-right text-[11px] text-muted">{checked ? 'Done' : 'Open'}</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            disabled={lockedByClient}
+                            aria-checked={checked}
+                            onClick={() => toggleTaskCheck(selectedClient.kd, task.key)}
+                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'} ${lockedByClient ? 'opacity-50 cursor-not-allowed' : ''}`}
+                          >
+                            <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Panel>
             </div>
-          </Panel>
-        </div>
 
-        {/* Contact / Tax Office / Info / Comment */}
-        <div className="grid gap-4 sm:grid-cols-3 text-xs">
-          <Panel className="p-4 space-y-1">
-            <h3 className="font-bold text-slate-900 mb-1">Contact</h3>
-            <p>{selectedClient.street || '—'}</p>
-            <p>{[selectedClient.plz, selectedClient.ort].filter(Boolean).join(' ') || '—'}</p>
-            <p className="text-blue-700">{selectedClient.mail || '—'}</p>
-            <p>{selectedClient.mob || '—'}</p>
-          </Panel>
-          <Panel className="p-4 space-y-1">
-            <h3 className="font-bold text-slate-900 mb-1">Tax Office</h3>
-            <p>{selectedClient.fa || '—'}</p>
-            <p className="font-mono">Tax No.: {selectedClient.stnr || '—'}</p>
-          </Panel>
-          <Panel className="p-4 space-y-1">
-            <h3 className="font-bold text-slate-900 mb-1">Info</h3>
-            <p>Founded: {selectedClient.grd || '—'}</p>
-            <p>Team: {selectedClient.team}</p>
-          </Panel>
-        </div>
+            <div className="grid gap-4 sm:grid-cols-3 text-xs">
+              <Panel className="p-4 space-y-1">
+                <h3 className="font-bold text-slate-900 mb-1">Contact</h3>
+                <p>{selectedClient.street || '—'}</p>
+                <p>{[selectedClient.plz, selectedClient.ort].filter(Boolean).join(' ') || '—'}</p>
+                <p className="text-blue-700">{selectedClient.mail || '—'}</p>
+                <p>{selectedClient.mob || '—'}</p>
+              </Panel>
+              <Panel className="p-4 space-y-1">
+                <h3 className="font-bold text-slate-900 mb-1">Tax Office</h3>
+                <p>{selectedClient.fa || '—'}</p>
+                <p className="font-mono">Tax No.: {selectedClient.stnr || '—'}</p>
+              </Panel>
+              <Panel className="p-4 space-y-1">
+                <h3 className="font-bold text-slate-900 mb-1">Info</h3>
+                <p>Founded: {selectedClient.grd || '—'}</p>
+                <p>Team: {selectedClient.team}</p>
+              </Panel>
+            </div>
 
-        <Panel className="p-4 space-y-2">
-          <label htmlFor="kanzlei-client-comment" className="block text-xs font-bold text-slate-900">
-            Internal Comment
-          </label>
-          <textarea
-            id="kanzlei-client-comment"
-            rows={3}
-            value={selectedClient.comment}
-            onChange={(e) => {
-              const val = e.target.value;
-              setClients((prev) => prev.map((c) => (c.kd === selectedClient.kd ? { ...c, comment: val } : c)));
-            }}
-            placeholder="Notes about this client..."
-            className="w-full rounded-xl border border-slate-200 p-2.5 text-xs"
-          />
-          <Button size="sm" variant="primary" onClick={() => setNotice('Saved client comment and checklist.')}>
-            Save
-          </Button>
-        </Panel>
+            <Panel className="p-4 space-y-2">
+              <label htmlFor="kanzlei-client-comment" className="block text-xs font-bold text-slate-900">
+                Internal Comment
+              </label>
+              <textarea
+                id="kanzlei-client-comment"
+                rows={3}
+                value={selectedClient.comment}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setClients((prev) => prev.map((c) => (c.kd === selectedClient.kd ? { ...c, comment: val } : c)));
+                }}
+                placeholder="Notes about this client..."
+                className="w-full rounded-xl border border-slate-200 p-2.5 text-xs"
+              />
+              <Button size="sm" variant="primary" onClick={() => setNotice('Saved client comment and checklist.')}>
+                Save
+              </Button>
+            </Panel>
           </>
         )}
       </div>
     );
   }
 
+  // ==================== MAIN OVERVIEW ====================
   return (
     <div className="space-y-4">
       {/* Top Quick Module Strip + Sub-view Switch */}
@@ -759,14 +801,14 @@ export default function KanzleiAdminDashboard({
           <button
             type="button"
             onClick={() => setSubView('clients')}
-            className={`rounded-lg px-3 py-1.5 font-bold transition ${subView === 'clients' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+            className={`min-h-[36px] rounded-lg px-3 py-1.5 font-bold transition ${subView === 'clients' ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:text-slate-900'}`}
           >
             Client Overview
           </button>
           <button
             type="button"
             onClick={() => setSubView('settings')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${subView === 'settings' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'}`}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${subView === 'settings' ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:text-slate-900'}`}
           >
             <Settings2 className="size-3.5" /> Firm &amp; Client Settings
           </button>
@@ -790,7 +832,6 @@ export default function KanzleiAdminDashboard({
       )}
 
       {subView === 'settings' ? (
-        /* ADMINISTRATION HUB (Settings, Invoices, CRM, App Items from FinTax_Web_App.html) */
         <div className="space-y-4">
           <AdminScreenDescriptionBanner screenKey="admin" />
 
@@ -805,7 +846,7 @@ export default function KanzleiAdminDashboard({
                 key={id}
                 type="button"
                 onClick={() => setAdminTab(id)}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                   adminTab === id ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
@@ -816,192 +857,181 @@ export default function KanzleiAdminDashboard({
 
           {adminTab === 'invoices' && <AdminInvoicesPanel />}
           {adminTab === 'crm' && <AdminCrmPanel />}
-          {adminTab === 'app' && (
-            <AdminAppItemsPanel
-              actorName="FinTax Admin"
-              actorRole="admin"
-              onOpenArea={(area) => {
-                if (area === 'a_post' || area === 'a_vert') onNavigate('correspondence');
-                else if (area === 'a_lohn') onNavigate('payroll');
-                else if (area === 'a_fibu') onNavigate('banking');
-                else setSubView('clients');
-              }}
-            />
-          )}
+          {adminTab === 'app' && <ReceivedFromAppLinks onNavigate={onNavigate} />}
 
           {adminTab === 'settings' && (
             <>
-          <Panel className="p-5 space-y-4">
-            <h2 className="text-base font-bold text-slate-900">Firm-wide Settings</h2>
+              <Panel className="p-5 space-y-4">
+                <h2 className="text-base font-bold text-slate-900">Firm-wide Settings</h2>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b hairline pb-4 text-xs">
-              <div>
-                <p className="font-bold text-slate-800">Dunning stages (days after due date)</p>
-                <p className="text-muted">Overdue applies automatically; further stages are suggested from these day thresholds.</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {([
-                  ['erinnerung', 'Reminder'],
-                  ['m1', 'Dunning 1'],
-                  ['m2', 'Dunning 2'],
-                  ['m3', 'Dunning 3'],
-                  ['inkasso', 'Collection'],
-                ] as const).map(([key, label]) => (
-                  <label key={key} className="flex flex-col gap-1 text-[11px] text-muted">
-                    {label}
-                    <input
-                      type="number"
-                      value={stageDays[key]}
-                      onChange={(e) => setStageDays((prev) => ({ ...prev, [key]: Number(e.target.value) || 0 }))}
-                      className="h-9 w-20 rounded-lg border border-slate-200 px-2 text-xs font-mono text-slate-900"
-                    />
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b hairline pb-4 text-xs">
-              <div>
-                <p className="font-bold text-slate-800">Flag client red from … overdue invoices</p>
-                <p className="text-muted">Applies to overdue and all dunning stages in the client overview.</p>
-              </div>
-              <input
-                type="number"
-                min={1}
-                value={flagMin}
-                onChange={(e) => setFlagMin(Math.max(1, Number(e.target.value) || 1))}
-                className="h-9 w-20 rounded-lg border border-slate-200 px-2 text-xs font-mono"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 border-b hairline pb-4 text-xs">
-              <p className="font-bold text-slate-800">Push notification to client when overdue</p>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={pushOverdue}
-                onClick={() => setPushOverdue((v) => !v)}
-                className={`relative h-6 w-11 rounded-full transition ${pushOverdue ? 'bg-emerald-600' : 'bg-slate-200'}`}
-              >
-                <span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${pushOverdue ? 'left-5' : 'left-0.5'}`} />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 border-b hairline pb-4 text-xs">
-              <p className="font-bold text-slate-800">Email to team when overdue &amp; at reminder</p>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={teamMail}
-                onClick={() => setTeamMail((v) => !v)}
-                className={`relative h-6 w-11 rounded-full transition ${teamMail ? 'bg-emerald-600' : 'bg-slate-200'}`}
-              >
-                <span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${teamMail ? 'left-5' : 'left-0.5'}`} />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div>
-                <p className="font-bold text-slate-800">Friday cut-off immediate notification (Sofortmeldung)</p>
-                <p className="text-muted">After this time, Monday 08:00 counts as received.</p>
-              </div>
-              <input
-                type="time"
-                value={fridayCutoff}
-                onChange={(e) => setFridayCutoff(e.target.value)}
-                className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-xs font-mono"
-              />
-            </div>
-          </Panel>
-
-          <Panel className="overflow-hidden">
-            <div className="border-b hairline px-4 py-3 text-sm font-bold text-slate-900">
-              App Settings per Client
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-muted border-b hairline">
-                  <tr>
-                    <th className="px-4 py-2.5">No.</th>
-                    <th className="px-4 py-2.5">Client</th>
-                    <th className="px-4 py-2.5">Imm. notif.</th>
-                    <th className="px-4 py-2.5">Lead (h)</th>
-                    <th className="px-4 py-2.5">Company no.</th>
-                    <th className="px-4 py-2.5">Team</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {activeClients.map((c) => (
-                    <tr key={c.kd}>
-                      <td className="px-4 py-2.5 font-mono">{c.kd}</td>
-                      <td className="px-4 py-2.5 font-semibold text-slate-900">{c.name}</td>
-                      <td className="px-4 py-2.5">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={c.sofort}
-                          onClick={() =>
-                            setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, sofort: !x.sofort } : x)))
-                          }
-                          className={`relative h-5 w-9 rounded-full transition ${c.sofort ? 'bg-emerald-600' : 'bg-slate-200'}`}
-                        >
-                          <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${c.sofort ? 'left-4' : 'left-0.5'}`} />
-                        </button>
-                      </td>
-                      <td className="px-4 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b hairline pb-4 text-xs">
+                  <div>
+                    <p className="font-bold text-slate-800">Dunning stages (days after due date)</p>
+                    <p className="text-muted">Overdue applies automatically; further stages are suggested from these day thresholds.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {([
+                      ['erinnerung', 'Reminder'],
+                      ['m1', 'Dunning 1'],
+                      ['m2', 'Dunning 2'],
+                      ['m3', 'Dunning 3'],
+                      ['inkasso', 'Collection'],
+                    ] as const).map(([key, label]) => (
+                      <label key={key} className="flex flex-col gap-1 text-[11px] text-muted">
+                        {label}
                         <input
                           type="number"
-                          value={c.lead}
-                          onChange={(e) => {
-                            const val = Number(e.target.value) || 0;
-                            setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, lead: val } : x)));
-                          }}
-                          className="h-8 w-16 rounded-lg border border-slate-200 px-2 font-mono text-xs"
+                          value={stageDays[key]}
+                          onChange={(e) => setStageDays((prev) => ({ ...prev, [key]: Number(e.target.value) || 0 }))}
+                          className="h-9 w-20 rounded-lg border border-slate-200 px-2 text-xs font-mono text-slate-900"
                         />
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <input
-                          type="text"
-                          value={c.bnr}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, bnr: val } : x)));
-                          }}
-                          className="h-8 w-28 rounded-lg border border-slate-200 px-2 font-mono text-xs"
-                        />
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <select
-                          value={c.team}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, team: val } : x)));
-                          }}
-                          className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs"
-                        >
-                          <option value="M. Niazi">M. Niazi</option>
-                          <option value="Mustafa">Mustafa</option>
-                          <option value="Team Dubai">Team Dubai</option>
-                        </select>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="p-4 border-t hairline">
-              <Button size="sm" variant="primary" onClick={() => setNotice('Settings saved.')}>
-                Save Settings
-              </Button>
-            </div>
-          </Panel>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b hairline pb-4 text-xs">
+                  <div>
+                    <p className="font-bold text-slate-800">Flag client red from … overdue invoices</p>
+                    <p className="text-muted">Applies to overdue and all dunning stages in the client overview.</p>
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    value={flagMin}
+                    onChange={(e) => setFlagMin(Math.max(1, Number(e.target.value) || 1))}
+                    className="h-9 w-20 rounded-lg border border-slate-200 px-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 border-b hairline pb-4 text-xs">
+                  <p className="font-bold text-slate-800">Push notification to client when overdue</p>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={pushOverdue}
+                    onClick={() => setPushOverdue((v) => !v)}
+                    className={`relative h-6 w-11 rounded-full transition ${pushOverdue ? 'bg-emerald-600' : 'bg-slate-200'}`}
+                  >
+                    <span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${pushOverdue ? 'left-5' : 'left-0.5'}`} />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 border-b hairline pb-4 text-xs">
+                  <p className="font-bold text-slate-800">Email to team when overdue &amp; at reminder</p>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={teamMail}
+                    onClick={() => setTeamMail((v) => !v)}
+                    className={`relative h-6 w-11 rounded-full transition ${teamMail ? 'bg-emerald-600' : 'bg-slate-200'}`}
+                  >
+                    <span className={`absolute top-0.5 size-5 rounded-full bg-white transition ${teamMail ? 'left-5' : 'left-0.5'}`} />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+                  <div>
+                    <p className="font-bold text-slate-800">Friday cut-off immediate notification (Sofortmeldung)</p>
+                    <p className="text-muted">After this time, Monday 08:00 counts as received.</p>
+                  </div>
+                  <input
+                    type="time"
+                    value={fridayCutoff}
+                    onChange={(e) => setFridayCutoff(e.target.value)}
+                    className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-xs font-mono"
+                  />
+                </div>
+              </Panel>
+
+              <Panel className="overflow-hidden">
+                <div className="border-b hairline px-4 py-3 text-sm font-bold text-slate-900">
+                  App Settings per Client
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-muted border-b hairline">
+                      <tr>
+                        <th className="px-4 py-2.5">No.</th>
+                        <th className="px-4 py-2.5">Client</th>
+                        <th className="px-4 py-2.5">Imm. notif.</th>
+                        <th className="px-4 py-2.5">Lead (h)</th>
+                        <th className="px-4 py-2.5">Company no.</th>
+                        <th className="px-4 py-2.5">Team</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeClients.map((c) => (
+                        <tr key={c.kd}>
+                          <td className="px-4 py-2.5 font-mono">{c.kd}</td>
+                          <td className="px-4 py-2.5 font-semibold text-slate-900">{c.name}</td>
+                          <td className="px-4 py-2.5">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={c.sofort}
+                              onClick={() =>
+                                setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, sofort: !x.sofort } : x)))
+                              }
+                              className={`relative h-5 w-9 rounded-full transition ${c.sofort ? 'bg-emerald-600' : 'bg-slate-200'}`}
+                            >
+                              <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${c.sofort ? 'left-4' : 'left-0.5'}`} />
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <input
+                              type="number"
+                              value={c.lead}
+                              onChange={(e) => {
+                                const val = Number(e.target.value) || 0;
+                                setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, lead: val } : x)));
+                              }}
+                              className="h-8 w-16 rounded-lg border border-slate-200 px-2 font-mono text-xs"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <input
+                              type="text"
+                              value={c.bnr}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, bnr: val } : x)));
+                              }}
+                              className="h-8 w-28 rounded-lg border border-slate-200 px-2 font-mono text-xs"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <select
+                              value={c.team}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, team: val } : x)));
+                              }}
+                              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                            >
+                              <option value="M. Niazi">M. Niazi</option>
+                              <option value="Mustafa">Mustafa</option>
+                              <option value="Team Dubai">Team Dubai</option>
+                            </select>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="p-4 border-t hairline">
+                  <Button size="sm" variant="primary" onClick={() => setNotice('Settings saved.')}>
+                    Save Settings
+                  </Button>
+                </div>
+              </Panel>
             </>
           )}
         </div>
       ) : (
-        /* CLIENT OVERVIEW (from HTML vClients()) */
         <>
           <AdminScreenDescriptionBanner screenKey="clients" />
+
           {/* 5 Kanzlei KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <Panel className="p-4">
@@ -1031,7 +1061,7 @@ export default function KanzleiAdminDashboard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Client Portal Sync &amp; Quick Query</h3>
-                <p className="text-xs text-muted">Live submissions from client portal and direct "Ask client" queries</p>
+                <p className="text-xs text-muted">Live submissions from client portal and direct &quot;Ask client&quot; queries</p>
               </div>
               <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
                 {portalSubmissions.filter((s) => s.status === 'new').length} new submissions
@@ -1128,7 +1158,7 @@ export default function KanzleiAdminDashboard({
 
           {/* Toolbar */}
           <Panel className="p-3.5 flex flex-wrap items-center gap-2 text-xs">
-            <label className="relative flex-1 min-w-[220px]">
+            <label className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted" />
               <input
                 type="search"
@@ -1144,12 +1174,13 @@ export default function KanzleiAdminDashboard({
                 ['ok', 'Complete'],
                 ['warn', 'In progress'],
                 ['bad', 'Open'],
+                ['dunning', `Dunning (${kpiStats.dunningFlagged})`],
               ] as const).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setProgressFilter(key)}
-                  className={`rounded-full px-3 py-1.5 font-semibold transition ${
+                  className={`min-h-[34px] rounded-full px-3 py-1 font-semibold transition ${
                     progressFilter === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
@@ -1162,8 +1193,75 @@ export default function KanzleiAdminDashboard({
             </Button>
           </Panel>
 
-          {/* Client Onboarding & Operations Table */}
-          <Panel className="overflow-hidden">
+          {/* MOBILE CARDS (< md) */}
+          <div className="grid grid-cols-1 gap-3 md:hidden">
+            {filteredClients.map((c) => {
+              const p = clientProgress(c);
+              const appCount = appItemsForClient(c);
+              const isFlagged = c.overdueInvoices >= flagMin;
+              return (
+                <Panel
+                  key={c.kd}
+                  onClick={() => {
+                    setHighlightField(null);
+                    setSelectedKd(c.kd);
+                  }}
+                  className={`p-4 space-y-3 cursor-pointer ${isFlagged ? 'border-rose-300 bg-rose-50/30' : ''}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-slate-500">#{c.kd}</span>
+                        <h3 className={`text-sm font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>
+                          {c.name}
+                        </h3>
+                      </div>
+                      <p className="text-[11px] text-muted mt-0.5">{c.fa} · {c.clientFolder}</p>
+                    </div>
+                    {isFlagged && (
+                      <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                        ⚠ {c.overdueInvoices} overdue
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full ${p === 100 ? 'bg-emerald-600' : p > 0 ? 'bg-amber-500' : 'bg-rose-600'}`}
+                        style={{ width: `${p}%` }}
+                      />
+                    </div>
+                    <span className="font-mono text-xs font-bold">{p}%</span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {OVERVIEW_COLS.map((col) => {
+                      const ok = Boolean(c.checks[col.key]);
+                      return (
+                        <span
+                          key={col.key}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {col.short}: {ok ? '✓' : '✗'}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
+                    <span className="text-muted">App items: <strong>{appCount}</strong></span>
+                    <span className="font-bold text-[#13332B]">Open client →</span>
+                  </div>
+                </Panel>
+              );
+            })}
+          </div>
+
+          {/* DESKTOP ONBOARDING & OPERATIONS TABLE (md+) */}
+          <Panel className="hidden md:block overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-muted border-b hairline">
@@ -1205,6 +1303,7 @@ export default function KanzleiAdminDashboard({
                   {filteredClients.map((c) => {
                     const p = clientProgress(c);
                     const appCount = appItemsForClient(c);
+                    const isFlagged = c.overdueInvoices >= flagMin;
                     return (
                       <tr
                         key={c.kd}
@@ -1212,11 +1311,20 @@ export default function KanzleiAdminDashboard({
                           setHighlightField(null);
                           setSelectedKd(c.kd);
                         }}
-                        className="hover:bg-blue-50/40 cursor-pointer transition"
+                        className={`cursor-pointer transition ${
+                          isFlagged ? 'bg-rose-50/60 hover:bg-rose-50' : 'hover:bg-blue-50/40'
+                        }`}
                       >
                         <td className="px-3 py-2.5 font-mono text-slate-600">{c.kd}</td>
                         <td className="px-3 py-2.5">
-                          <p className="font-bold text-slate-900">{c.name}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className={`font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>{c.name}</p>
+                            {isFlagged && (
+                              <span className="rounded bg-rose-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                                ⚠ {c.overdueInvoices}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-muted font-mono">{c.clientFolder}</p>
                         </td>
                         <td className="px-3 py-2.5 text-slate-600">{c.fa.replace('Finanzamt ', '')}</td>
@@ -1313,19 +1421,19 @@ export default function KanzleiAdminDashboard({
         </>
       )}
 
-      {/* + New Client Modal (exact fields from HTML modal()) */}
+      {/* + New Client Modal */}
       {newClientOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4">
           <form
             onSubmit={handleCreateNewClient}
-            className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-3 text-xs"
+            className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-white p-5 shadow-xl space-y-3 text-xs max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b hairline pb-2">
               <h3 className="text-base font-bold text-slate-900">New Client</h3>
               <button type="button" onClick={() => setNewClientOpen(false)}><X className="size-4 text-slate-500" /></button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold mb-1">Name *</label>
                 <input
@@ -1392,7 +1500,7 @@ export default function KanzleiAdminDashboard({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold mb-1">Email</label>
                 <input
@@ -1424,6 +1532,29 @@ export default function KanzleiAdminDashboard({
           </form>
         </div>
       )}
+    </div>
+  );
+}
+
+function ReceivedFromAppLinks({
+  onNavigate,
+}: {
+  onNavigate: (screen: (typeof RECEIVED_APP_PAGES)[number]['screen']) => void;
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {RECEIVED_APP_PAGES.map((page) => (
+        <button
+          key={page.screen}
+          type="button"
+          onClick={() => onNavigate(page.screen)}
+          className="rounded-xl border border-slate-200 bg-white p-4 text-left transition hover:border-violet-300 hover:bg-violet-50/40"
+        >
+          <span className="block text-sm font-semibold text-slate-900">{page.label}</span>
+          <span className="mt-1 block text-xs leading-5 text-slate-600">{page.summary}</span>
+          <span className="mt-3 block text-xs font-semibold text-violet-700">Open page →</span>
+        </button>
+      ))}
     </div>
   );
 }

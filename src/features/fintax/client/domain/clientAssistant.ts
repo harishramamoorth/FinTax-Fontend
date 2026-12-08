@@ -1,5 +1,19 @@
-import type { DemoDocument } from '../shared/demoWorkflow';
-import type { ClientDemoProfile, DemoTask } from '../shared/clientDemoData';
+import type { DemoDocument } from '../../shared/demoWorkflow';
+
+export interface ClientAssistantContext {
+  company: string;
+  currency?: string;
+  period: string;
+  missingDocuments: string[];
+}
+
+export interface ClientAssistantTask {
+  id: string;
+  title: string;
+  dueDate: string;
+  owner: string;
+  complete: boolean;
+}
 
 export type AssistantLanguage = 'en' | 'de' | 'ar' | 'fa';
 export type AssistantAction = { type: 'view_document'; documentId: string; label: string }
@@ -20,19 +34,19 @@ const text = (language: AssistantLanguage, en: string, de: string, ar: string, f
   return en;
 };
 
-const money = (value: number, currency: string, language: AssistantLanguage) =>
-  new Intl.NumberFormat(language === 'de' ? 'de-DE' : language === 'ar' ? 'ar-AE' : language === 'fa' ? 'fa-IR' : 'en-GB', {
-    style: 'currency',
-    currency,
-    maximumFractionDigits: 2,
-  }).format(value);
+const money = (value: number, currency: string | undefined, language: AssistantLanguage) => {
+  const locale = language === 'de' ? 'de-DE' : language === 'ar' ? 'ar-AE' : language === 'fa' ? 'fa-IR' : 'en-GB';
+  return currency
+    ? new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 2 }).format(value)
+    : new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+};
 
 const parseAmount = (value: string) => {
   const number = Number(value.replace(/[^\d,.-]/g, '').replace(',', '.'));
   return Number.isFinite(number) ? number : null;
 };
 
-const inCurrentPeriod = (document: DemoDocument, profile: ClientDemoProfile) => {
+const inCurrentPeriod = (document: DemoDocument, profile: ClientAssistantContext) => {
   const [monthName, year] = profile.period.split(' ');
   const month = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].indexOf(monthName) + 1;
   const documentDate = document.fields.documentDate || document.createdAt;
@@ -42,9 +56,9 @@ const inCurrentPeriod = (document: DemoDocument, profile: ClientDemoProfile) => 
 export function answerClientQuestion(
   question: string,
   language: AssistantLanguage,
-  profile: ClientDemoProfile,
+  profile: ClientAssistantContext,
   documents: DemoDocument[],
-  tasks: DemoTask[],
+  tasks: ClientAssistantTask[],
 ): AssistantAnswer {
   const normalized = question.toLowerCase();
   const sources: string[] = [];
@@ -83,17 +97,17 @@ export function answerClientQuestion(
       `لا يمكنني تقديم استشارات قانونية أو ضريبية أو استخلاص نتائج ملزمة. كوني مساعداً، أجيب فقط استناداً إلى سجلات ${profile.company}. يرجى استشارة مستشارك المالي مباشرة.`,
       `من نمی‌توانم مشاوره حقوقی یا مالیاتی ارائه دهم یا نتایج قانونی قطعی اعلام نمایم. من صرفاً بر اساس مدارک نمونه ${profile.company} پاسخ می‌دهم. لطفاً مستقیماً با مشاور مالیاتی خود مشورت کنید.`);
     needsAccountant = true;
-    actions.push(action('ask_accountant', text(language, 'Send question to accountant', 'Frage an Buchhaltung senden', 'إرسال السؤال للمحاسب', 'ارسال پرسش به حسابدار')));
+    actions.push(action('ask_accountant', text(language, 'Open FinTax messages', 'FinTax Nachrichten öffnen', 'فتح رسائل FinTax', 'باز کردن پیام‌های FinTax')));
   } else if (asksAccountant) {
     const selectedBank = bankDocs[0];
     if (selectedBank) sources.push(reference(selectedBank));
     answer = text(language,
-      `I can send this question to your accountant for clarification. This will send a message to the accountant for ${profile.company}.`,
-        `Ich kann diese Frage zur Klärung an Ihre Buchhaltung senden. Dadurch wird eine Nachricht an die Buchhaltung für ${profile.company} gesendet.`,
-      `يمكنني إرسال هذا السؤال إلى محاسبك للتوضيح. سيُنشئ ذلك مراسلة تجريبية لشركة ${profile.company}.`,
-      `می‌توانم این پرسش را جهت شفاف‌سازی برای حسابدار شما ارسال نمایم تا یک مکاتبه ثبت شود.`);
+      `Open FinTax Messages to contact your accounting team about ${profile.company}.`,
+      `Öffnen Sie FinTax Nachrichten, um Ihre Buchhaltung zu ${profile.company} zu kontaktieren.`,
+      `افتح رسائل FinTax للتواصل مع فريق المحاسبة بشأن ${profile.company}.`,
+      `برای تماس با تیم حسابداری ${profile.company}، پیام‌های FinTax را باز کنید.`);
     needsAccountant = true;
-    actions.push(action('ask_accountant', text(language, 'Send question to accountant', 'Frage an Buchhaltung senden', 'إرسال السؤال للمحاسب', 'ارسال پرسش به حسابدار')));
+    actions.push(action('ask_accountant', text(language, 'Open FinTax messages', 'FinTax Nachrichten öffnen', 'فتح رسائل FinTax', 'باز کردن پیام‌های FinTax')));
   } else if (wantsMissing) {
     const attention = documents.filter((document) => ['needs_information', 'action_required', 'password_required', 'rejected'].includes(document.status));
     const missing = [...profile.missingDocuments, ...attention.map((document) => `${document.name}: ${document.note ?? document.status}`)];
@@ -152,7 +166,7 @@ export function answerClientQuestion(
         `هیچ صورتحساب بانکی در مدارک موجود برای ${profile.company} در دسترس نیست.`
       );
       needsAccountant = true;
-      actions.push(action('ask_accountant', text(language, 'Send question to accountant', 'Frage an Buchhaltung senden', 'إرسال السؤال للمحاسب', 'ارسال پرسش به حسابدار')));
+      actions.push(action('ask_accountant', text(language, 'Open FinTax messages', 'FinTax Nachrichten öffnen', 'فتح رسائل FinTax', 'باز کردن پیام‌های FinTax')));
     }
   } else if (wantsLetter) {
     const letter = [...letters].sort((left, right) => right.fields.documentDate.localeCompare(left.fields.documentDate) || right.createdAt.localeCompare(left.createdAt))[0];
@@ -249,7 +263,7 @@ export function answerClientQuestion(
   answer = `${answer}${disclaimer}`;
 
   if (needsAccountant && !actions.some((item) => item.type === 'ask_accountant')) {
-    actions.push(action('ask_accountant', text(language, 'Send question to accountant', 'Frage an Buchhaltung senden', 'إرسال السؤال للمحاسب', 'ارسال پرسش به حسابدار')));
+    actions.push(action('ask_accountant', text(language, 'Open FinTax messages', 'FinTax Nachrichten öffnen', 'فتح رسائل FinTax', 'باز کردن پیام‌های FinTax')));
   }
   return { answer, references: [...new Set(sources)], actions };
 }

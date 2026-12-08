@@ -29,12 +29,20 @@ import MonthSubmissionsPanel from './MonthSubmissionsPanel';
 import { clientUploadsVisibleToStaff, demoClientIdentityById, documentsVisibleTo } from './storage/selectors';
 import { CLIENT_DOCUMENT_SECTIONS, documentsInClientSection, type ClientDocumentSectionId } from './clientDocumentSections';
 import fintaxLogo from './fintax-logo.png';
-import StaffDocumentManagementTable from '../staff/components/StaffDocumentManagementTable';
-import AdminWorkflowDashboard from '../admin/components/AdminWorkflowDashboard';
-import AdminMoneyTrackingPanel from '../admin/components/AdminMoneyTrackingPanel';
-import KanzleiAdminDashboard from '../admin/components/KanzleiAdminDashboard';
+import AdminClientsPage from '../admin/pages/clients/AdminClientsPage';
+import AdminCalendarPage from '../admin/pages/calendar/AdminCalendarPage';
+import AdminClientUploadsPage from '../admin/pages/received-from-app/client-uploads/AdminClientUploadsPage';
+import AdminCompanyDetailsPage from '../admin/pages/received-from-app/company-details/AdminCompanyDetailsPage';
+import AdminReviewQueuePage from '../admin/pages/received-from-app/review-queue/AdminReviewQueuePage';
+import AdminCorrespondencePage from '../admin/pages/received-from-app/correspondence/AdminCorrespondencePage';
+import AdminContractsPage from '../admin/pages/received-from-app/contracts/AdminContractsPage';
+import AdminBookkeepingPage from '../admin/pages/received-from-app/Bookkeeping/AdminBookkeepingPage';
+import AdminPayrollPage from '../admin/pages/received-from-app/payroll/AdminPayrollPage';
+import AdminAdministrationPage from '../admin/pages/administration/AdminAdministrationPage';
+import AdminMoneyTrackingPage from '../admin/pages/money-tracking/AdminMoneyTrackingPage';
+import AdminOverviewDashboard from '../admin/pages/overview/AdminOverviewDashboard';
 import { AdminAppItemsPanel, AdminScreenDescriptionBanner } from '../admin/components/KanzleiAdminModules';
-import TodosDeadlinesPanel from '../admin/components/TodosDeadlinesPanel';
+import AdminTasksPage from '../admin/pages/tasks/AdminTasksPage';
 import { computeOverdueTodoCount, subscribeTodosStore } from './kanzleiTodos';
 import safeStorage from '@/lib/safeStorage';
 import {
@@ -50,17 +58,29 @@ import {
 import { ensureLiveEventsConnected } from '@/services/liveEvents';
 import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
 import { getISOWeekInfo, generateWeeksForYear, isDateInRecentPreset, type RecentPreset } from './dateFilterUtils';
+import {
+  CALENDAR_STORAGE_KEY,
+  CALENDAR_UPDATED_EVENT,
+  CALENDAR_VIEWER_KEY,
+  countTodaysAppointments,
+  loadCalendarAppointments,
+} from '../admin/pages/calendar/calendarData';
+import { PORTAL_SYNC_EVENT, readPortalItems } from './portalSync';
 
-type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'correspondence' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'admin';
+type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'bookkeeping' | 'correspondence' | 'contracts' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'calendar' | 'company-details' | 'admin';
 
 const ADMIN_NAV: NavEntry<Screen>[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'clients' },
   { id: 'clients', label: 'Clients', icon: Users, group: 'clients' },
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays, group: 'clients' },
   { id: 'tasks', label: 'To-dos & Deadlines', icon: ListChecks, group: 'clients' },
   { id: 'uploads', label: 'Client uploads', icon: FileUp, group: 'app' },
+  { id: 'company-details', label: 'Company details', icon: Building2, group: 'app' },
   { id: 'review', label: 'Review queue', icon: ClipboardCheck, group: 'app' },
   { id: 'correspondence', label: 'Correspondence', icon: Mail, group: 'app' },
+  { id: 'contracts', label: 'Contracts', icon: FileText, group: 'app' },
   { id: 'payroll', label: 'Payroll', icon: Briefcase, group: 'app' },
+  { id: 'bookkeeping', label: 'Bookkeeping', icon: Wallet, group: 'app' },
   { id: 'banking', label: 'Money Tracking', icon: Wallet, group: 'accounting' },
   { id: 'exports', label: 'PaddleOCR Records', icon: ScanLine, group: 'accounting' },
   { id: 'admin', label: 'Administration', icon: Settings2, group: 'admin' },
@@ -85,11 +105,46 @@ const formatAmount = (value: string) => Number(value || 0).toLocaleString('de-DE
 export default function TeamWorkspace({ role, userName, onSignOut }: { role: DemoRole; userName: string; onSignOut: () => void }) {
   const roleLabel = role === 'admin' ? 'Admin' : 'Staff';
   const [screen, setScreen] = useState<Screen>('overview');
-  const [adminInitialTab, setAdminInitialTab] = useState<'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03'>('monitoring');
+  const [adminInitialTab, setAdminInitialTab] = useState<'monitoring' | 'staff' | 'drive' | 'skr03'>('monitoring');
+  const [todayAppointmentCount, setTodayAppointmentCount] = useState(0);
+  const [openCompanyDetailsCount, setOpenCompanyDetailsCount] = useState(0);
+  const [bookkeepingClientKd, setBookkeepingClientKd] = useState<number | null>(null);
+  const [adminClientPageTarget, setAdminClientPageTarget] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [adminSidebarCollapsed, setAdminSidebarCollapsed] = useState(false);
   const reduce = useReducedMotion();
   const workspaceRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const refreshCompanyDetailsCount = () => {
+      setOpenCompanyDetailsCount(readPortalItems().filter((item) => (item.area === 'stamm' || item.type === 'stamm') && item.status !== 'Erledigt').length);
+    };
+    const refreshCalendarCount = () => {
+      const { appointments } = loadCalendarAppointments(userName);
+      let viewer = userName;
+      try {
+        viewer = window.localStorage.getItem(CALENDAR_VIEWER_KEY) || userName;
+      } catch {
+        viewer = userName;
+      }
+      setTodayAppointmentCount(countTodaysAppointments(appointments, viewer));
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === CALENDAR_STORAGE_KEY || event.key === CALENDAR_VIEWER_KEY) refreshCalendarCount();
+    };
+    refreshCalendarCount();
+    refreshCompanyDetailsCount();
+    window.addEventListener(CALENDAR_UPDATED_EVENT, refreshCalendarCount);
+    window.addEventListener(PORTAL_SYNC_EVENT, refreshCompanyDetailsCount);
+    window.addEventListener('storage', handleStorage);
+    const interval = window.setInterval(refreshCalendarCount, 60_000);
+    return () => {
+      window.removeEventListener(CALENDAR_UPDATED_EVENT, refreshCalendarCount);
+      window.removeEventListener(PORTAL_SYNC_EVENT, refreshCompanyDetailsCount);
+      window.removeEventListener('storage', handleStorage);
+      window.clearInterval(interval);
+    };
+  }, [userName]);
   const allDocuments = useDemoDocumentsStore((state) => state.documents);
 
   // Load real clients from safeStorage and backend database
@@ -557,8 +612,13 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
   }), [documents, effectiveRoleAssignments, search]);
   const navigateTo = (nextScreen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => {
     if (nextScreen === 'review') setSelectedId(reviewDocuments[0]?.id ?? '');
-    if (tab) setAdminInitialTab(tab);
+    if (nextScreen === 'clients') setAdminClientPageTarget(null);
+    if (nextScreen === 'admin' && tab && tab !== 'clients') setAdminInitialTab(tab);
     setScreen(nextScreen);
+  };
+  const openAdminClientPage = (clientId?: string | number) => {
+    setAdminClientPageTarget(clientId == null ? null : String(clientId));
+    setScreen('clients');
   };
 
   useLayoutEffect(() => {
@@ -901,6 +961,8 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             reviewCount={reviewDocuments.length}
             questionCount={openClientQuestions}
             overdueTodoCount={overdueTodoCount}
+            todayAppointmentCount={todayAppointmentCount}
+            openCompanyDetailsCount={openCompanyDetailsCount}
             collapsed={adminSidebarCollapsed}
             onToggleCollapsed={() => setAdminSidebarCollapsed((value) => !value)}
             onNavigate={navigateTo}
@@ -933,7 +995,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             {screen === 'overview' && (
               <div className="space-y-5">
                 {role === 'admin' ? (
-                  <KanzleiAdminDashboard
+                  <AdminOverviewDashboard
                     documents={documents}
                     roleAssignments={effectiveRoleAssignments}
                     reviewCount={reviewDocuments.length}
@@ -982,13 +1044,13 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             />}
             {screen === 'review' && (
               <div className="space-y-4">
-                <StaffDocumentManagementTable
+                <AdminReviewQueuePage
                   documents={documents}
                   onApproveDocument={(docId) => {
                     approveSelected(docId);
                     setNotice('Document approved and Agenda SKR03 entry queued.');
                   }}
-                  onRequestCorrection={(docId, issue, exp, msg) => {
+                  onRequestCorrection={(docId, issue, _explanation, msg) => {
                     requestCorrection(docId, `${issue} · ${msg}`);
                     setNotice('Correction request sent to client (Status updated to Action Required).');
                   }}
@@ -998,18 +1060,27 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
                   }}
                   onUpdateFields={(docId, fields) => {
                     Object.entries(fields).forEach(([k, v]) => {
-                      updateSelected(docId, k as keyof DemoFields, v as string);
+                      if (v !== undefined) updateSelected(docId, k as keyof DemoFields, v);
                     });
                   }}
                 />
               </div>
             )}
-            {screen === 'uploads' && (
+            {screen === 'uploads' && role === 'admin' && (
+              <AdminClientUploadsPage
+                documents={documents}
+                onNavigateTab={(route) => {
+                  const targetScreen: Screen = route === 'review-queue' ? 'review' : route;
+                  navigateTo(targetScreen);
+                }}
+              />
+            )}
+            {screen === 'uploads' && role !== 'admin' && (
               <div className="space-y-5">
-                <AdminAppItemsPanel actorName={userName} actorRole={role === 'admin' ? 'admin' : 'staff'} />
+                <AdminAppItemsPanel actorName={userName} actorRole="staff" />
                 <ClientUploadsPanel
                   documents={clientUploadDocuments.filter((document) => !document.sample && Boolean(document.clientId))}
-                  adminStyle={role === 'admin'}
+                  adminStyle={false}
                   staffUsers={effectiveRoleAssignments.filter((assignment) => assignment.role === 'staff' && assignment.active !== false)}
                   clientProfiles={effectiveRoleAssignments.filter((assignment) => assignment.role === 'client')}
                   followUpTasks={followUpTasks}
@@ -1030,19 +1101,27 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               userName={userName}
               onOpenDocument={openDocumentReview}
             />}
-            {screen === 'correspondence' && <CorrespondenceWorkspace adminStyle={role === 'admin'} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
-            {screen === 'payroll' && <PayrollPanel adminStyle={role === 'admin'} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
-            {screen === 'tasks' && <TodosDeadlinesPanel realClients={realClients} />}
-            {screen === 'banking' && <AdminMoneyTrackingPanel adminName={userName} />}
+            {screen === 'correspondence' && role === 'admin' && <AdminCorrespondencePage onOpenClientPage={openAdminClientPage} />}
+            {screen === 'correspondence' && role !== 'admin' && <CorrespondenceWorkspace adminStyle={false} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
+            {screen === 'contracts' && role === 'admin' && <AdminContractsPage onOpenClientPage={openAdminClientPage} />}
+            {screen === 'payroll' && role === 'admin' && <AdminPayrollPage onOpenBookkeepingReceipt={(kd) => { setBookkeepingClientKd(kd); navigateTo('bookkeeping'); }} />}
+            {screen === 'payroll' && role !== 'admin' && <PayrollPanel adminStyle={false} documents={documents} drafts={payrollDrafts} approvalsEnabled={settings.payrollApprovalsEnabled} onCreateDraft={createPayrollDraft} onValidate={validatePayrollDraft} onApprove={approvePayrollDraft} />}
+            {screen === 'tasks' && <AdminTasksPage realClients={realClients} />}
+            {screen === 'banking' && <AdminMoneyTrackingPage adminName={userName} />}
+            {screen === 'bookkeeping' && role === 'admin' && <AdminBookkeepingPage initialKd={bookkeepingClientKd} />}
             {screen === 'exports' && <PaddleOcrPanel adminStyle={role === 'admin'} realClients={realClients} />}
-            {screen === 'clients' && role === 'admin' && (
-              <AdminWorkflowDashboard documents={documents} initialTab="clients" />
-            )}
+            {screen === 'clients' && role === 'admin' && <AdminClientsPage documents={documents} initialClientId={adminClientPageTarget} />}
+            {screen === 'calendar' && role === 'admin' && <AdminCalendarPage userName={userName} onOpenClients={() => navigateTo('clients')} />}
+            {screen === 'company-details' && role === 'admin' && <AdminCompanyDetailsPage actorName={userName} onOpenClient={openAdminClientPage} />}
             {screen === 'clients' && role === 'staff' && (
               <ClientsPage onOpenDocument={openDocumentReview} />
             )}
             {screen === 'admin' && (
-              <AdminWorkflowDashboard documents={documents} initialTab={adminInitialTab} />
+              <AdminAdministrationPage
+                documents={documents}
+                initialTab={adminInitialTab}
+                onNavigateToClients={() => navigateTo('clients')}
+              />
             )}
           </motion.div>
 
@@ -1062,6 +1141,8 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           review: reviewDocuments.length,
           uploads: documents.filter((document) => !document.sample && Boolean(document.clientId)).length,
           tasks: followUpTasks.filter((task) => task.owner === userName && task.status === 'open').length,
+          calendar: todayAppointmentCount,
+          'company-details': openCompanyDetailsCount,
         }}
         userName={userName}
         roleLabel={roleLabel}
@@ -1202,12 +1283,14 @@ function StaffSidebar({ screen, userName, reviewCount, uploadCount, questionCoun
   );
 }
 
-function AdminSidebar({ screen, userName, reviewCount, questionCount, overdueTodoCount, collapsed, onToggleCollapsed, onNavigate, onSignOut }: {
+function AdminSidebar({ screen, userName, reviewCount, questionCount, overdueTodoCount, todayAppointmentCount, openCompanyDetailsCount, collapsed, onToggleCollapsed, onNavigate, onSignOut }: {
   screen: Screen;
   userName: string;
   reviewCount: number;
   questionCount: number;
   overdueTodoCount: number;
+  todayAppointmentCount: number;
+  openCompanyDetailsCount: number;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onNavigate: (screen: Screen) => void;
@@ -1222,7 +1305,11 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, overdueTod
       {items.map((item) => {
         const Icon = item.icon;
         const active = screen === item.id;
-        const count = item.id === 'review' ? reviewCount : item.id === 'tasks' ? overdueTodoCount : item.id === 'correspondence' ? questionCount : 0;
+        const count = item.id === 'review' ? reviewCount
+          : item.id === 'tasks' ? overdueTodoCount
+            : item.id === 'correspondence' ? questionCount
+              : item.id === 'calendar' ? todayAppointmentCount
+                : item.id === 'company-details' ? openCompanyDetailsCount : 0;
         return (
           <button
             key={item.id}
@@ -6198,11 +6285,15 @@ function screenDescription(screen: Screen, role: DemoRole) {
       ? 'Read submitted monthly periods, deterministic findings, and review timelines.'
       : 'Review submitted monthly periods, findings, and client follow-up requests.',
     banking: 'Track every client’s money in and out, match receipts, and resolve missing documents.',
-    correspondence: 'Letters from authorities and running business contracts uploaded by clients, with client request (info only / check / reply / objection).',
+    bookkeeping: 'Review client bookkeeping submissions, bank statements, receipts, and cash records.',
+    correspondence: 'Letters from authorities submitted by clients, with client request (info only / check / reply / objection).',
+    contracts: 'Review and process contracts submitted by clients, including deadlines and follow-up.',
     payroll: 'Same structure as the client app payroll area: Sofortmeldung, new hires, timesheets, sick/change/exit, and monthly payslips.',
     tasks: 'All open recurring to-dos of all active clients with their deadlines, so staff see deadlines without opening each client.',
     exports: 'High-speed PaddleOCR document intelligence: inspect extracted text, bounding blocks, and accounting entities (.txt / .xlsx).',
     clients: 'Main list of all active clients: master-data completeness, documents with Google Drive links, internal tasks, CRM, invoices, and app items.',
+    calendar: 'Team and personal appointments with week, month, and list views. Demo data remains in this browser until Google Calendar is connected.',
+    'company-details': 'Review and process company master-data submissions and documents received from the client app.',
     admin: 'Values and modules that control the office web app and client app: Global settings, Invoices (admin), CRM quick entry, and App items.',
   };
   return descriptions[screen];

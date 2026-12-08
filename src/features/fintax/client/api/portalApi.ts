@@ -86,7 +86,7 @@ export async function openProtectedFile(params: {
     setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
     return { ok: true };
   } catch {
-    return { ok: false, error: 'Could not reach file service. In demo mode, preview is stored with the item.' };
+    return { ok: false, error: 'Could not reach file service. Please try again later.' };
   }
 }
 

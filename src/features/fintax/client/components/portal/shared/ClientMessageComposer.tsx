@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Camera, FileText, MessageSquareText, Send, X } from 'lucide-react';
 import type { PortalLanguage } from '../../../../shared/portalLanguage';
 import type { PortalItemAttachment, SyncArea } from '../../../../shared/portalSync';
-import type { AssistantLanguage } from '../../../clientAssistant';
+import type { AssistantLanguage } from '../../../domain/clientAssistant';
 import { t3 } from '../../../clientPageUtils';
 
 const AREA_LABELS: Record<SyncArea, { en: string; de: string; ar: string }> = {

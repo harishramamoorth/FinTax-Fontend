@@ -1,5 +1,5 @@
 import type { DemoDocument } from '../../../shared/demoWorkflow';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 import type { ClientPortalAreaKey } from '../../components/portal/types';
 
 export type DocumentAreaKey = Exclude<ClientPortalAreaKey, 'inv' | 'term'>;

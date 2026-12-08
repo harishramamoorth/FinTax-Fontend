@@ -34,7 +34,6 @@ import { usePortalLanguage, localizeMonthName } from '../../shared/portalLanguag
 import { t3 } from '../clientPageUtils';
 import type { UploadAreaId } from './ClientUploadInterface';
 import ClientCorrectionModal from './ClientCorrectionModal';
-import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import {
   checkClientDeletionWindow,
   deleteAccountingDriveFile,
@@ -233,7 +232,6 @@ export default function ClientMonthlyDashboard({
   });
   const [clientMoneySummary, setClientMoneySummary] = useState<ClientMoneySummary | null>(null);
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
-  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
 
   const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
   const [monthStatusFilter, setMonthStatusFilter] = useState<
@@ -334,7 +332,6 @@ export default function ClientMonthlyDashboard({
         alert(err?.message || 'Delete failed');
         return;
       }
-      deleteDocument(doc.id);
     } catch (e) {
       console.error('Delete failed:', e);
     }

@@ -70,6 +70,7 @@ export interface PortalItem {
   history: PortalHistoryEntry[];
   thread: PortalThreadEntry[];
   clientMessage?: string;
+  staffChecklist?: Record<string, boolean>;
 }
 
 export interface SyncedInvoiceRecord {

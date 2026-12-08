@@ -31,6 +31,7 @@ import {
   type DriveFile,
 } from '@/services/driveFiles';
 import { openProtectedFile } from '../api/portalApi';
+import { inferDocumentType } from '../domain/clientDocuments';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '@/features/fintax/shared/demoAuth';
 import { parseWarningIssues } from '@/services/paddleOcr';
@@ -144,60 +145,6 @@ function filePeriod(file: DriveFile): string {
   return file.is_csv || file.month === null
     ? `CSVs · ${file.year}`
     : `${String(file.month).padStart(2, '0')} · ${file.year}`;
-}
-
-export function inferDocumentType(file: DriveFile): string {
-  if (file.document_type && file.document_type !== 'Document') {
-    return file.document_type;
-  }
-  const lower = file.filename.toLowerCase();
-  // Formation
-  if (lower.includes('pass') || lower.includes('ausweis') || lower.includes('id_') || lower.includes('id-') || lower.includes('id card')) {
-    return 'ID card / Passport';
-  }
-  if (lower.includes('gewerbe') || lower.includes('business_reg')) {
-    return 'Business registration';
-  }
-  if (lower.includes('handelsregister') || lower.includes('register')) {
-    return 'Commercial register extract';
-  }
-  if (lower.includes('satzung') || lower.includes('articles')) {
-    return 'Articles of association';
-  }
-  if (lower.includes('steuer') || lower.includes('tax')) {
-    return 'Tax number';
-  }
-  if (lower.includes('iban') || lower.includes('bank details') || lower.includes('bankverbindung')) {
-    return 'Bank details (IBAN)';
-  }
-  if (lower.includes('sozial') || lower.includes('social security')) {
-    return 'Social security documents';
-  }
-  // Accounting
-  if (lower.includes('kasse') || lower.includes('cash')) {
-    return 'Cash Statement';
-  }
-  if (lower.includes('konto') || lower.includes('bank') || lower.includes('auszug') || lower.includes('statement')) {
-    return 'Bank statements';
-  }
-  // Payroll
-  if (lower.includes('lohn') || lower.includes('gehalt') || lower.includes('payslip') || lower.includes('salary')) {
-    return 'Payslips';
-  }
-  if (lower.includes('report') || lower.includes('bericht') || lower.includes('journal')) {
-    return 'Payroll Reports';
-  }
-  // Correspondence
-  if (lower.includes('brief') || lower.includes('letter') || lower.includes('bescheid') || lower.includes('amt') || lower.includes('behorde')) {
-    return 'Letters from authorities';
-  }
-  if (lower.includes('vertrag') || lower.includes('contract') || lower.includes('lease') || lower.includes('miet')) {
-    return 'Contracts / lease agreements';
-  }
-  if (file.is_csv) {
-    return 'DATEV CSV';
-  }
-  return file.document_type || 'Document';
 }
 
 export function getCategoryBadge(category: string) {

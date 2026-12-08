@@ -18,7 +18,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import type { AssistantLanguage } from '../clientAssistant';
+import type { AssistantLanguage } from '../domain/clientAssistant';
 import type { DemoDocument } from '../../shared/demoWorkflow';
 import { categoryLabel, formatBytes, PIPELINE, t3 } from '../clientPageUtils';
 import { portalText, usePortalLanguage } from '../../shared/portalLanguage';

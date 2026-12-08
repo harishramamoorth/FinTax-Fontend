@@ -20,7 +20,7 @@ import {
   type TodoLegalForm,
   type TodoRhythm,
   type TodoStatus,
-} from '../../shared/kanzleiTodos';
+} from '../../../shared/kanzleiTodos';
 
 type TodoFilter = 'over' | '14' | 'all';
 type TodoViewTab = 'cl' | 'due';
@@ -28,7 +28,7 @@ type TodoViewTab = 'cl' | 'due';
 const formatShortDate = (date: Date) =>
   date.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
-export default function TodosDeadlinesPanel({
+export default function AdminTasksPage({
   realClients,
   initialClientKey,
 }: {
@@ -161,6 +161,7 @@ export default function TodosDeadlinesPanel({
     );
   };
 
+  // ==================== PER-CLIENT TO-DOS DETAIL VIEW ====================
   if (selectedClient) {
     const sections = todoSections(selectedClient.cfg, now);
     return (
@@ -169,7 +170,7 @@ export default function TodosDeadlinesPanel({
           <button
             type="button"
             onClick={() => setSelectedClientKey(null)}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
+            className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50"
           >
             <ArrowLeft className="size-3.5" />
             Back to To-dos &amp; Deadlines
@@ -185,14 +186,14 @@ export default function TodosDeadlinesPanel({
         <Panel className="p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">To-dos – {selectedClient.name}</h2>
+              <h2 className="text-base font-bold text-slate-900">To-dos – {selectedClient.name}</h2>
               <p className="text-xs text-slate-500">
                 Recurring work per period generated from the client’s configuration.
               </p>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <label className="block rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
               <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payroll</span>
               <div className="mt-1.5 flex items-center gap-2">
@@ -200,7 +201,7 @@ export default function TodosDeadlinesPanel({
                   type="checkbox"
                   checked={selectedClient.cfg.lohn}
                   onChange={(e) => updateClientConfig(selectedClient.key, { lohn: e.target.checked })}
-                  className="size-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                  className="size-4 rounded border-slate-300 text-[#13332B] focus:ring-[#13332B]"
                 />
                 <span className="text-xs font-medium text-slate-800">
                   {selectedClient.cfg.lohn ? 'Active' : 'Inactive'}
@@ -215,7 +216,7 @@ export default function TodosDeadlinesPanel({
               <select
                 value={selectedClient.cfg.lfa}
                 onChange={(e) => updateClientConfig(selectedClient.key, { lfa: e.target.value as TodoRhythm })}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-violet-400"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none"
               >
                 <option value="m">Monthly</option>
                 <option value="q">Quarterly</option>
@@ -230,7 +231,7 @@ export default function TodosDeadlinesPanel({
               <select
                 value={selectedClient.cfg.fibu}
                 onChange={(e) => updateClientConfig(selectedClient.key, { fibu: e.target.value as TodoRhythm })}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-violet-400"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none"
               >
                 <option value="m">Monthly</option>
                 <option value="q">Quarterly</option>
@@ -243,7 +244,7 @@ export default function TodosDeadlinesPanel({
               <select
                 value={selectedClient.cfg.rf}
                 onChange={(e) => updateClientConfig(selectedClient.key, { rf: e.target.value as TodoLegalForm })}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-violet-400"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none"
               >
                 <option value="eu">Sole proprietorship</option>
                 <option value="kg">Corporation (GmbH/UG)</option>
@@ -256,7 +257,7 @@ export default function TodosDeadlinesPanel({
                 type="month"
                 value={selectedClient.cfg.start}
                 onChange={(e) => updateClientConfig(selectedClient.key, { start: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 outline-none focus:border-violet-400"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 outline-none"
               />
             </label>
           </div>
@@ -277,7 +278,7 @@ export default function TodosDeadlinesPanel({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
                 <div className="flex items-center gap-2.5">
                   <span className="size-2.5 rounded-sm" style={{ backgroundColor: sec.color }} />
-                  <h3 className="text-sm font-semibold text-slate-900">{sec.title}</h3>
+                  <h3 className="text-sm font-bold text-slate-900">{sec.title}</h3>
                 </div>
                 {openCount > 0 ? (
                   <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
@@ -291,7 +292,57 @@ export default function TodosDeadlinesPanel({
                 )}
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Mobile Period Cards (< md) */}
+              <div className="divide-y divide-slate-100 md:hidden">
+                {sec.periods.map((p) => {
+                  const due = deadlineOf(sec.id, p.id);
+                  const hasOpen = sec.tasks.some(
+                    (t) => getSeededTodoStatus(statusMap, selectedClient.key, selectedClient.kd, p.id, t.id, p.ov) !== 'e',
+                  );
+                  const isOverdue = hasOpen && daysUntilDeadline(due, now) < 0;
+                  return (
+                    <div key={p.id} className="p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className={`text-xs font-bold ${isOverdue ? 'text-red-700' : 'text-slate-900'}`}>
+                          {p.lbl} {isOverdue ? '⚠' : ''}
+                        </span>
+                        <span className="text-[11px] text-slate-500">Due {formatShortDate(due)}</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2">
+                        {sec.tasks.map((t) => {
+                          const st = getSeededTodoStatus(statusMap, selectedClient.key, selectedClient.kd, p.id, t.id, p.ov);
+                          const selectStyle =
+                            st === 'e'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : st === 'b'
+                                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                : 'border-slate-200 bg-white text-slate-700';
+                          return (
+                            <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                              <span className="text-slate-700 font-medium">{t.label}</span>
+                              <select
+                                aria-label={`${p.lbl} – ${t.label}`}
+                                value={st}
+                                onChange={(e) =>
+                                  updateTaskStatus(selectedClient.key, p.id, t.id, e.target.value as TodoStatus)
+                                }
+                                className={`h-8 rounded-lg border px-2 text-xs font-semibold ${selectStyle}`}
+                              >
+                                <option value="o">Open</option>
+                                <option value="b">In progress</option>
+                                <option value="e">Done</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table (md+) */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full min-w-[640px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-100 bg-white text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -341,7 +392,7 @@ export default function TodosDeadlinesPanel({
                                   onChange={(e) =>
                                     updateTaskStatus(selectedClient.key, p.id, t.id, e.target.value as TodoStatus)
                                   }
-                                  className={`w-full min-w-[110px] rounded-lg border px-2 py-1.5 text-xs font-medium outline-none transition focus:ring-2 focus:ring-violet-200 ${selectStyle}`}
+                                  className={`w-full min-w-[110px] rounded-lg border px-2 py-1.5 text-xs font-medium outline-none transition ${selectStyle}`}
                                 >
                                   <option value="o">Open</option>
                                   <option value="b">In progress</option>
@@ -363,9 +414,9 @@ export default function TodosDeadlinesPanel({
     );
   }
 
+  // ==================== ALL CLIENTS TO-DOS & DEADLINES VIEW ====================
   return (
     <div className="space-y-4">
-      {/* Toolbar: Views + Filters + Search */}
       <Panel className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* View Tabs: By client / By deadline */}
@@ -375,7 +426,7 @@ export default function TodosDeadlinesPanel({
               role="tab"
               aria-selected={viewTab === 'cl'}
               onClick={() => setViewTab('cl')}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`min-h-[34px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 viewTab === 'cl' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -386,7 +437,7 @@ export default function TodosDeadlinesPanel({
               role="tab"
               aria-selected={viewTab === 'due'}
               onClick={() => setViewTab('due')}
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`min-h-[34px] rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 viewTab === 'due' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -400,7 +451,7 @@ export default function TodosDeadlinesPanel({
               [
                 { id: 'over', label: 'Overdue', count: counts.over, activeCls: 'bg-red-600 text-white border-red-600' },
                 { id: '14', label: 'Next 14 days', count: counts.soon14, activeCls: 'bg-amber-600 text-white border-amber-600' },
-                { id: 'all', label: 'All open', count: counts.all, activeCls: 'bg-slate-900 text-white border-slate-900' },
+                { id: 'all', label: 'All open', count: counts.all, activeCls: 'bg-[#13332B] text-white border-[#13332B]' },
               ] as const
             ).map((f) => {
               const active = filter === f.id;
@@ -410,7 +461,7 @@ export default function TodosDeadlinesPanel({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setFilter(f.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex min-h-[34px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                     active ? f.activeCls : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
@@ -428,7 +479,7 @@ export default function TodosDeadlinesPanel({
           </div>
 
           {/* Search */}
-          <label className="flex h-9 w-full items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-400 focus-within:border-violet-300 focus-within:bg-white sm:w-64">
+          <label className="flex h-9 w-full items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-slate-400 focus-within:border-[#13332B] focus-within:bg-white sm:w-64">
             <Search className="size-3.5 shrink-0" />
             <input
               type="search"
@@ -446,78 +497,115 @@ export default function TodosDeadlinesPanel({
           <p className="leading-relaxed">
             <span className="font-semibold text-slate-900">Default deadline rules:</span> Payroll tasks by last day of the
             payroll month · Payroll tax return &amp; VAT return / Bookkeeping posting on the 10th of the month after the
-            period (no permanent extension) · Annual returns by 31 July of the following year (internal target). Later
-            configurable per client (permanent VAT extension +1 month, individual internal deadlines).
+            period (no permanent extension) · Annual returns by 31 July of the following year (internal target).
           </p>
         </div>
       </Panel>
 
-      {/* Main Content Table */}
+      {/* Main Content */}
       {viewTab === 'cl' ? (
         clientRows.length > 0 ? (
-          <Panel className="overflow-hidden p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="px-4 py-3">Client No.</th>
-                    <th className="px-4 py-3">Client</th>
-                    <th className="px-4 py-3">Overdue</th>
-                    <th className="px-4 py-3">Within 14 days</th>
-                    <th className="px-4 py-3">Next deadline</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {clientRows.map((row) => (
-                    <tr
-                      key={row.clientKey}
-                      onClick={() => setSelectedClientKey(row.clientKey)}
-                      className={`cursor-pointer transition hover:bg-slate-50 ${
-                        row.overdueCount > 0 ? 'bg-red-50/30' : ''
-                      }`}
-                    >
-                      <td className="px-4 py-3 font-mono font-semibold text-slate-600">{row.kd}</td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">{row.name}</td>
-                      <td className="px-4 py-3">
-                        {row.overdueCount > 0 ? (
-                          <span className="inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 ring-1 ring-red-200">
-                            {row.overdueCount}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">–</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {row.soonCount > 0 ? (
-                          <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-                            {row.soonCount}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">–</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-medium text-slate-800">
-                            {formatShortDate(row.nextItem.due)}
-                          </span>
-                          {renderDueBadge(row.nextItem.due)}
-                          <span className="font-medium text-slate-700">{row.nextItem.task}</span>
-                          <span className="text-slate-400">({row.nextItem.plbl})</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-sm">
-                          Open →
+          <>
+            {/* Mobile Cards (< md) */}
+            <div className="grid grid-cols-1 gap-3 md:hidden">
+              {clientRows.map((row) => (
+                <Panel
+                  key={row.clientKey}
+                  onClick={() => setSelectedClientKey(row.clientKey)}
+                  className={`p-4 space-y-2.5 cursor-pointer ${row.overdueCount > 0 ? 'border-red-200 bg-red-50/20' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono text-xs text-slate-500 mr-1.5">#{row.kd}</span>
+                      <span className="text-sm font-bold text-slate-900">{row.name}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {row.overdueCount > 0 && (
+                        <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700 ring-1 ring-red-200">
+                          {row.overdueCount} overdue
                         </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      )}
+                      {row.soonCount > 0 && (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
+                          {row.soonCount} soon
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-slate-800">{formatShortDate(row.nextItem.due)}</span>
+                    {renderDueBadge(row.nextItem.due)}
+                    <span className="font-medium text-slate-700">{row.nextItem.task}</span>
+                  </div>
+                </Panel>
+              ))}
             </div>
-          </Panel>
+
+            {/* Desktop Table (md+) */}
+            <Panel className="hidden md:block overflow-hidden p-0">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <th className="px-4 py-3">Client No.</th>
+                      <th className="px-4 py-3">Client</th>
+                      <th className="px-4 py-3">Overdue</th>
+                      <th className="px-4 py-3">Within 14 days</th>
+                      <th className="px-4 py-3">Next deadline</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {clientRows.map((row) => (
+                      <tr
+                        key={row.clientKey}
+                        onClick={() => setSelectedClientKey(row.clientKey)}
+                        className={`cursor-pointer transition hover:bg-slate-50 ${
+                          row.overdueCount > 0 ? 'bg-red-50/30' : ''
+                        }`}
+                      >
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-600">{row.kd}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">{row.name}</td>
+                        <td className="px-4 py-3">
+                          {row.overdueCount > 0 ? (
+                            <span className="inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700 ring-1 ring-red-200">
+                              {row.overdueCount}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">–</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {row.soonCount > 0 ? (
+                            <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                              {row.soonCount}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">–</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-medium text-slate-800">
+                              {formatShortDate(row.nextItem.due)}
+                            </span>
+                            {renderDueBadge(row.nextItem.due)}
+                            <span className="font-medium text-slate-700">{row.nextItem.task}</span>
+                            <span className="text-slate-400">({row.nextItem.plbl})</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-sm">
+                            Open →
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
+          </>
         ) : (
           <Panel className="flex flex-col items-center justify-center gap-2 py-12 text-center">
             <Clock className="size-8 text-slate-300" />
@@ -528,7 +616,7 @@ export default function TodosDeadlinesPanel({
       ) : filteredItems.length > 0 ? (
         <Panel className="overflow-hidden p-0">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   <th className="px-4 py-3">Deadline</th>

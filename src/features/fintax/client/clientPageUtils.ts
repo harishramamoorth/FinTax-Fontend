@@ -1,5 +1,5 @@
 import { DEMO_CATEGORIES, type DemoCategory } from '../shared/demoWorkflow';
-import type { AssistantLanguage } from './clientAssistant';
+import type { AssistantLanguage } from './domain/clientAssistant';
 
 export const PIPELINE = [
   ['received', 'Received'], ['validation', 'File validation'], ['classification', 'Classification'], ['extraction', 'Data extraction'],

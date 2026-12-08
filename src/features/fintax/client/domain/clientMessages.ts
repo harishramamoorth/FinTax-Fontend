@@ -1,4 +1,4 @@
-import type { AssistantLanguage } from '../clientAssistant';
+import type { AssistantLanguage } from './clientAssistant';
 import type { PortalLanguage } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
 import type { PortalItemType } from './itemTypes';

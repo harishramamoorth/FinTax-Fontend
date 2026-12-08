@@ -5,7 +5,7 @@ import { FileText } from 'lucide-react';
 import { t3 } from '../../clientPageUtils';
 import type { DemoDocument } from '../../../shared/demoWorkflow';
 import type { DocumentAreaKey } from './types';
-import type { AssistantLanguage } from '../../clientAssistant';
+import type { AssistantLanguage } from '../../domain/clientAssistant';
 import { ActionNeededList, EmptyState, StatusBadge } from '../../components/area/AreaPrimitives';
 import ClientAreaRecordsPanel from '../../components/area/ClientAreaRecordsPanel';
 import { ui } from '../../clientUi';

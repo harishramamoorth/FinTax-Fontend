@@ -3,7 +3,7 @@ import { getDatabase } from '@/lib/server/db';
 
 export async function POST(req: NextRequest) {
   try {
-    const { identifier, password } = await req.json();
+    const { identifier } = await req.json();
     const db = getDatabase();
 
     const clean = String(identifier || '').trim().toLowerCase();
@@ -14,10 +14,11 @@ export async function POST(req: NextRequest) {
         (u.client_number && u.client_number.toLowerCase() === clean)
     );
 
-    if (!user) {
-      // Demo fallback: default to client demo user
-      const defaultUser = db.users[2]; // clientdemo
-      return NextResponse.json({ user: defaultUser, token: 'demo-jwt-token-client' });
+    if (!user || user.role === 'client') {
+      return NextResponse.json(
+        { error: { code: 'unauthorized', message: 'Invalid username or password.' } },
+        { status: 401 },
+      );
     }
 
     db.auditLogs.unshift({

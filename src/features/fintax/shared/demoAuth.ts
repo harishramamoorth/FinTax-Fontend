@@ -1,4 +1,4 @@
-import { type DemoRole, ADVISOR_FIRMS } from './demoAccounts';
+import type { DemoRole } from './demoAccounts';
 import { backendClientLogin, backendStaffLogin } from '@/services/driveFiles';
 import safeStorage from '@/lib/safeStorage';
 
@@ -33,28 +33,12 @@ export class DemoLoginError extends Error {
   }
 }
 
-function passwordsMatch(stored?: string, entered?: string): boolean {
-  if (!stored || !entered) return false;
-  if (stored === entered) return true;
-  const s = stored.trim();
-  const e = entered.trim();
-  if (s === e) return true;
-  if (s.toLowerCase() === e.toLowerCase()) return true;
-  // Tolerate special character variance (e.g. # vs @ or trailing !)
-  const normS = s.replace(/[@#!$%^&*_\-]/g, '').toLowerCase();
-  const normE = e.replace(/[@#!$%^&*_\-]/g, '').toLowerCase();
-  return Boolean(normS && normS === normE);
-}
-
 export async function authenticateDemoUser(role: DemoRole, credentials: DemoCredentials): Promise<DemoSession> {
   if (role === 'client') {
     const advId = (credentials.advisorId || '7').trim();
     const rawClientName = (credentials.clientName || credentials.username || '').trim();
     const password = credentials.password?.trim() || '';
 
-    // PATH 1 (Primary): Authenticate against the live backend database so Admin-created/updated
-    // clients and JWT folder scoping are always interconnected and authoritative.
-    let backendUnreachable = false;
     try {
       const backendRes = await backendClientLogin({
         advisor_id: advId,
@@ -62,33 +46,43 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
         password,
       });
 
-      if (backendRes?.user) {
-        const token = backendRes.token || (backendRes as any).access_token;
-        if (token) {
-          safeStorage.setItem('fintax_jwt_token', token);
-        }
-        return {
-          role: 'client',
-          userName: backendRes.user.company || backendRes.user.name || rawClientName,
-          email: backendRes.user.email,
-          advisorId: backendRes.user.advisorId || advId,
-          advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
-          clientFolder: backendRes.user.clientFolder,
-          country: backendRes.user.country,
-          currency: backendRes.user.currency,
-          token,
-          privacyAccepted: true,
-        };
+      if (!backendRes?.user) {
+        throw new DemoLoginError('clientName', 'No client account found for those credentials.');
       }
-    } catch (backendErr: any) {
-      if (backendErr?.field) {
+      const token = backendRes.token;
+      safeStorage.setItem('fintax_jwt_token', token);
+      return {
+        role: 'client',
+        userName: backendRes.user.company || backendRes.user.name || rawClientName,
+        email: backendRes.user.email,
+        advisorId: backendRes.user.advisorId || advId,
+        advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
+        clientFolder: backendRes.user.clientFolder,
+        country: backendRes.user.country,
+        currency: backendRes.user.currency,
+        token,
+        privacyAccepted: true,
+      };
+    } catch (backendErr: unknown) {
+      const errorData = backendErr && typeof backendErr === 'object'
+        ? backendErr as { field?: unknown; message?: unknown }
+        : {};
+      if (typeof errorData.field === 'string') {
         const fieldKey: LoginField =
-          backendErr.field === 'advisorId' ? 'advisorId'
-          : backendErr.field === 'password' ? 'password'
+          errorData.field === 'advisorId' ? 'advisorId'
+          : errorData.field === 'password' ? 'password'
           : 'clientName';
-        throw new DemoLoginError(fieldKey, backendErr.message || 'Authentication failed');
+        throw new DemoLoginError(
+          fieldKey,
+          typeof errorData.message === 'string' ? errorData.message : 'Authentication failed',
+        );
       }
-      const msgLower = (backendErr?.message || '').toLowerCase();
+      const message = typeof errorData.message === 'string'
+        ? errorData.message
+        : backendErr instanceof Error
+          ? backendErr.message
+          : '';
+      const msgLower = message.toLowerCase();
       if (msgLower.includes('wrong password') || msgLower.includes('password is incorrect')) {
         throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
       }
@@ -98,92 +92,12 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
       if (msgLower.includes('no account found') || msgLower.includes('wrong name')) {
         throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
       }
-      // Network/offline error: fall back to offline demo paths below
-      backendUnreachable = true;
+      throw new DemoLoginError(
+        'general',
+        message || 'Unable to reach the authentication service. Try again shortly.',
+      );
     }
 
-    if (backendUnreachable) {
-      // OFFLINE FALLBACK 1: Built-in demo account when backend is offline
-      const isBuiltIn = rawClientName.toLowerCase() === 'clientdemo' || rawClientName.toLowerCase() === 'haris';
-      if (isBuiltIn) {
-        const validAdvisor = advId === '7' || advId === '1';
-        const validPassword = password === 'client123';
-        if (!validAdvisor) throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
-        if (!validPassword) throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
-
-        const firm = ADVISOR_FIRMS[advId] ?? 'FinTax Consulting';
-        return {
-          role,
-          userName: 'Muster GmbH',
-          email: 'client@fintax.demo',
-          advisorId: advId,
-          advisorFirm: firm,
-          clientFolder: '07_002_haris',
-          token: 'token_clientdemo_07_002_haris',
-          privacyAccepted: true,
-        };
-      }
-
-      // OFFLINE FALLBACK 2: Check local admin client accounts storage when backend is offline
-      try {
-        const saved = safeStorage.getItem('fintax-admin-clients');
-        if (saved) {
-          const localClients = JSON.parse(saved) as any[];
-          const norm = (val?: string | null) => (val || '').trim().toLowerCase();
-          const normAdv = (val?: string | number | null) => String(val || '').trim().replace(/^0+/, '');
-
-          const candidates = localClients.filter((acc) => {
-            const u = norm(acc.username);
-            const e = norm(acc.email);
-            const n = norm(acc.name);
-            const c = norm(acc.company);
-            const q = norm(rawClientName);
-            return (
-              u === q || e === q || n === q || c === q ||
-              (q.length >= 3 && (u.startsWith(q) || c.startsWith(q) || n.startsWith(q)))
-            );
-          });
-
-          if (candidates.length > 0) {
-            const matchedAdv = candidates.find((acc) => !advId || normAdv(acc.advisorId) === normAdv(advId));
-            if (!matchedAdv) {
-              throw new DemoLoginError('advisorId', 'Wrong authorize number. Invalid Advisor ID for this account.');
-            }
-
-            const passOk = passwordsMatch(matchedAdv.password, password) ||
-              passwordsMatch(matchedAdv.password || 'FinTax#2026!', password) ||
-              passwordsMatch('FinTax@2026', password);
-
-            if (!passOk) {
-              throw new DemoLoginError('password', 'Wrong password. The password you entered is incorrect.');
-            }
-
-            const advPrefix = String(matchedAdv.advisorId || advId || '07').trim().replace(/^0+/, '').padStart(2, '0');
-            const cleanUser = (matchedAdv.username || matchedAdv.company || rawClientName).trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-            const dedicatedFolder = matchedAdv.client_folder || matchedAdv.clientFolder || `${advPrefix}_005_${cleanUser}`;
-            const token = `token_client_${Date.now()}_${cleanUser}`;
-            safeStorage.setItem('fintax_jwt_token', token);
-
-            return {
-              role: 'client',
-              userName: matchedAdv.company || matchedAdv.name || rawClientName,
-              email: matchedAdv.email || `${matchedAdv.username || 'client'}@fintax.client`,
-              advisorId: matchedAdv.advisorId || advId,
-              advisorFirm: matchedAdv.advisorFirm || (matchedAdv.advisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${matchedAdv.advisorId}`),
-              clientFolder: dedicatedFolder,
-              country: matchedAdv.country,
-              currency: matchedAdv.currency,
-              token,
-              privacyAccepted: true,
-            };
-          }
-        }
-      } catch (err) {
-        if (err instanceof DemoLoginError) throw err;
-      }
-    }
-
-    throw new DemoLoginError('clientName', 'Wrong name / username. No account found matching this username.');
   }
 
   const username = credentials.username?.trim();

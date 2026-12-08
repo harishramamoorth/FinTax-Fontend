@@ -45,7 +45,6 @@ export const api = {
   logout: () => post<void>('/auth/logout'),
   changePassword: (current_password: string, new_password: string) => post<{ user: import('@/types/api').FinTaxUser }>('/auth/change-password', { current_password, new_password }),
   clients: () => get<import('@/types/api').FinTaxClient[]>('/clients'),
-  clientHome: () => get<{ client_number: string; company_name: string }>('/client/home'),
   createAccount: (body: { role: 'staff' | 'client'; username: string; initial_password?: string; email?: string; company_name?: string; client_number?: string }) => post<{ user: import('@/types/api').FinTaxUser; temporary_password: string }>('/accounts', body),
   accounts: () => get<import('@/types/api').FinTaxUser[]>('/accounts'),
   assignClient: (userId: string, clientId: string) => put<void>(`/accounts/${encodeURIComponent(userId)}/clients/${encodeURIComponent(clientId)}`, {}),

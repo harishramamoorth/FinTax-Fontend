@@ -23,7 +23,7 @@ import type { DemoDocument } from '../../shared/demoWorkflow';
 import type { CategoryCounts } from './AccountingDriveFilesPanel';
 import { mapDocToPortalArea } from '../domain/clientDocumentArea';
 import { t3 } from '../clientPageUtils';
-import type { AssistantLanguage } from '../clientAssistant';
+import type { AssistantLanguage } from '../domain/clientAssistant';
 import type { ClientPortalAreaKey, FinTaxQueryItem, PortalAreaTile } from './portal/types';
 import ClientAreaPage from '../pages/areas/ClientAreaPage';
 
