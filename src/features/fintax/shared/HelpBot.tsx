@@ -104,19 +104,19 @@ const translations = {
 const TOUR_STEPS: Record<Language, string[]> = {
   en: [
     'Step 1 of 4: The client dashboard shows the selected month, checklist, staff requests, and deadlines.',
-    'Step 2 of 4: Open Upload to choose a category, select a month, and add PDFs or supported photos.',
+    'Step 2 of 4: Open All 7 areas to browse document categories and their current status.',
     'Step 3 of 4: Documents are stored only in this browser. OCR is a local helper and must be checked against the original.',
     'Step 4 of 4: Finish month sends the checklist and documents to the demo staff review queue.',
   ],
   de: [
     'Schritt 1 von 4: Das Client-Dashboard zeigt Monat, Checkliste, Rückfragen und Fristen.',
-    'Schritt 2 von 4: Unter Upload wählen Sie Kategorie und Monat und fügen PDFs oder unterstützte Fotos hinzu.',
+    'Schritt 2 von 4: Öffnen Sie „Alle 7 Bereiche“, um Dokumentkategorien und ihren aktuellen Status anzusehen.',
     'Schritt 3 von 4: Dokumente bleiben in diesem Browser. OCR ist eine lokale Hilfe und muss mit dem Original verglichen werden.',
     'Schritt 4 von 4: „Monat abschließen“ sendet Checkliste und Dokumente in die Demo-Prüfung.',
   ],
   ar: [
     'الخطوة 1 من 4: تعرض لوحة العميل الشهر المحدد والقائمة والطلبات والمواعيد.',
-    'الخطوة 2 من 4: افتح الرفع لاختيار الفئة والشهر وإضافة PDF أو الصور المدعومة.',
+    'الخطوة 2 من 4: افتح «جميع الأقسام السبعة» لتصفح فئات المستندات وحالتها الحالية.',
     'الخطوة 3 من 4: تُحفظ الملفات في هذا المتصفح فقط. OCR أداة محلية ويجب التحقق من نتائجها.',
     'الخطوة 4 من 4: يؤدي إنهاء الشهر إلى إرسال الملفات والقائمة إلى مراجعة فريق العرض.',
   ],
@@ -124,8 +124,8 @@ const TOUR_STEPS: Record<Language, string[]> = {
 
 const CLIENT_TOUR_DESTINATIONS: Destination[] = [
   { path: '/client/dashboard', target: 'client-overview' },
-  { path: '/client/dashboard/upload', target: 'client-upload' },
-  { path: '/client/dashboard/documents', target: 'client-documents' },
+  { path: '/client/dashboard', target: 'client-portal-areas' },
+  { path: '/client/dashboard', target: 'client-overview' },
   { path: '/client/dashboard', target: 'client-month' },
 ];
 
@@ -159,19 +159,19 @@ function guideAnswer(question: string, role: DemoRole, language: Language): { te
 
   if (phrases.upload.test(value)) return {
     text: language === 'de'
-      ? '1. Öffnen Sie Upload. 2. Wählen Sie Dokumenttyp und Monat. 3. Wählen Sie eine Datei oder ein Foto. Die lokale Texterkennung kann fehlerhaft sein.'
+      ? 'Die separate Upload-Seite ist nicht mehr verfügbar. Verwenden Sie die Monats-Checkliste auf der Startseite, um Dokumente einzureichen. Unter „Alle 7 Bereiche“ sehen Sie Kategorien und Status.'
       : language === 'ar'
-        ? '١. افتح الرفع. ٢. اختر نوع المستند والشهر. ٣. اختر ملفاً أو صورة. قد تخطئ قراءة النص المحلية.'
-        : '1. Open Upload. 2. Choose a document type and month. 3. Pick a file or photo. Local text recognition can be inaccurate.',
-    destination: { path: '/client/dashboard/upload', target: 'client-upload' },
+        ? 'صفحة رفع المستندات المنفصلة لم تعد متاحة. استخدم قائمة التحقق الشهرية في الصفحة الرئيسية لإرسال المستندات. يعرض «جميع الأقسام السبعة» الفئات والحالة.'
+        : 'The standalone upload page is no longer available. Use the monthly checklist on Home to submit documents. All 7 areas shows categories and their status.',
+    destination: { path: '/client/dashboard', target: 'client-portal-areas' },
   };
   if (phrases.folders.test(value)) return {
     text: language === 'de'
-      ? 'Dokumente werden je Client, Jahr und Monat organisiert: Buchhaltung, Lohn, Gründung oder Schriftverkehr. Öffnen Sie Dokumente, um Namen und erkannten Text zu durchsuchen.'
+      ? 'Dokumente werden in den jeweiligen Bereichen organisiert. Öffnen Sie „Alle 7 Bereiche“, um Kategorien und verfügbare Dokumente anzusehen. Bei Fragen schreiben Sie FinTax eine Nachricht.'
       : language === 'ar'
-        ? 'تُنظّم المستندات حسب العميل والسنة والشهر ضمن المحاسبة والرواتب والتأسيس والمراسلات. افتح المستندات للبحث في الأسماء والنصوص المقروءة.'
-        : 'Documents are grouped by client, year, and month under Accounting, Payroll, Formation, or Correspondence. Open Documents to search names and extracted text.',
-    destination: { path: '/client/dashboard/documents', target: 'client-documents' },
+        ? 'تُنظّم المستندات ضمن الأقسام المناسبة. افتح «جميع الأقسام السبعة» لعرض الفئات والمستندات المتاحة. للاستفسار، راسل فريق FinTax.'
+        : 'Documents are organized in their relevant areas. Open All 7 areas to browse categories and available documents. Message FinTax if you have questions.',
+    destination: { path: '/client/dashboard', target: 'client-portal-areas' },
   };
   if (phrases.finish.test(value)) return {
     text: language === 'de'
@@ -235,7 +235,7 @@ export default function HelpBot({
   openSignal?: number;
   activeClient?: DemoClientAccount;
   documents?: DemoDocument[];
-  onNavigateTab?: (tab: 'months' | 'upload' | 'documents' | 'tasks') => void;
+  onNavigateTab?: (tab: 'months' | 'areas' | 'upload' | 'documents' | 'tasks') => void;
   onOpenDocument?: (documentId: string) => void;
 }) {
   const reducedMotion = useReducedMotion();
@@ -243,6 +243,8 @@ export default function HelpBot({
   const location = useLocation();
   const panelRef = useRef<HTMLDivElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pendingDestination = useRef<string | null>(null);
   const touchStartY = useRef<number | null>(null);
@@ -295,12 +297,28 @@ export default function HelpBot({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        const returnTarget = returnFocusRef.current;
+        returnFocusRef.current = null;
+        if (returnTarget?.isConnected) {
+          returnTarget.focus();
+        } else if (role === 'client') {
+          const selector = window.matchMedia('(min-width: 1025px)').matches
+            ? '#client-desktop-sidebar [data-help-trigger]'
+            : '.client-mobile-topbar [data-help-trigger]';
+          document.querySelector<HTMLElement>(selector)?.focus();
+        }
+      }
+      return;
+    }
+
+    wasOpenRef.current = true;
     panelRef.current?.querySelector<HTMLButtonElement | HTMLInputElement>('button, input')?.focus();
     const trapFocus = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setOpen(false);
-        launcherRef.current?.focus();
         return;
       }
       if (event.key !== 'Tab' || !panelRef.current) return;
@@ -326,9 +344,12 @@ export default function HelpBot({
       document.removeEventListener('keydown', trapFocus);
       document.removeEventListener('pointerdown', outsideClick);
     };
-  }, [open]);
+  }, [open, role]);
 
   const openGuide = () => {
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      returnFocusRef.current = document.activeElement;
+    }
     setOpen(true);
     setMessages((current) => current.length
       ? current
@@ -400,16 +421,18 @@ export default function HelpBot({
         onOpenDocument(action.documentId);
       }
       if (onNavigateTab) {
-        onNavigateTab('documents');
-      } else {
-        navigate('/client/dashboard/documents');
+        onNavigateTab(role === 'client' ? 'months' : 'documents');
+      } else if (role === 'client') {
+        navigate('/client/dashboard');
       }
       setOpen(false);
     } else if (action.type === 'upload') {
       if (onNavigateTab) {
         onNavigateTab('upload');
+      } else if (role === 'client') {
+        navigate('/client/dashboard');
       } else {
-        navigate('/client/dashboard/upload');
+        navigate(`/demo/${role}`);
       }
       setOpen(false);
     } else if (action.type === 'view_tasks') {
@@ -480,8 +503,7 @@ export default function HelpBot({
 
   const navigateTo = (destination: Destination) => {
     if (onNavigateTab) {
-      if (destination.target === 'client-upload') onNavigateTab('upload');
-      else if (destination.target === 'client-documents') onNavigateTab('documents');
+      if (destination.target === 'client-portal-areas') onNavigateTab('areas');
       else onNavigateTab('months');
     }
     if (location.pathname !== destination.path) {

@@ -55,35 +55,35 @@ const AREA_TRANSLATIONS: Record<
   }
 > = {
   formation: {
-    title: { en: 'Formation', de: 'Unternehmensgründung', ar: 'تأسيس الشركة' },
+    title: { en: 'Company details', de: 'Stammdaten', ar: 'بيانات الشركة' },
     description: {
-      en: 'One-time company setup, registry extracts, articles of association, and ID verification.',
-      de: 'Einmalige Firmengründung, Handelsregisterauszüge, Gesellschaftsvertrag und Legitimation.',
-      ar: 'إعداد الشركة لأول مرة، مستخرجات السجل، عقد التأسيس، والتحقق من الهوية.',
+      en: 'Company master data, ID card, trade registration, notary documents, bank details, and power of attorney.',
+      de: 'Stammdaten, Ausweis, Gewerbeanmeldung, Notarunterlagen, Bankverbindung und Vollmacht.',
+      ar: 'البيانات الأساسية للشركة، الهوية، السجل التجاري، بيانات البنك والتوكيل.',
     },
   },
   payroll: {
-    title: { en: 'Payroll', de: 'Lohnbuchhaltung', ar: 'الرواتب والأجور' },
+    title: { en: 'Payroll', de: 'Lohn', ar: 'الرواتب والأجور' },
     description: {
-      en: 'Monthly payroll reports, sickness notes, timesheets, new hires, departures, and leave.',
-      de: 'Monatliche Lohnabrechnungen, Krankmeldungen, Stundenzettel, Ein- und Austritte, Urlaub.',
-      ar: 'تقارير الرواتب الشهرية، الإجازات المرضية، جداول الدوام، الموظفون الجدد والمغادرون.',
+      en: 'Immediate notifications (Sofortmeldung), new hires, sickness notes, timesheets, pay changes, and payslips.',
+      de: 'Sofortmeldungen, Neueintritte, Krankmeldungen, Stundenzettel, Änderungen und Lohnabrechnungen.',
+      ar: 'الإشعارات الفورية، الموظفون الجدد، الإجازات المرضية، جداول الدوام وكشوف الرواتب.',
     },
   },
   accounting: {
-    title: { en: 'Accounting', de: 'Buchhaltung', ar: 'المحاسبة' },
+    title: { en: 'Bookkeeping', de: 'Finanzbuchhaltung', ar: 'المحاسبة المالية' },
     description: {
-      en: 'Statements, incoming/outgoing invoices, receipts, and fuel tickets for bookkeeping.',
-      de: 'Kontoauszüge, Ein- und Ausgangsrechnungen, Quittungen und Tankbelege für die Buchführung.',
-      ar: 'كشوف الحسابات، فواتير الشراء والبيع، الإيصالات وفواتير الوقود لمسك الدفاتر.',
+      en: 'Bank statements, cash book / Z-reports, missing receipts, and incoming/outgoing invoices.',
+      de: 'Kontoauszüge, Kassenbuch / Z-Bons, fehlende Belege sowie Ein- und Ausgangsrechnungen.',
+      ar: 'كشوف الحسابات البنكية، دفتر الصندوق، الإيصالات المفقودة والفواتير.',
     },
   },
   correspondence: {
-    title: { en: 'Correspondence', de: 'Schriftverkehr & Verträge', ar: 'المراسلات والعقود' },
+    title: { en: 'Correspondence & Contracts', de: 'Schriftverkehr & Verträge', ar: 'المراسلات والعقود' },
     description: {
-      en: 'Letters, official notices from authorities, commercial contracts, and lease agreements.',
-      de: 'Behördenbriefe, amtliche Bescheide, gewerbliche Verträge und Mietvereinbarungen.',
-      ar: 'الخطابات، الإشعارات الحكومية، العقود التجارية، واتفاقيات الإيجار.',
+      en: 'Letters from tax office / authorities (sorted by deadline) and running business contracts or leases.',
+      de: 'Behördenbriefe (nach Frist) sowie laufende Geschäftsverträge und Mietvereinbarungen.',
+      ar: 'خطابات الجهات الرسمية والعقود التجارية واتفاقيات الإيجار.',
     },
   },
 };
@@ -96,6 +96,13 @@ const OPTION_TRANSLATIONS: Record<string, { en: string; de: string; ar: string }
   'Tax number': { en: 'Tax number', de: 'Steuernummer / USt-IdNr.', ar: 'الرقم الضريبي' },
   'Bank details (IBAN)': { en: 'Bank details (IBAN)', de: 'Bankverbindung (IBAN)', ar: 'بيانات الحساب البنكي (IBAN)' },
   'Social security documents': { en: 'Social security documents', de: 'Sozialversicherungsunterlagen', ar: 'وثائق التأمين الاجتماعي' },
+  'BG / Company number': { en: 'BG / Company number', de: 'BG / Betriebsnummer', ar: 'التأمين المهني / رقم المنشأة' },
+  'Power of attorney (Vollmacht)': { en: 'Power of attorney (Vollmacht)', de: 'Vollmacht (signiert)', ar: 'توكيل رسمي' },
+  'Immediate notification (Sofortmeldung)': { en: 'Immediate notification (Sofortmeldung)', de: 'Sofortmeldung', ar: 'إبلاغ فوري للموظف' },
+  'New employee': { en: 'New employee', de: 'Neuer Mitarbeiter (Personalfragebogen)', ar: 'موظف جديد' },
+  'Pay / hours change': { en: 'Pay / hours change', de: 'Änderung Lohn / Arbeitszeit', ar: 'تعديل الراتب / ساعات العمل' },
+  'Employee leaving': { en: 'Employee leaving', de: 'Austritt / Kündigung', ar: 'انتهاء خدمة موظف' },
+  'Receipts & expense bills': { en: 'Receipts & expense bills', de: 'Belege & Quittungen', ar: 'الإيصالات وفواتير المصروفات' },
   'Payslips': { en: 'Payslips', de: 'Lohnabrechnungen', ar: 'قسائم الرواتب' },
   'Payroll Reports': { en: 'Payroll Reports', de: 'Lohnberichte', ar: 'تقارير الرواتب' },
   'Salary Certificates': { en: 'Salary Certificates', de: 'Gehaltsbescheinigungen', ar: 'شهادات الراتب' },
@@ -152,6 +159,8 @@ export const UPLOAD_AREAS: AreaDefinition[] = [
       'Tax number',
       'Bank details (IBAN)',
       'Social security documents',
+      'BG / Company number',
+      'Power of attorney (Vollmacht)',
       'Other',
     ],
   },
@@ -159,16 +168,17 @@ export const UPLOAD_AREAS: AreaDefinition[] = [
     id: 'payroll',
     title: 'Payroll',
     isStorageOnly: true,
-    description: 'Payslips, payroll reports, salary certificates, overtime records, and WPS files.',
+    description: 'Immediate notifications, new hires, sick notes, timesheets, changes, departures, and payslips.',
     icon: Users,
     options: [
+      'Immediate notification (Sofortmeldung)',
+      'New employee',
+      'Sick notes',
+      'Timesheets',
+      'Pay / hours change',
+      'Employee leaving',
       'Payslips',
       'Payroll Reports',
-      'Salary Certificates',
-      'Overtime Records',
-      'Allowances & Deductions',
-      'WPS / SIF Files',
-      'Final Settlement',
       'Others',
     ],
   },
@@ -176,11 +186,14 @@ export const UPLOAD_AREAS: AreaDefinition[] = [
     id: 'accounting',
     title: 'Accounting',
     isStorageOnly: false,
-    description: 'Bank statements and cash statements for bookkeeping.',
+    description: 'Bank statements, cash statements, invoices, and receipts for bookkeeping.',
     icon: Receipt,
     options: [
       'Bank statements',
       'Cash Statement',
+      'Incoming invoices',
+      'Outgoing invoices',
+      'Receipts & expense bills',
     ],
   },
   {
@@ -277,7 +290,6 @@ interface ClientUploadInterfaceProps {
   clientFolder?: string;
   onUploadSuccess?: (newDocs: Partial<DemoDocument>[]) => void;
   onGoToDashboard?: () => void;
-  onGoToRegister?: (month?: string) => void;
 }
 
 const MONTH_NAMES = [
@@ -308,7 +320,6 @@ export default function ClientUploadInterface({
   clientFolder,
   onUploadSuccess,
   onGoToDashboard,
-  onGoToRegister,
 }: ClientUploadInterfaceProps) {
   const portalLang = usePortalLanguage((state) => state.language) || 'en';
   const [targetMonth, setTargetMonth] = useState<string>(selectedMonth);
@@ -365,7 +376,11 @@ export default function ClientUploadInterface({
 
   React.useEffect(() => {
     const sess = readDemoSession();
-    const folder = clientFolder || sess?.clientFolder || '07_002_haris';
+    const folder = clientFolder || sess?.clientFolder;
+    if (!folder) {
+      setSavedAccounts([]);
+      return;
+    }
     fetchSavedBankAccounts(folder).then(setSavedAccounts).catch(() => setSavedAccounts([]));
   }, [clientFolder]);
 
@@ -491,19 +506,21 @@ export default function ClientUploadInterface({
     }, 120);
 
     const currentSession = readDemoSession();
-    const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
-    const targetFolder = clientFolder || currentSession?.clientFolder || (
-      currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
-        ? `${advPrefix}_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-        : '07_002_haris'
-    );
+    const targetFolder = clientFolder || currentSession?.clientFolder || '';
+    if (!targetFolder) {
+      clearInterval(progressTimer);
+      setUploading(false);
+      setUploadProgress(0);
+      setQueueError('File storage is not configured for this client account.');
+      return;
+    }
 
     let completedCount = 0;
     const warningsFound: Array<{ name: string; warning: string }> = [];
 
     try {
-      const uploadPromises = queuedFiles.map(async (qf, i) => {
-        let docId = `DOC-NEW-${Date.now()}-${i}`;
+      const uploadPromises = queuedFiles.map(async (qf) => {
+        let docId = '';
         let warningNotice: string | undefined = undefined;
 
         try {
@@ -538,6 +555,8 @@ export default function ClientUploadInterface({
             setUploadedStatementSummary(stmtRes);
             if (stmtRes.drive_file_id) {
               docId = stmtRes.drive_file_id;
+            } else if (stmtRes.id) {
+              docId = stmtRes.id;
             }
             if (stmtRes.balance_status === 'mismatch') {
               const msg = `Balance mismatch: ${stmtRes.balance_diff} ${stmtRes.currency}`;
@@ -556,7 +575,8 @@ export default function ClientUploadInterface({
               targetFolder,
               backendCategory,
               qf.selectedOption,
-              { year: uploadYear, month: uploadMonth }
+              { year: uploadYear, month: uploadMonth },
+              { allowLocalFallback: false, createDemoOcrRecord: false }
             );
             if (driveResult?.id) {
               docId = driveResult.id;
@@ -567,9 +587,10 @@ export default function ClientUploadInterface({
             }
           }
         } catch (err) {
-          console.warn('Google Drive direct upload notice:', err);
+          throw err;
         }
 
+        if (!docId) throw new Error(`The file service did not return an ID for ${qf.name}.`);
         completedCount++;
         const targetPercent = Math.max(20, Math.round((completedCount / queuedFiles.length) * 96));
         setUploadProgress((prev) => Math.max(prev, targetPercent));
@@ -579,7 +600,7 @@ export default function ClientUploadInterface({
         return {
           id: docId,
           name: qf.name,
-          clientId: currentSession?.email || 'client@fintax.demo',
+          clientId: currentSession?.email || '',
           folder: targetFolder,
           category: optionToDemoCategory(qf.area, qf.selectedOption),
           area: qf.area,
@@ -619,21 +640,17 @@ export default function ClientUploadInterface({
       clearInterval(progressTimer);
       setUploading(false);
       setUploadProgress(0);
-      setQueueError('Upload failed. Please try again.');
+      setQueueError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     }
   };
 
   useEffect(() => {
     if (!uploadComplete || uploadedWarnings.length > 0) return;
     const timer = window.setTimeout(() => {
-      if (onGoToRegister) {
-        onGoToRegister(targetMonth);
-      } else if (onGoToDashboard) {
-        onGoToDashboard();
-      }
+      onGoToDashboard?.();
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [uploadComplete, uploadedWarnings.length, onGoToRegister, onGoToDashboard, targetMonth]);
+  }, [uploadComplete, uploadedWarnings.length, onGoToDashboard]);
 
   const resetUpload = () => {
     setQueuedFiles([]);
@@ -709,16 +726,6 @@ export default function ClientUploadInterface({
               ))}
             </select>
           </div>
-          {onGoToRegister && (
-            <button
-              type="button"
-              onClick={() => onGoToRegister(targetMonth)}
-              className="min-w-0 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 sm:px-3 h-10 sm:h-9 text-xs font-bold text-slate-700 hover:bg-slate-100 transition shadow-xs"
-            >
-              <FolderOpen className="size-3.5 text-slate-500" />
-              <span className="truncate">{t3(portalLang, 'Register', 'Belegregister', 'السجل')}</span>
-            </button>
-          )}
           {onGoToDashboard && (
             <button
               type="button"
@@ -795,17 +802,6 @@ export default function ClientUploadInterface({
               >
                 {t3(portalLang, 'Re-upload Clear Copy Now', 'Jetzt klare Kopie hochladen', 'إعادة رفع نسخة واضحة الآن')}
               </Button>
-              {onGoToRegister && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onGoToRegister(targetMonth)}
-                  className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl text-xs text-slate-700"
-                  icon={<FolderOpen className="size-3.5" />}
-                >
-                  {t3(portalLang, 'View Register', 'Zum Register', 'عرض السجل')}
-                </Button>
-              )}
             </div>
           </motion.div>
         ) : (
@@ -824,7 +820,7 @@ export default function ClientUploadInterface({
               {t3(portalLang, 'Documents uploaded successfully', 'Dokumente erfolgreich hochgeladen', 'تم رفع المستندات بنجاح')}
             </h3>
             <p className="mt-1.5 text-sm text-slate-600 leading-relaxed max-w-lg mx-auto">
-              {t3(portalLang, 'Your documents have been received and queued for review. Opening your Document Register...', 'Ihre Dokumente wurden empfangen und zur Prüfung eingereiht. Belegregister wird geöffnet...', 'تم استلام مستنداتك وإدراجها للمراجعة. جارٍ الانتقال إلى سجل المستندات...')}
+              {t3(portalLang, 'Your documents have been received and queued for review.', 'Ihre Dokumente wurden empfangen und zur Prüfung eingereiht.', 'تم استلام مستنداتك وإدراجها للمراجعة.')}
             </p>
           </div>
 
@@ -872,17 +868,6 @@ export default function ClientUploadInterface({
             >
               {t3(portalLang, 'Upload Additional Files', 'Weitere Dateien hochladen', 'رفع ملفات إضافية')}
             </Button>
-            {onGoToRegister && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onGoToRegister(targetMonth)}
-                className="w-full sm:w-auto min-h-11 sm:min-h-9 rounded-xl text-xs text-sky-800 border-sky-200 hover:bg-sky-50 font-bold"
-                icon={<FolderOpen className="size-4" />}
-              >
-                {t3(portalLang, 'View in Document Register', 'Im Belegregister ansehen', 'عرض في سجل المستندات')}
-              </Button>
-            )}
             {onGoToDashboard && (
               <Button
                 variant="primary"
@@ -1002,17 +987,17 @@ export default function ClientUploadInterface({
           {/* 3-STEP STATEMENT WIZARD FOR BANK & CASH STATEMENTS */}
           {(isBankStmt || isCashStmt) ? (
             <StatementUploadWizard
-              clientFolder={clientFolder || readDemoSession()?.clientFolder || '07_002_haris'}
+              clientFolder={clientFolder || readDemoSession()?.clientFolder || ''}
               stmtType={isBankStmt ? 'bank' : 'cash'}
               defaultMonth={stmtMonth}
-              uploadedBy={readDemoSession()?.email || 'client@fintax.demo'}
+              uploadedBy={readDemoSession()?.email || ''}
               onCompleted={(stmt) => {
                 const docTypeLabel = stmt.type === 'bank' ? 'Bank statements' : 'Cash Statement';
                 onUploadSuccess?.([
                   {
                     id: stmt.drive_file_id || stmt.id,
                     name: stmt.filename,
-                    clientId: readDemoSession()?.email || 'client@fintax.demo',
+                    clientId: readDemoSession()?.email || '',
                     folder: stmt.client_id,
                     category: stmt.type === 'bank' ? 'bank_statement' : 'cash_book',
                     area: 'accounting',

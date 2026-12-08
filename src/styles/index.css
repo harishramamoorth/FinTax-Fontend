@@ -20,41 +20,84 @@
   --panel-alpha: .62; --line-alpha: .14; --grid-alpha: .045; --shadow: 0 0 0;
 }
 [data-client-portal] {
-  --bg: 247 244 236;
-  --bg2: 250 249 246;
+  --portal-page: #F5F7F6;
+  --portal-card: #FFFFFF;
+  --portal-line: #E3E9E6;
+  --portal-ink: #10231C;
+  --portal-muted: #5A6B65;
+  --portal-primary: #0E7A5A;
+  --portal-deep: #0A3D2E;
+  --portal-tint: #E4F4EE;
+  --portal-success: #1E7A4F;
+  --portal-success-bg: #E3F2EA;
+  --portal-danger: #B8372B;
+  --portal-danger-bg: #F8E4E1;
+  --portal-info: #2B5FA8;
+  --portal-info-bg: #E2EBF7;
+  --portal-warning: #8A5700;
+  --portal-warning-bg: #FBF0DA;
+  --bg: 245 247 246;
+  --bg2: 255 255 255;
   --panel: 255 255 255;
-  --text: 15 27 61;
-  --muted: 74 84 104;
-  --faint: 74 84 104;
-  --line: 230 224 208;
-  --cyan: 11 127 153;
-  --blue: 47 111 222;
-  --violet: 11 127 153;
-  --magenta: 201 55 44;
-  --green: 31 138 91;
-  --amber: 217 138 27;
-  --red: 201 55 44;
+  --text: 16 35 28;
+  --muted: 90 107 101;
+  --faint: 90 107 101;
+  --line: 227 233 230;
+  --cyan: 14 122 90;
+  --blue: 29 78 216;
+  --violet: 109 40 217;
+  --magenta: 180 35 24;
+  --green: 10 107 77;
+  --amber: 146 64 14;
+  --red: 180 35 24;
   --panel-alpha: 1;
-  --line-alpha: .18;
+  --line-alpha: 1;
+  font-family: 'IBM Plex Sans', 'Space Grotesk Variable', system-ui, sans-serif;
+}
+[data-client-portal][data-theme='dark'] {
+  --portal-page: #0B1310;
+  --portal-card: #121E19;
+  --portal-line: #1F3029;
+  --portal-ink: #E9F0EC;
+  --portal-muted: #9BB0A7;
+  --portal-primary: #28A97F;
+  --portal-deep: #0E4D39;
+  --portal-tint: #143328;
+  --portal-success: #4CC28A;
+  --portal-success-bg: #173A2A;
+  --portal-danger: #F07A6C;
+  --portal-danger-bg: #40201C;
+  --portal-info: #7FA9E8;
+  --portal-info-bg: #1C2D45;
+  --portal-warning: #E9B04F;
+  --portal-warning-bg: #3C2E14;
+  --bg: 11 19 16;
+  --bg2: 18 30 25;
+  --panel: 18 30 25;
+  --text: 233 240 236;
+  --muted: 155 176 167;
+  --faint: 155 176 167;
+  --line: 31 48 41;
+  --cyan: 40 169 127;
 }
 .client-portal:not([data-theme='dark']) .text-slate-400,
 .client-portal:not([data-theme='dark']) .text-slate-500,
-.client-portal:not([data-theme='dark']) .text-slate-600 { color: #4A5468; }
-[data-client-portal]:not([data-theme='dark']) [class*="text-[#0f1f3d]"] { color: #0F1B3D; }
+.client-portal:not([data-theme='dark']) .text-slate-600 { color: #5A6B65; }
+[data-client-portal]:not([data-theme='dark']) [class*="text-[#0f1f3d]"] { color: #10231C; }
 [data-client-portal]:not([data-theme='dark']) [class*="text-[#9a7424]"],
-[data-client-portal]:not([data-theme='dark']) [class*="text-[#765b1e]"] { color: #B07A2A; }
+[data-client-portal]:not([data-theme='dark']) [class*="text-[#765b1e]"] { color: #92400E; }
 [data-client-portal]:not([data-theme='dark']) [class*="text-[#3d6094]"],
-[data-client-portal]:not([data-theme='dark']) [class*="text-[#5579ae]"] { color: #2F6FDE; }
+[data-client-portal]:not([data-theme='dark']) [class*="text-[#5579ae]"] { color: #1D4ED8; }
 [data-client-portal] [class*="bg-[#0f1f3d]"],
-[data-client-portal] [class*="bg-[#1b3160]"] { background-color: #0B7F99; }
-[data-client-portal] [class*="bg-[#e3c36d]"] { background-color: #0B7F99; color: #fff; }
-[data-client-portal] [class*="bg-[#efd68e]"] { background-color: #086B80; }
-[data-client-portal] [class*="border-[#e8e2d2]"] { border-color: #E6E0D0; }
+[data-client-portal] [class*="bg-[#1b3160]"] { background-color: var(--portal-deep); }
+[data-client-portal] [class*="bg-[#e3c36d]"] { background-color: var(--portal-primary); color: #fff; }
+[data-client-portal] [class*="bg-[#efd68e]"] { background-color: var(--portal-deep); }
+[data-client-portal] [class*="border-[#e8e2d2]"] { border-color: var(--portal-line); }
 [data-client-portal] [class~="border-[#c9a24b]"],
-[data-client-portal] [class~="focus:border-[#c9a24b]"] { border-color: #B07A2A; }
-[data-client-portal] [class*="ring-[#c9a24b]"] { --tw-ring-color: #B07A2A; }
-[data-client-portal] [class*="border-[#5579ae]"] { border-color: #2F6FDE; }
-[data-client-portal] [class*="bg-[#edf2f9]"] { background-color: #EFF4FD; }
+[data-client-portal] [class~="focus:border-[#c9a24b]"] { border-color: var(--portal-primary); }
+[data-client-portal] [class*="ring-[#c9a24b]"] { --tw-ring-color: var(--portal-primary); }
+[data-client-portal] [class*="border-[#5579ae]"] { border-color: #1D4ED8; }
+[data-client-portal] [class*="bg-[#edf2f9]"] { background-color: #E8EEFD; }
 
 html, body, #root { height: 100%; }
 body {
@@ -4801,4 +4844,218 @@ textarea, input, select { color-scheme: inherit; }
   .fintax-auth--staff form > p.mt-4 {
     margin-top: 8px;
   }
+}
+
+/* ===== FinTax Client Portal — Ink & Emerald Animations ===== */
+@property --cp-n {
+  syntax: "<integer>";
+  initial-value: 0;
+  inherits: false;
+}
+
+@keyframes cp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes cp-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes cp-sweep {
+  to {
+    inset-inline-start: 110%;
+  }
+}
+
+@keyframes cp-ringgo {
+  from {
+    stroke-dashoffset: 327;
+  }
+}
+
+@keyframes cp-ringgo-sm {
+  from {
+    stroke-dashoffset: 232;
+  }
+}
+
+@keyframes cp-cnt {
+  from {
+    --cp-n: 0;
+  }
+}
+
+@keyframes cp-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes cp-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes cp-ping {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 180, 84, 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 9px rgba(255, 180, 84, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 180, 84, 0);
+  }
+}
+
+@keyframes cp-dock-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+.cp-rise {
+  animation: cp-rise 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.cp-hero-sweep::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 120px;
+  inset-inline-start: -160px;
+  background: rgba(255, 255, 255, 0.1);
+  transform: skewX(-20deg);
+  animation: cp-sweep 1.6s 0.7s both;
+  pointer-events: none;
+}
+
+.cp-ping {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #FFB454;
+  animation: cp-ping 1.6s infinite;
+}
+
+.cp-ring-pg {
+  stroke: #5EE0B0;
+  stroke-dasharray: 327;
+  animation: cp-ringgo 1.4s 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.cp-ring-pg-sm {
+  stroke: #5EE0B0;
+  stroke-dasharray: 232;
+  animation: cp-ringgo-sm 1.4s 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.cp-cnt {
+  counter-reset: cp-c var(--cp-n);
+  animation: cp-cnt 1.4s 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.cp-cnt::before {
+  content: counter(cp-c);
+}
+.cp-cnt::after {
+  content: "%";
+}
+
+.cp-check-draw {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  animation: cp-draw 0.5s 0.65s forwards;
+}
+
+.cp-nav-active-bar {
+  position: absolute;
+  inset-inline-start: -14px;
+  top: 10px;
+  bottom: 10px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background: var(--portal-primary, #0E7A5A);
+  animation: cp-grow 0.4s 0.15s both;
+}
+[dir="rtl"] .cp-nav-active-bar {
+  border-radius: 4px 0 0 4px;
+}
+
+.cp-dock {
+  animation: cp-dock-up 0.45s 0.2s both;
+}
+
+.cp-fab-float {
+  animation: cp-float 3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-client-portal] *,
+  [data-client-portal] *::before,
+  [data-client-portal] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@media (max-width: 1024px) {
+  .client-portal-shell {
+    max-width: none;
+    min-height: 100dvh;
+  }
+
+  .client-portal .client-bottom-nav {
+    height: auto;
+    min-height: calc(4.5rem + env(safe-area-inset-bottom));
+    padding: 0.5rem 1rem max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .client-portal main.client-main {
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom)) !important;
+  }
+}
+
+@media (max-width: 639px) {
+  .client-portal main.client-main {
+    padding-inline: 1rem !important;
+    padding-top: 0.75rem !important;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1024px) {
+  .client-portal main.client-main {
+    padding-inline: 1.5rem !important;
+  }
+}
+
+#client-page-navigation[data-theme='dark'] {
+  --portal-page: #0B1310;
+  --portal-card: #121E19;
+  --portal-line: #1F3029;
+  --portal-ink: #E9F0EC;
+  --portal-muted: #9BB0A7;
+  --portal-primary: #28A97F;
+  --portal-deep: #E9F0EC;
+  --portal-tint: #143328;
+  color-scheme: dark;
 }

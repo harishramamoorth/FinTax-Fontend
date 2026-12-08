@@ -24,13 +24,13 @@ import {
 import {
   checkClientDeletionWindow,
   deleteAccountingDriveFile,
-  driveFileContentUrl,
   getAccountingCsvExports,
   getAccountingDriveFiles,
   getDriveSyncStatus,
   uploadAccountingDriveFile,
   type DriveFile,
 } from '@/services/driveFiles';
+import { openProtectedFile } from '../api/portalApi';
 import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '@/features/fintax/shared/demoAuth';
 import { parseWarningIssues } from '@/services/paddleOcr';
@@ -293,11 +293,18 @@ export default function AccountingDriveFilesPanel({
 
   // Load all files from Drive once; switching categories filters in memory (0ms delay)
   const loadFiles = useCallback(async () => {
+    if (!clientFolder?.trim()) {
+      setAllFiles([]);
+      setCsvFiles([]);
+      setError('File storage is not configured for this client account.');
+      setLoading(false);
+      return;
+    }
     if (allFiles.length === 0) setLoading(true);
     setError('');
     try {
       const [result, csvResult, statusResult] = await Promise.all([
-        getAccountingDriveFiles(clientFolder, 'all'),
+        getAccountingDriveFiles(clientFolder, 'all', { allowLocalFallback: false }),
         clientFolder ? getAccountingCsvExports(clientFolder).catch(() => [] as DriveFile[]) : Promise.resolve([] as DriveFile[]),
         getDriveSyncStatus().catch(() => null),
       ]);
@@ -311,16 +318,8 @@ export default function AccountingDriveFilesPanel({
       if (statusResult) setDriveStatus(statusResult);
       onFilesChange?.(scopedFiles);
     } catch (reason) {
-      console.warn('Notice loading Drive files:', reason);
       const msg = reason instanceof Error ? reason.message : '';
-      if (
-        !msg.toLowerCase().includes('failed to fetch') &&
-        !msg.toLowerCase().includes('network') &&
-        !msg.toLowerCase().includes('abort') &&
-        !msg.toLowerCase().includes('connection refused')
-      ) {
-        setError(msg || 'Could not load files.');
-      }
+      setError(msg || 'Could not load client files from the live service.');
     } finally {
       setLoading(false);
     }
@@ -389,7 +388,9 @@ export default function AccountingDriveFilesPanel({
   const filteredAreaFiles = useMemo(() => {
     if (isActionOnly) {
       return allFiles.filter((f) => {
-        const match = allDemoDocs.find((d) => d.id === f.id || (d.name && d.name.toLowerCase() === f.filename.toLowerCase()));
+        const match = isAdmin
+          ? allDemoDocs.find((d) => d.id === f.id || (d.name && d.name.toLowerCase() === f.filename.toLowerCase()))
+          : undefined;
         return Boolean(f.warning) || (match && ['action_required', 'needs_information', 'rejected', 'password_required'].includes(match.status));
       });
     }
@@ -401,7 +402,7 @@ export default function AccountingDriveFilesPanel({
       if (activeAreaKey === 'correspondence') return c.includes('correspondence') || c.includes('letter');
       return c.includes('accounting') || (!c.includes('formation') && !c.includes('payroll') && !c.includes('correspondence'));
     });
-  }, [allFiles, isAll, isActionOnly, activeAreaKey, allDemoDocs]);
+  }, [allFiles, isAll, isActionOnly, activeAreaKey, allDemoDocs, isAdmin]);
 
   // Visible files filtered by Category, Document Type selection, and Search query
   const visibleFiles = useMemo(() => {
@@ -471,7 +472,9 @@ export default function AccountingDriveFilesPanel({
         file,
         clientFolder,
         activeAreaDef.backendCategory,
-        docTypeToUpload
+        docTypeToUpload,
+        undefined,
+        { allowLocalFallback: false, createDemoOcrRecord: isAdmin },
       );
 
       if (res.warning) {
@@ -480,9 +483,9 @@ export default function AccountingDriveFilesPanel({
         setNotice(`✅ "${file.name}" uploaded successfully as "${docTypeToUpload}".`);
       }
 
-      // Also mirror into local demoDocumentsStore so it shows in other views
-      try {
-        useDemoDocumentsStore.getState().addDocument({
+      if (isAdmin) {
+        try {
+          useDemoDocumentsStore.getState().addDocument({
           id: res.id,
           name: res.filename,
           sizeBytes: res.size_bytes,
@@ -507,9 +510,10 @@ export default function AccountingDriveFilesPanel({
             documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
             description: docTypeToUpload,
           },
-        } as any);
-      } catch (storeErr) {
-        console.warn('Could not mirror file to demo store:', storeErr);
+          } as any);
+        } catch (storeErr) {
+          console.warn('Could not mirror file to demo store:', storeErr);
+        }
       }
 
       await loadFiles();
@@ -539,7 +543,8 @@ export default function AccountingDriveFilesPanel({
         clientFolder,
         activeAreaDef.backendCategory,
         docTypeToUse,
-        { year: reuploadTargetFile.year, month: reuploadTargetFile.month ?? undefined }
+        { year: reuploadTargetFile.year, month: reuploadTargetFile.month ?? undefined },
+        { allowLocalFallback: false, createDemoOcrRecord: isAdmin }
       );
 
       // 2. Delete the old wrong file from Drive
@@ -551,10 +556,10 @@ export default function AccountingDriveFilesPanel({
 
       setNotice(`✅ "${oldFileName}" was replaced with "${newFile.name}" as "${docTypeToUse}".`);
 
-      // 3. Update store
-      try {
-        useDemoDocumentsStore.getState().deleteDocument(oldFileId);
-        useDemoDocumentsStore.getState().addDocument({
+      if (isAdmin) {
+        try {
+          useDemoDocumentsStore.getState().deleteDocument(oldFileId);
+          useDemoDocumentsStore.getState().addDocument({
           id: res.id,
           name: res.filename,
           sizeBytes: res.size_bytes,
@@ -579,9 +584,10 @@ export default function AccountingDriveFilesPanel({
             documentDate: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-01`,
             description: docTypeToUse,
           },
-        } as any);
-      } catch (storeErr) {
-        console.warn('Store update notice:', storeErr);
+          } as any);
+        } catch (storeErr) {
+          console.warn('Store update notice:', storeErr);
+        }
       }
 
       await loadFiles();
@@ -871,15 +877,16 @@ export default function AccountingDriveFilesPanel({
           </div>
           <div className="mt-2.5 flex flex-wrap gap-2">
             {csvFiles.slice(0, 6).map((csvFile) => (
-              <a
+              <button
                 key={csvFile.id}
-                href={driveFileContentUrl(csvFile.id, true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100/70 transition shadow-2xs"
+                type="button"
+                onClick={() => void openProtectedFile({ fileId: csvFile.id, filename: csvFile.filename, download: true })}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100/70 transition shadow-2xs cursor-pointer"
               >
                 <Download className="size-3.5 text-emerald-700" />
                 <span className="max-w-[220px] truncate">{csvFile.filename}</span>
                 <span className="text-[10px] text-emerald-700">({formatFileSize(csvFile.size_bytes)})</span>
-              </a>
+              </button>
             ))}
           </div>
         </div>
@@ -929,9 +936,11 @@ export default function AccountingDriveFilesPanel({
       ) : (
         <div className="divide-y divide-slate-100">
           {visibleFiles.map((file) => {
-            const matchingDemoDoc = allDemoDocs.find(
-              (d) => d.id === file.id || (d.name && d.name.toLowerCase() === file.filename.toLowerCase())
-            );
+            const matchingDemoDoc = isAdmin
+              ? allDemoDocs.find(
+                  (d) => d.id === file.id || (d.name && d.name.toLowerCase() === file.filename.toLowerCase())
+                )
+              : undefined;
             const hasActionRequired =
               Boolean(file.warning) ||
               Boolean(
@@ -1102,20 +1111,20 @@ export default function AccountingDriveFilesPanel({
                     </button>
                   )}
 
-                  <a
-                    href={driveFileContentUrl(file.id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  <button
+                    type="button"
+                    onClick={() => void openProtectedFile({ fileId: file.id, filename: file.filename, download: false })}
+                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
                   >
                     <Eye className="size-3.5" /> View
-                  </a>
-                  <a
-                    href={driveFileContentUrl(file.id, true)}
-                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openProtectedFile({ fileId: file.id, filename: file.filename, download: true })}
+                    className="inline-flex min-h-8 sm:min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
                   >
                     <Download className="size-3.5" /> Download
-                  </a>
+                  </button>
                   {(() => {
                     const deletionStatus = isAdmin ? { canDelete: true, isExpired: false, formattedRemaining: undefined } : checkClientDeletionWindow(file.uploaded_at);
                     if (deletionStatus.canDelete) {

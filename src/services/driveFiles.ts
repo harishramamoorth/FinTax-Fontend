@@ -161,11 +161,12 @@ async function readJson<T>(response: Response): Promise<T> {
 export async function getAccountingDriveFiles(
   clientFolder: string,
   category: string = 'Accounting',
-  options?: { includeClientDeleted?: boolean },
+  options?: { includeClientDeleted?: boolean; allowLocalFallback?: boolean },
 ): Promise<DriveFile[]> {
   const includeClientDeleted = Boolean(options?.includeClientDeleted);
+  const allowLocalFallback = options?.allowLocalFallback !== false;
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
-  const reqCacheKey = `${clientFolder || 'all'}:${category || 'all'}:${includeClientDeleted ? '1' : '0'}`;
+  const reqCacheKey = `${clientFolder || 'all'}:${category || 'all'}:${includeClientDeleted ? '1' : '0'}:${allowLocalFallback ? '1' : '0'}`;
 
   // In-flight deduplication: collapse simultaneous duplicate requests into one single network fetch
   if (inFlightFiles.has(reqCacheKey)) {
@@ -244,6 +245,7 @@ export async function getAccountingDriveFiles(
 
       return cleanFiles;
     } catch (err) {
+      if (!allowLocalFallback) throw err;
       // Backend offline / network error: return clean local client vault files
       const local = getStoredFiles();
       if (category && category !== 'all') {
@@ -269,7 +271,8 @@ export async function uploadAccountingDriveFile(
   clientFolder: string,
   category: string = 'Accounting',
   documentType?: string,
-  period?: { year?: number; month?: number }
+  period?: { year?: number; month?: number },
+  options?: { allowLocalFallback?: boolean; createDemoOcrRecord?: boolean },
 ): Promise<DriveFile> {
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
 
@@ -317,9 +320,9 @@ export async function uploadAccountingDriveFile(
         detail: { clientFolder, file: uploaded, action: 'upload' }
       }));
 
-      // Instantaneous PaddleOCR record creation & synchronization for the Admin OCR Records page
-      try {
-        const nowIso = new Date().toISOString();
+      if (options?.createDemoOcrRecord !== false) {
+        try {
+          const nowIso = new Date().toISOString();
         const baseName = uploaded.filename.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
         const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(uploaded.filename);
         const previewUrl = typeof URL !== 'undefined' ? URL.createObjectURL(file) : undefined;
@@ -356,15 +359,17 @@ export async function uploadAccountingDriveFile(
           ],
           entities,
         };
-        import('./paddleOcr').then((m) => {
-          ocrRecord.required_fields_status = m.validateRequiredFields(entities, uploaded.category);
-          m.saveLocalPaddleOcrRecord(ocrRecord);
-        }).catch(() => {});
-      } catch {}
+          import('./paddleOcr').then((m) => {
+            ocrRecord.required_fields_status = m.validateRequiredFields(entities, uploaded.category);
+            m.saveLocalPaddleOcrRecord(ocrRecord);
+          }).catch(() => {});
+        } catch {}
+      }
     }
 
     return uploaded;
   } catch (err) {
+    if (options?.allowLocalFallback === false) throw err;
     console.warn('Backend upload fallback (saving in client isolated vault):', err);
 
     // Offline / fallback client upload: store securely in local client vault
@@ -401,8 +406,9 @@ export async function uploadAccountingDriveFile(
         detail: { clientFolder, file: newDriveFile, action: 'upload' }
       }));
 
-      try {
-        const nowIso = new Date().toISOString();
+      if (options?.createDemoOcrRecord !== false) {
+        try {
+          const nowIso = new Date().toISOString();
         const baseName = newDriveFile.filename.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
         const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(newDriveFile.filename);
         const previewUrl = newDriveFile.content_url || (typeof URL !== 'undefined' ? URL.createObjectURL(file) : undefined);
@@ -437,8 +443,9 @@ export async function uploadAccountingDriveFile(
             currency: 'EUR',
           },
         };
-        import('./paddleOcr').then((m) => m.saveLocalPaddleOcrRecord(ocrRecord)).catch(() => {});
-      } catch {}
+          import('./paddleOcr').then((m) => m.saveLocalPaddleOcrRecord(ocrRecord)).catch(() => {});
+        } catch {}
+      }
     }
 
     return newDriveFile;

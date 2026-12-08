@@ -2,7 +2,6 @@ import { sampleFields, type DemoCategory, type DemoDocument, type DemoFields } f
 import { DEMO_CLIENTS, type DemoClientAccount } from './demoAccounts';
 import { folderPathForCategory, periodIdFor } from './storage/periods';
 import { readDemoSession } from './demoAuth';
-import safeStorage from '@/lib/safeStorage';
 
 export interface DemoTask {
   id: string;
@@ -344,107 +343,23 @@ export const CLIENT_DEMO_DOCUMENTS: DemoDocument[] = [
 
 export function clientProfileFor(email: string): ClientDemoProfile {
   const normEmail = (email || '').trim().toLowerCase();
+  const session = readDemoSession();
+  const matchesSession = session && (!normEmail || session.email?.trim().toLowerCase() === normEmail);
+  const company = matchesSession ? session.userName || '' : '';
+  const sessionEmail = matchesSession ? session.email : '';
 
-  // 1. Check active demo session if in browser
-  if (typeof window !== 'undefined') {
-    try {
-      const session = readDemoSession();
-      if (session && (session.email?.toLowerCase() === normEmail || session.userName?.toLowerCase() === normEmail || !normEmail)) {
-        const comp = session.userName || 'Muster GmbH';
-        const adv = session.advisorId || '7';
-        const firm = session.advisorFirm || (adv === '5' ? 'Advisor Firm 5' : 'FinTax Consulting');
-        return {
-          id: session.email || email,
-          name: comp,
-          company: comp,
-          email: session.email || email,
-          country: 'Germany',
-          currency: 'EUR',
-          advisorId: adv,
-          advisorFirm: firm,
-          registrationNumber: 'HRB 104822',
-          industry: 'Commercial and Consulting',
-          period: '2026',
-          payroll: { month: 'February 2026', employees: 2, gross: 8500, deductions: 1700, net: 6800 },
-          missingDocuments: [],
-          tasks: [],
-        };
-      }
-    } catch {}
-
-    // 2. Check admin client accounts in safeStorage
-    try {
-      const saved = safeStorage.getItem('fintax-admin-clients');
-      if (saved) {
-        const localClients = JSON.parse(saved) as any[];
-        const match = localClients.find(
-          (c) => (c.email || '').toLowerCase() === normEmail || (c.username || '').toLowerCase() === normEmail || (c.company || '').toLowerCase() === normEmail
-        );
-        if (match) {
-          const comp = match.company || match.name || match.username || 'Client';
-          return {
-            id: match.email || match.username,
-            name: comp,
-            company: comp,
-            email: match.email || `${match.username}@fintax.client`,
-            country: match.country || 'Germany',
-            currency: match.currency || 'EUR',
-            advisorId: match.advisorId || '7',
-            advisorFirm: match.advisorFirm || 'FinTax Consulting',
-            registrationNumber: match.client_folder || 'HRB 104822',
-            industry: 'Services',
-            period: '2026',
-            payroll: { month: '', employees: 0, gross: 0, deductions: 0, net: 0 },
-            missingDocuments: [],
-            tasks: [],
-          };
-        }
-      }
-    } catch {}
-  }
-
-  // 3. Match from DEMO_CLIENTS
-  const found = DEMO_CLIENTS.find(
-    (c) => c.email.toLowerCase() === normEmail || c.id.toLowerCase() === normEmail || c.name.toLowerCase() === normEmail || c.company.toLowerCase() === normEmail
-  );
-  if (found) {
-    const comp = found.company || found.name;
-    return {
-      id: found.email,
-      name: comp,
-      company: comp,
-      email: found.email,
-      country: found.country || 'Germany',
-      currency: found.currency || 'EUR',
-      advisorId: found.advisorId || '7',
-      advisorFirm: found.advisorFirm || 'FinTax Consulting',
-      registrationNumber: 'HRB 104822',
-      industry: 'Office & Consulting',
-      period: '2026',
-      payroll: { month: '', employees: 0, gross: 0, deductions: 0, net: 0 },
-      missingDocuments: [],
-      tasks: [],
-    };
-  }
-
-  // Fallback: derive company name from active session or email
-  const activeSess = readDemoSession();
-  const derivedName = activeSess?.userName || (normEmail ? normEmail.split('@')[0].replace(/[^a-zA-Z0-9]/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()) : 'Client Workspace');
-  const derivedEmail = activeSess?.email || email || 'client@fintax.client';
-  const derivedAdvisor = activeSess?.advisorId || '7';
-  const derivedFirm = activeSess?.advisorFirm || 'FinTax Consulting';
   return {
-    id: derivedEmail,
-    name: derivedName,
-    company: derivedName,
-    email: derivedEmail,
-    country: 'Germany',
-    currency: 'EUR',
-    advisorId: derivedAdvisor,
-    advisorFirm: derivedFirm,
-    registrationNumber: activeSess?.clientFolder || '',
-    industry: 'Business Services',
-    period: '2026',
+    id: sessionEmail || email,
+    name: company,
+    company,
+    email: sessionEmail || email,
+    country: matchesSession ? session.country || '' : '',
+    currency: matchesSession ? session.currency || '' : '',
+    advisorId: matchesSession ? session.advisorId || '' : '',
+    advisorFirm: matchesSession ? session.advisorFirm || '' : '',
+    registrationNumber: '',
+    industry: '',
+    period: '',
     payroll: { month: '', employees: 0, gross: 0, deductions: 0, net: 0 },
     missingDocuments: [],
     tasks: [],

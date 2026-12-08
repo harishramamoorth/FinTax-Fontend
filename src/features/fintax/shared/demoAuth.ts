@@ -11,6 +11,8 @@ export interface DemoSession {
   advisorId?: string;
   advisorFirm?: string;
   clientFolder?: string;
+  country?: string;
+  currency?: string;
   token?: string;
   privacyAccepted?: boolean;
 }
@@ -72,6 +74,8 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
           advisorId: backendRes.user.advisorId || advId,
           advisorFirm: backendRes.user.advisorFirm || 'FinTax Consulting',
           clientFolder: backendRes.user.clientFolder,
+          country: backendRes.user.country,
+          currency: backendRes.user.currency,
           token,
           privacyAccepted: true,
         };
@@ -167,6 +171,8 @@ export async function authenticateDemoUser(role: DemoRole, credentials: DemoCred
               advisorId: matchedAdv.advisorId || advId,
               advisorFirm: matchedAdv.advisorFirm || (matchedAdv.advisorId === '7' ? 'FinTax Consulting' : `Advisor Firm ${matchedAdv.advisorId}`),
               clientFolder: dedicatedFolder,
+              country: matchedAdv.country,
+              currency: matchedAdv.currency,
               token,
               privacyAccepted: true,
             };

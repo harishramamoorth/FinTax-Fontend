@@ -18,11 +18,15 @@ import {
   Bell,
   Check,
   Sparkles,
+  ShieldCheck,
+  Smartphone,
+  Download,
 } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import type { ClientDemoProfile } from '../../shared/clientDemoData';
 import { usePortalLanguage } from '../../shared/portalLanguage';
 import { t3 } from '../clientPageUtils';
+import { readClientCapabilities, saveClientCapabilities, readPortalItems } from '../../shared/portalSync';
 import safeStorage from '@/lib/safeStorage';
 
 interface ClientSettingsViewProps {
@@ -40,8 +44,8 @@ interface ClientSettingsViewProps {
 export default function ClientSettingsView({
   activeClient,
   activeClientEmail,
-  advisorFirm = 'FinTax Consulting',
-  advisorId = '5',
+  advisorFirm = '',
+  advisorId = '',
   onBack,
   onOpenHelp,
   darkMode,
@@ -49,6 +53,40 @@ export default function ClientSettingsView({
   onLanguageChange,
 }: ClientSettingsViewProps) {
   const { language, setLanguage } = usePortalLanguage();
+
+  const clientKey = activeClient.id || activeClientEmail;
+  const [caps, setCaps] = useState(() => readClientCapabilities(clientKey, { companyName: activeClient.company || activeClient.name }));
+  const [twoFaEnabled, setTwoFaEnabled] = useState(true);
+  const [dataExported, setDataExported] = useState(false);
+
+  const handleRoleSwitch = (nextRole: 'owner' | 'accounting') => {
+    const updated = saveClientCapabilities(clientKey, { userRole: nextRole });
+    setCaps(updated);
+  };
+
+  const handleDownloadMyData = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      account: {
+        company: caps.companyName,
+        clientNo: caps.kd,
+        role: caps.userRole,
+        advisor: caps.advisorName,
+      },
+      items: readPortalItems(clientKey, false),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fintax_client_${caps.kd}_data.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setDataExported(true);
+    setTimeout(() => setDataExported(false), 3000);
+  };
 
   // Internal theme toggle fallback if not provided via props
   const [localTheme, setLocalTheme] = useState<'light' | 'dark'>(() => {
@@ -80,11 +118,11 @@ export default function ClientSettingsView({
   const [remindersEnabled, setRemindersEnabled] = useState(true);
   const [statusUpdatesEnabled, setStatusUpdatesEnabled] = useState(true);
 
-  const clientCompanyName = activeClient.company || activeClient.name || 'FinTax Client';
-  const effectiveAdvisorFirm = advisorFirm || activeClient.advisorFirm || 'FinTax Consulting';
-  const effectiveAdvisorId = advisorId || activeClient.advisorId || '5';
-  const effectiveCountry = activeClient.country || 'Germany';
-  const effectiveCurrency = activeClient.currency || 'EUR (€)';
+  const clientCompanyName = activeClient.company || activeClient.name || 'Client workspace';
+  const effectiveAdvisorFirm = advisorFirm || activeClient.advisorFirm || 'Not provided';
+  const effectiveAdvisorId = advisorId || activeClient.advisorId || 'Not provided';
+  const effectiveCountry = activeClient.country || 'Not provided';
+  const effectiveCurrency = activeClient.currency || 'Not provided';
 
   return (
     <motion.div
@@ -386,7 +424,83 @@ export default function ClientSettingsView({
         </div>
       </div>
 
-      {/* 4. Designated Tax Advisor & Support Card */}
+      {/* 4. Security, Access Role & Data Export */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-2xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="size-4 text-[#0E7A5A]" />
+            <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-800">
+              {t3(language, 'Security, Role & Data Export', 'Sicherheit, Rolle & Datenexport', 'الأمان والدور وتصدير البيانات')}
+            </h3>
+          </div>
+          <span className="rounded-full bg-[#E4F4EE] px-2.5 py-0.5 text-[11px] font-bold text-[#0A6B4D]">
+            2FA {twoFaEnabled ? t3(language, 'Enabled', 'Aktiviert', 'مفعل') : t3(language, 'Off', 'Aus', 'معطل')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3.5 space-y-2">
+            <p className="text-xs font-bold text-slate-800">
+              {t3(language, 'Portal access role', 'Portal-Berechtigung', 'صلاحية الحساب')}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              {t3(
+                language,
+                'Owner sees all areas including Company details & Payslips. Accounting hides sensitive HR payslips & Company details.',
+                'Geschäftsführung sieht alle Bereiche inkl. Stammdaten & Lohnabrechnungen. Buchhaltung blendet sensible Lohndaten aus.',
+                'المالك يرى جميع الأقسام. المحاسبة تخفي قسائم الرواتب وبيانات الشركة الحساسة.',
+              )}
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              {(['owner', 'accounting'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => handleRoleSwitch(r)}
+                  className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                    caps.userRole === r
+                      ? 'border-[#0E7A5A] bg-[#E4F4EE] text-[#0A6B4D]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {r === 'owner' ? t3(language, 'Owner (Full)', 'Inhaber (Voll)', 'المالك (كامل)') : t3(language, 'Accounting', 'Buchhaltung', 'المحاسبة')}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                <Smartphone className="size-4 text-[#0E7A5A]" />
+                <span>{t3(language, 'Two-factor authentication & devices', '2-Faktor-Schutz & Geräte', 'التحقق بخطوتين والأجهزة')}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTwoFaEnabled((v) => !v)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                  twoFaEnabled ? 'bg-[#E4F4EE] text-[#0A6B4D]' : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {twoFaEnabled ? '2FA ON' : '2FA OFF'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              {t3(language, 'Active session: This browser · Encrypted token session', 'Aktive Sitzung: Dieser Browser · Geschützt', 'الجلسة النشطة: هذا المتصفح')}
+            </p>
+            <button
+              type="button"
+              onClick={handleDownloadMyData}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#0E7A5A] bg-white px-3 py-1.5 text-xs font-bold text-[#0E7A5A] hover:bg-[#E4F4EE] transition"
+            >
+              <Download className="size-3.5" />
+              <span>{dataExported ? t3(language, 'Exported!', 'Exportiert!', 'تم التصدير!') : t3(language, 'Download my data (JSON)', 'Meine Daten herunterladen', 'تنزيل بياناتي')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 5. Designated Tax Advisor & Support Card */}
       <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 border border-amber-200/80 text-amber-700 shadow-2xs">
