@@ -66,8 +66,11 @@ const IBAN_BANK_CODES: Record<string, { bank: string; bic?: string }> = {
   'AE:024': { bank: 'Dubai Islamic Bank (DIB)', bic: 'DUIBAEAD' },
 };
 
-export function formatIbanGroups(raw: string): string {
-  const clean = (raw || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+export function formatIbanGroups(raw: string, countryCode?: string): string {
+  let clean = (raw || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const prefix = (countryCode || clean.slice(0, 2)).toUpperCase();
+  const maxLen = IBAN_LENGTH_MAP[prefix] ?? 34;
+  clean = clean.slice(0, maxLen);
   return clean.replace(/(.{4})/g, '$1 ').trim();
 }
 

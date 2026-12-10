@@ -47,6 +47,10 @@ interface StatementUploadWizardProps {
   stmtType: 'bank' | 'cash';
   defaultMonth: string; // YYYY-MM
   uploadedBy?: string;
+  initialAccountId?: string;
+  initialIban?: string;
+  initialBankName?: string;
+  initialFile?: File;
   onCompleted?: (stmt: MoneyStatementItem) => void;
 }
 
@@ -67,11 +71,18 @@ export default function StatementUploadWizard({
   stmtType,
   defaultMonth,
   uploadedBy = '',
+  initialAccountId,
+  initialIban,
+  initialBankName,
+  initialFile,
   onCompleted,
 }: StatementUploadWizardProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [savedAccounts, setSavedAccounts] = useState<SavedBankAccount[]>([]);
+  const [accountsLoading, setAccountsLoading] = useState(true);
+  const [accountLoadError, setAccountLoadError] = useState<string | null>(null);
   const [showNewForm, setShowNewForm] = useState(false);
+  const [lockedSavedAccount, setLockedSavedAccount] = useState(false);
 
   // Step 1 fields
   const [country, setCountry] = useState<string>('DE');
@@ -96,7 +107,7 @@ export default function StatementUploadWizard({
   // Step 2 upload & duplicate
   const fileInputRef = useRef<HTMLInputElement>(null);
   const altCsvInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(() => initialFile || null);
   const [extracting, setExtracting] = useState(false);
   const [extractProgress, setExtractProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -125,8 +136,43 @@ export default function StatementUploadWizard({
     fetchSavedBankAccounts(clientFolder).then((list) => {
       setSavedAccounts(list);
       if (list.length === 0) setShowNewForm(true);
-    });
+    }).catch((error: unknown) => {
+      setAccountLoadError(error instanceof Error ? error.message : 'Failed to load saved accounts.');
+    }).finally(() => setAccountsLoading(false));
   }, [clientFolder]);
+
+  useEffect(() => {
+    if (stmtType === 'bank' && initialIban) {
+      const cleaned = initialIban.replace(/\s+/g, '').toUpperCase();
+      if (cleaned) {
+        setCountry(cleaned.slice(0, 2) || 'DE');
+        setIbanRaw(formatIbanGroups(cleaned, cleaned.slice(0, 2) || 'DE'));
+        const detected = detectBankFromIban(cleaned);
+        setBankName(initialBankName || detected?.bank || 'Bank');
+        if (detected?.bic) setBic(detected.bic);
+        setLockedSavedAccount(true);
+        setShowNewForm(false);
+        return;
+      }
+    }
+    if (!initialAccountId) return;
+    const account = savedAccounts.find((item) => item.id === initialAccountId && item.type === stmtType);
+    if (!account) return;
+    if (account.type === 'bank') {
+      setCountry(account.country || account.iban.slice(0, 2) || 'DE');
+      setIbanRaw(formatIbanGroups(account.iban, account.country || account.iban.slice(0, 2) || 'DE'));
+      setBankName(account.bank_name);
+      setBic(account.bic || '');
+      setAccountNo(account.account_no || '');
+      setCurrency(account.currency || 'EUR');
+    } else {
+      setCashMethod(account.cash_method || 'Petty cash box');
+      setCustodian(account.custodian || '');
+      setCurrency(account.currency || 'EUR');
+    }
+    setLockedSavedAccount(true);
+    setShowNewForm(false);
+  }, [initialAccountId, initialIban, initialBankName, savedAccounts, stmtType]);
 
   const allCurrencies = useMemo(() => getAllIsoCurrencies(), []);
   const filteredCurrencies = useMemo(() => {
@@ -163,6 +209,8 @@ export default function StatementUploadWizard({
   const effectiveCashMethod = cashMethod === 'Other' ? cashMethodOther.trim() : cashMethod.trim();
 
   const step1DisabledReason = useMemo(() => {
+    if (accountsLoading) return 'Loading saved accounts...';
+    if (accountLoadError) return accountLoadError;
     if (stmtType === 'bank') {
       if (!ibanCheck.valid) return ibanCheck.error || 'Enter a valid IBAN to continue.';
       if (!bankName.trim()) return 'Enter a bank name to continue.';
@@ -174,12 +222,12 @@ export default function StatementUploadWizard({
     if (openNum === null) return 'Enter a valid opening balance.';
     if (closeNum === null) return 'Enter a valid closing balance.';
     return null;
-  }, [stmtType, ibanCheck, bankName, effectiveCashMethod, custodian, periodFrom, periodTo, openNum, closeNum]);
+  }, [accountsLoading, accountLoadError, stmtType, ibanCheck, bankName, effectiveCashMethod, custodian, periodFrom, periodTo, openNum, closeNum]);
 
   const handleSelectSavedAccount = (acct: SavedBankAccount) => {
     if (acct.type === 'bank') {
       setCountry(acct.country || acct.iban.slice(0, 2) || 'DE');
-      setIbanRaw(formatIbanGroups(acct.iban));
+      setIbanRaw(formatIbanGroups(acct.iban, acct.country || acct.iban.slice(0, 2) || 'DE'));
       setBankName(acct.bank_name);
       setBic(acct.bic || '');
       setAccountNo(acct.account_no || '');
@@ -189,11 +237,17 @@ export default function StatementUploadWizard({
       setCustodian(acct.custodian || '');
       setCurrency(acct.currency || 'EUR');
     }
-    setShowNewForm(true);
+    setLockedSavedAccount(true);
+    setShowNewForm(false);
   };
 
   const handleIbanChange = (val: string) => {
-    const formatted = formatIbanGroups(val);
+    const cleanPrefix = val.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 2);
+    const activeCountry = IBAN_COUNTRIES.some((c) => c.code === cleanPrefix) ? cleanPrefix : country;
+    if (activeCountry !== country && IBAN_COUNTRIES.some((c) => c.code === cleanPrefix)) {
+      setCountry(activeCountry);
+    }
+    const formatted = formatIbanGroups(val, activeCountry);
     setIbanRaw(formatted);
     const detected = detectBankFromIban(formatted);
     if (detected) {
@@ -428,8 +482,13 @@ export default function StatementUploadWizard({
       {/* STEP 1: DETAILS */}
       {step === 1 && (
         <div className="space-y-5">
-          {/* Saved Accounts Card List */}
-          {savedAccounts.filter((a) => a.type === stmtType).length > 0 && (
+          {accountLoadError && (
+            <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800">
+              {accountLoadError}
+            </p>
+          )}
+          {/* Saved Accounts Card List (hidden when launched from inside a specific account) */}
+          {!initialIban && !initialAccountId && !accountsLoading && savedAccounts.filter((a) => a.type === stmtType).length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -442,6 +501,7 @@ export default function StatementUploadWizard({
                     setBankName(selectedCountrySpec.banks[0] || '');
                     setBic('');
                     setCustodian('');
+                    setLockedSavedAccount(false);
                     setShowNewForm(true);
                   }}
                   className="text-xs font-bold text-[#0B7F99] hover:underline flex items-center gap-1"
@@ -478,7 +538,31 @@ export default function StatementUploadWizard({
             </div>
           )}
 
-          {(showNewForm || savedAccounts.filter((a) => a.type === stmtType).length === 0) && (
+          {!accountsLoading && !accountLoadError && stmtType === 'bank' && savedAccounts.filter((a) => a.type === 'bank').length === 0 && !initialIban && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+              Add your bank account details (IBAN & Bank Name) below first — bank statements can only be uploaded into an account.
+            </div>
+          )}
+
+          {lockedSavedAccount && !showNewForm && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-emerald-900">
+                  {stmtType === 'bank'
+                    ? `${bankName} · ${maskIban(ibanRaw)} · ${currency}`
+                    : `${effectiveCashMethod} · ${custodian} · ${currency}`}
+                </p>
+                <p className="text-[11px] text-emerald-700">
+                  Account locked (saved accounts cannot be edited or deleted).
+                </p>
+              </div>
+              <span className="rounded-full bg-white border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                Locked ✓
+              </span>
+            </div>
+          )}
+
+          {!accountsLoading && !accountLoadError && !lockedSavedAccount && (showNewForm || savedAccounts.filter((a) => a.type === stmtType).length === 0) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {stmtType === 'bank' ? (
                 <>
@@ -515,11 +599,17 @@ export default function StatementUploadWizard({
 
                   {/* IBAN */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">IBAN * (mod-97 validated)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-slate-700">IBAN * (mod-97 validated)</label>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {ibanCheck.normalized.length}/{selectedCountrySpec.length}
+                      </span>
+                    </div>
                     <div className="relative">
                       <input
                         type="text"
                         value={ibanRaw}
+                        maxLength={selectedCountrySpec.length + Math.floor((selectedCountrySpec.length - 1) / 4)}
                         onChange={(e) => handleIbanChange(e.target.value)}
                         placeholder={selectedCountrySpec.placeholder}
                         className={`h-11 w-full rounded-xl border px-3 pr-9 font-mono text-base sm:text-sm ${
@@ -676,7 +766,11 @@ export default function StatementUploadWizard({
                   </div>
                 )}
               </div>
+            </div>
+          )}
 
+          {!accountsLoading && !accountLoadError && (showNewForm || lockedSavedAccount || savedAccounts.filter((a) => a.type === stmtType).length === 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Statement Period */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -750,18 +844,42 @@ export default function StatementUploadWizard({
             </div>
           )}
 
+          {selectedFile && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-sky-900 truncate">
+                Selected file: <strong>{selectedFile.name}</strong>
+              </span>
+              <span className="shrink-0 rounded-full bg-white border border-sky-200 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                Ready ✓
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <span className="text-xs font-medium text-amber-700">
-              {step1DisabledReason || 'Ready for Step 2: Upload your statement file.'}
+              {step1DisabledReason ||
+                (selectedFile
+                  ? `Ready to analyze ${selectedFile.name}.`
+                  : 'Ready for Step 2: Upload your statement file.')}
             </span>
             <Button
               size="md"
               variant="primary"
-              disabled={Boolean(step1DisabledReason)}
+              disabled={Boolean(step1DisabledReason) || extracting}
               icon={<ArrowRight className="size-4" />}
-              onClick={() => setStep(2)}
+              onClick={() => {
+                if (selectedFile) {
+                  void handleFileExtract(selectedFile);
+                } else {
+                  setStep(2);
+                }
+              }}
             >
-              Next: Upload File
+              {extracting
+                ? `Analyzing (${extractProgress}%)...`
+                : selectedFile
+                  ? 'Analyze & Review'
+                  : 'Next: Upload File'}
             </Button>
           </div>
         </div>
@@ -778,6 +896,23 @@ export default function StatementUploadWizard({
               Accepted: PDF, PNG, JPG, WEBP, CSV, MT940, CAMT.053 XML, XLSX
             </span>
           </div>
+
+          {selectedFile && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 p-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-900">Selected statement</p>
+                <p className="truncate text-xs text-slate-600">{selectedFile.name}</p>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={extracting}
+                onClick={() => void handleFileExtract(selectedFile)}
+              >
+                {extracting ? `Analyzing (${extractProgress}%)...` : 'Analyze statement'}
+              </Button>
+            </div>
+          )}
 
           <div
             onClick={() => fileInputRef.current?.click()}

@@ -240,8 +240,8 @@ export default function ClientDocumentHistoryPage({
               {showSensitive ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
               <span className="truncate">
                 {showSensitive
-                  ? portalText(portalLang, 'hideSensitive')
-                  : portalText(portalLang, 'showSensitive')}
+                  ? portalText(portalLang === 'fa' ? 'en' : portalLang, 'hideSensitive')
+                  : portalText(portalLang === 'fa' ? 'en' : portalLang, 'showSensitive')}
               </span>
             </button>
           </div>

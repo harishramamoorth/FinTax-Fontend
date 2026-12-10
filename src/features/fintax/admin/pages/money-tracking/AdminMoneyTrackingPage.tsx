@@ -28,12 +28,11 @@ import {
   bulkRequestMissingDocuments,
   decideSuggestedMatch,
   editTransactionRow,
+  downloadAdminMoneyExport,
   fetchAdminClientBookkeepingFile,
   fetchAdminClientBookkeepingRecords,
   fetchAdminClientMoneyDetail,
   fetchAdminMoneyClients,
-  getAdminMoneyExportUrl,
-  getAdminMoneyPdfExportUrl,
   manualMatchTransaction,
   markTransactionExplained,
   requestMissingDocumentForAlert,
@@ -219,6 +218,15 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       setClientBookkeepingError(err instanceof Error ? err.message : 'Failed to download client file.');
     } finally {
       setDownloadingClientFileId(null);
+    }
+  };
+
+  const downloadMoneyReport = async (format: 'xlsx' | 'pdf') => {
+    setError(null);
+    try {
+      await downloadAdminMoneyExport(selectedClientId, filterMonth, format);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download money report.');
     }
   };
 
@@ -684,22 +692,20 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             >
               Upload Statement
             </Button>
-            <a
-              href={getAdminMoneyExportUrl(selectedClientId, filterMonth)}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => void downloadMoneyReport('xlsx')}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
             >
               <FileSpreadsheet className="size-3.5" /> Excel (.xlsx)
-            </a>
-            <a
-              href={getAdminMoneyPdfExportUrl(selectedClientId, filterMonth)}
-              target="_blank"
-              rel="noreferrer"
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadMoneyReport('pdf')}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
             >
               <FileText className="size-3.5" /> PDF Report
-            </a>
+            </button>
             <Button
               size="sm"
               variant="outline"
@@ -883,7 +889,128 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
           {/* TAB 1: OVERVIEW */}
           {detailTab === 'overview' && (
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className="space-y-4">
+              {/* Bank vs Cash Breakdown + Reconciliation & Missing Value Breakdown */}
+              {(() => {
+                const cur = detail.statements[0]?.currency || 'EUR';
+                const bankStmtIds = new Set(detail.statements.filter((s) => s.type === 'bank').map((s) => s.id));
+                const cashStmtIds = new Set(detail.statements.filter((s) => s.type === 'cash').map((s) => s.id));
+                const bankTx = detail.transactions.filter((t) => bankStmtIds.has(t.statement_id));
+                const cashTx = detail.transactions.filter((t) => cashStmtIds.has(t.statement_id));
+
+                const sumIn = (txs: typeof detail.transactions) => txs.reduce((s, t) => s + Number(t.amount_in || 0), 0);
+                const sumOut = (txs: typeof detail.transactions) => txs.reduce((s, t) => s + Number(t.amount_out || 0), 0);
+
+                const bankIn = sumIn(bankTx);
+                const bankOut = sumOut(bankTx);
+                const cashIn = sumIn(cashTx);
+                const cashOut = sumOut(cashTx);
+
+                const bankMismatches = detail.statements.filter((s) => s.type === 'bank' && s.balance_status === 'mismatch').length;
+                const cashMismatches = detail.statements.filter((s) => s.type === 'cash' && s.balance_status === 'mismatch').length;
+
+                const statusGroups = ['matched', 'partial', 'unmatched', 'pending', 'explained'].map((st) => {
+                  const txs = detail.transactions.filter((t) => t.status === st);
+                  return {
+                    status: st,
+                    count: txs.length,
+                    totalOut: sumOut(txs),
+                    totalIn: sumIn(txs),
+                  };
+                }).filter((g) => g.count > 0);
+
+                return (
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <Panel className="p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900">Bank vs Cash Breakdown</h3>
+                        <span className="text-[11px] text-slate-500">Where money & mismatches are</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between font-bold text-slate-900">
+                            <span>Bank</span>
+                            {bankMismatches > 0 && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">
+                                {bankMismatches} diff
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">In:</span>
+                            <span className="font-mono font-bold text-emerald-700">+{formatMoneyLocale(bankIn, cur)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Out:</span>
+                            <span className="font-mono font-bold text-rose-700">-{formatMoneyLocale(bankOut, cur)}</span>
+                          </div>
+                          <div className="flex justify-between border-t border-slate-200 pt-1">
+                            <span className="text-slate-600 font-semibold">Net:</span>
+                            <span className="font-mono font-extrabold text-slate-900">{formatMoneyLocale(bankIn - bankOut, cur)}</span>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between font-bold text-slate-900">
+                            <span>Cash</span>
+                            {cashMismatches > 0 && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">
+                                {cashMismatches} diff
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">In:</span>
+                            <span className="font-mono font-bold text-emerald-700">+{formatMoneyLocale(cashIn, cur)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Out:</span>
+                            <span className="font-mono font-bold text-rose-700">-{formatMoneyLocale(cashOut, cur)}</span>
+                          </div>
+                          <div className="flex justify-between border-t border-slate-200 pt-1">
+                            <span className="text-slate-600 font-semibold">Net:</span>
+                            <span className="font-mono font-extrabold text-slate-900">{formatMoneyLocale(cashIn - cashOut, cur)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </Panel>
+
+                    <Panel className="p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900">Reconciliation & Missing Value Breakdown</h3>
+                        <button
+                          type="button"
+                          onClick={() => setDetailTab('transactions')}
+                          className="text-xs font-bold text-emerald-700 hover:underline"
+                        >
+                          Open ledger →
+                        </button>
+                      </div>
+                      <div className="space-y-2 text-xs">
+                        {statusGroups.map((g) => (
+                          <div key={g.status} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2">
+                            <div className="flex items-center gap-2">
+                              <span className="capitalize font-bold text-slate-800">{g.status}</span>
+                              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                {g.count} tx
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] space-x-3">
+                              <span className="text-emerald-700">+{formatMoneyLocale(g.totalIn, cur)}</span>
+                              <span className="text-rose-700">-{formatMoneyLocale(g.totalOut, cur)}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {statusGroups.length === 0 && (
+                          <div className="text-slate-500 py-4 text-center">No transactions recorded yet.</div>
+                        )}
+                      </div>
+                    </Panel>
+                  </div>
+                );
+              })()}
+
+              <div className="grid gap-4 lg:grid-cols-2">
               <Panel className="p-4 space-y-3">
                 <h3 className="text-sm font-bold text-slate-900">Monthly Money Flow (In vs Out)</h3>
                 {detail.monthly_flow.length === 0 ? (
@@ -944,6 +1071,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                 )}
               </Panel>
             </div>
+            </div>
           )}
 
           {/* TAB 2: STATEMENTS */}
@@ -981,6 +1109,46 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   </div>
                 </Panel>
               )}
+
+              {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
+              {(() => {
+                const moneyIn = detail.transactions
+                  .reduce((sum, t) => sum + Number(t.amount_in || 0), 0);
+                const moneyOut = detail.transactions
+                  .reduce((sum, t) => sum + Number(t.amount_out || 0), 0);
+                const remaining = moneyIn - moneyOut;
+                const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
+                const unmatchedCount = detail.transactions.filter((t) => t.status === 'unmatched').length;
+                const cur = detail.statements[0]?.currency || 'EUR';
+                return (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <Panel className="p-3.5 border-emerald-200 bg-emerald-50/50">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Money In</div>
+                      <div className="mt-1 text-lg font-extrabold font-mono text-emerald-900">
+                        +{formatMoneyLocale(moneyIn, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className="p-3.5 border-rose-200 bg-rose-50/50">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Money Out</div>
+                      <div className="mt-1 text-lg font-extrabold font-mono text-rose-900">
+                        -{formatMoneyLocale(moneyOut, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className="p-3.5 border-slate-200 bg-white">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Remaining (Net)</div>
+                      <div className={`mt-1 text-lg font-extrabold font-mono ${remaining >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
+                        {formatMoneyLocale(remaining, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className={`p-3.5 ${mismatchCount + unmatchedCount > 0 ? 'border-amber-300 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/40'}`}>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Mistakes / Unmatched</div>
+                      <div className="mt-1 text-sm font-extrabold text-slate-900">
+                        {mismatchCount} statement diff · {unmatchedCount} unmatched
+                      </div>
+                    </Panel>
+                  </div>
+                );
+              })()}
 
               <Panel className="overflow-hidden">
                 <div className="overflow-x-auto">
@@ -1040,7 +1208,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
           {detailTab === 'client_bookkeeping' && (
             <section className="space-y-3">
               <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950">
-                These are source entries and files submitted in the client bookkeeping area. They are shown for office review and are not yet part of the reconciliation ledger.
+                Client cash entries and bank/cash statements flow into the reconciliation ledger. Receipt files are available as matching documents; Z-reports and paper pages remain here for office review.
               </div>
               {clientBookkeepingError && (
                 <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800">
@@ -1058,13 +1226,16 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                     const group = record.data.document_group || '';
                     const amount = Number(record.data.amount);
                     const fileId = record.data.file_id;
+                    const isInLedger = ['bank_statement', 'cash_statement', 'receipt', 'cash_receipt', 'cash_entry'].includes(group);
                     const label = isAccount
                       ? `${record.data.bank_name || 'Bank account'} ···· ${record.data.last4 || '----'}`
                       : ({
                           bank_statement: 'Bank statement',
                           receipt: 'Bank receipt',
                           bank_month_submitted: 'Bank month submitted',
+                          cash_statement: 'Cash statement',
                           cash_entry: 'Cash entry',
+                          cash_month_submitted: 'Cash month submitted',
                           z_report: 'Cash Z-report',
                           cash_receipt: 'Cash receipt',
                           cash_book_page: 'Cash book page',
@@ -1077,16 +1248,21 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                             <span className="text-sm font-bold text-slate-900">{label}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                isAccount ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'
+                                isAccount
+                                  ? 'bg-slate-100 text-slate-700'
+                                  : isInLedger
+                                    ? 'bg-emerald-50 text-emerald-800'
+                                    : 'bg-amber-50 text-amber-800'
                               }`}
                             >
-                              {isAccount ? 'Account registered' : 'Awaiting reconciliation'}
+                              {isAccount ? 'Account registered' : isInLedger ? 'In Money Tracking' : 'Office review'}
                             </span>
                           </div>
                           <p className="mt-1 text-[11px] text-muted">
                             {record.data.period || new Date(record.created_at).toLocaleDateString()} · {record.data.drive_path || record.status}
                           </p>
                           {record.data.file_name && <p className="mt-1 truncate text-xs text-slate-700">{record.data.file_name}</p>}
+                          {record.data.description && <p className="mt-1 text-xs text-slate-700">{record.data.description}</p>}
                           {record.data.notes && <p className="mt-1 text-xs text-slate-600">{record.data.notes}</p>}
                         </div>
                         <div className="flex items-center gap-3">
@@ -1166,7 +1342,47 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   </div>
                 </Panel>
 
-                <Panel className="overflow-hidden">
+                {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
+              {(() => {
+                const moneyIn = detail.transactions
+                  .reduce((sum, t) => sum + Number(t.amount_in || 0), 0);
+                const moneyOut = detail.transactions
+                  .reduce((sum, t) => sum + Number(t.amount_out || 0), 0);
+                const remaining = moneyIn - moneyOut;
+                const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
+                const unmatchedCount = detail.transactions.filter((t) => t.status === 'unmatched').length;
+                const cur = detail.statements[0]?.currency || 'EUR';
+                return (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <Panel className="p-3.5 border-emerald-200 bg-emerald-50/50">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Money In</div>
+                      <div className="mt-1 text-lg font-extrabold font-mono text-emerald-900">
+                        +{formatMoneyLocale(moneyIn, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className="p-3.5 border-rose-200 bg-rose-50/50">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Money Out</div>
+                      <div className="mt-1 text-lg font-extrabold font-mono text-rose-900">
+                        -{formatMoneyLocale(moneyOut, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className="p-3.5 border-slate-200 bg-white">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Remaining (Net)</div>
+                      <div className={`mt-1 text-lg font-extrabold font-mono ${remaining >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
+                        {formatMoneyLocale(remaining, cur)}
+                      </div>
+                    </Panel>
+                    <Panel className={`p-3.5 ${mismatchCount + unmatchedCount > 0 ? 'border-amber-300 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/40'}`}>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Mistakes / Unmatched</div>
+                      <div className="mt-1 text-sm font-extrabold text-slate-900">
+                        {mismatchCount} statement diff · {unmatchedCount} unmatched
+                      </div>
+                    </Panel>
+                  </div>
+                );
+              })()}
+
+              <Panel className="overflow-hidden">
                   <div className="overflow-auto max-h-[520px]">
                     <table className="w-full text-left text-xs">
                       <thead className="sticky top-0 z-10 bg-slate-100 text-muted border-b hairline">
@@ -1582,6 +1798,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                 setNotice(`Uploaded ${stmt.filename} for ${companyLabel} (${stmt.balance_status}).`);
                 void loadClientDetail(selectedClientId);
                 void loadClients();
+                void loadClientBookkeeping(selectedClientId);
               }}
             />
           </div>

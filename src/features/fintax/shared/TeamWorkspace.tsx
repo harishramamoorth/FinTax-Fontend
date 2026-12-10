@@ -1,3 +1,4 @@
+import dynamic from 'next/dynamic';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { zipSync, strToU8 } from 'fflate';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -29,20 +30,20 @@ import MonthSubmissionsPanel from './MonthSubmissionsPanel';
 import { clientUploadsVisibleToStaff, demoClientIdentityById, documentsVisibleTo } from './storage/selectors';
 import { CLIENT_DOCUMENT_SECTIONS, documentsInClientSection, type ClientDocumentSectionId } from './clientDocumentSections';
 import fintaxLogo from './fintax-logo.png';
-import AdminClientsPage from '../admin/pages/clients/AdminClientsPage';
-import AdminCalendarPage from '../admin/pages/calendar/AdminCalendarPage';
-import AdminClientUploadsPage from '../admin/pages/received-from-app/client-uploads/AdminClientUploadsPage';
-import AdminCompanyDetailsPage from '../admin/pages/received-from-app/company-details/AdminCompanyDetailsPage';
-import AdminReviewQueuePage from '../admin/pages/received-from-app/review-queue/AdminReviewQueuePage';
-import AdminCorrespondencePage from '../admin/pages/received-from-app/correspondence/AdminCorrespondencePage';
-import AdminContractsPage from '../admin/pages/received-from-app/contracts/AdminContractsPage';
-import AdminBookkeepingPage from '../admin/pages/received-from-app/Bookkeeping/AdminBookkeepingPage';
-import AdminPayrollPage from '../admin/pages/received-from-app/payroll/AdminPayrollPage';
-import AdminAdministrationPage from '../admin/pages/administration/AdminAdministrationPage';
-import AdminMoneyTrackingPage from '../admin/pages/money-tracking/AdminMoneyTrackingPage';
-import AdminOverviewDashboard from '../admin/pages/overview/AdminOverviewDashboard';
+const AdminClientsPage = dynamic(() => import('../admin/pages/clients/AdminClientsPage'), { ssr: false });
+const AdminCalendarPage = dynamic(() => import('../admin/pages/calendar/AdminCalendarPage'), { ssr: false });
+const AdminClientUploadsPage = dynamic(() => import('../admin/pages/received-from-app/client-uploads/AdminClientUploadsPage'), { ssr: false });
+const AdminCompanyDetailsPage = dynamic(() => import('../admin/pages/received-from-app/company-details/AdminCompanyDetailsPage'), { ssr: false });
+const AdminReviewQueuePage = dynamic(() => import('../admin/pages/received-from-app/review-queue/AdminReviewQueuePage'), { ssr: false });
+const AdminCorrespondencePage = dynamic(() => import('../admin/pages/received-from-app/correspondence/AdminCorrespondencePage'), { ssr: false });
+const AdminContractsPage = dynamic(() => import('../admin/pages/received-from-app/contracts/AdminContractsPage'), { ssr: false });
+const AdminBookkeepingPage = dynamic(() => import('../admin/pages/received-from-app/Bookkeeping/AdminBookkeepingPage'), { ssr: false });
+const AdminPayrollPage = dynamic(() => import('../admin/pages/received-from-app/payroll/AdminPayrollPage'), { ssr: false });
+const AdminAdministrationPage = dynamic(() => import('../admin/pages/administration/AdminAdministrationPage'), { ssr: false });
+const AdminMoneyTrackingPage = dynamic(() => import('../admin/pages/money-tracking/AdminMoneyTrackingPage'), { ssr: false });
+const AdminOverviewDashboard = dynamic(() => import('../admin/pages/overview/AdminOverviewDashboard'), { ssr: false });
 import { AdminAppItemsPanel, AdminScreenDescriptionBanner } from '../admin/components/KanzleiAdminModules';
-import AdminTasksPage from '../admin/pages/tasks/AdminTasksPage';
+const AdminTasksPage = dynamic(() => import('../admin/pages/tasks/AdminTasksPage'), { ssr: false });
 import { computeOverdueTodoCount, subscribeTodosStore } from './kanzleiTodos';
 import safeStorage from '@/lib/safeStorage';
 import {
@@ -5278,9 +5279,17 @@ function PaddleOcrPanel({
           >
             <option value="all">All categories</option>
             <option value="Accounting">Accounting</option>
+            <option value="Bookkeeping">Bookkeeping</option>
+            <option value="Bank">Bank</option>
+            <option value="Cash">Cash</option>
             <option value="Payroll">Payroll</option>
-            <option value="Formation">Formation</option>
+            <option value="Company details">Company details</option>
+            <option value="Contracts">Contracts</option>
             <option value="Correspondence">Correspondence</option>
+            <option value="Invoices from FinTax">Invoices from FinTax</option>
+            <option value="Formation">Formation</option>
+            <option value="Appointments">Appointments</option>
+            <option value="General">General</option>
           </select>
 
           {/* Status Filter */}
@@ -5293,6 +5302,60 @@ function PaddleOcrPanel({
             <option value="verified">✓ 4/4 Verified ({verifiedCount})</option>
             <option value="reupload">⚠️ Needs Re-upload ({reuploadCount})</option>
           </select>
+        </div>
+
+        {/* Quick Category-wise & Client-wise Pills */}
+        <div className="flex flex-wrap items-center gap-1.5 px-5 py-2.5 border-b hairline bg-slate-50/50">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">Category:</span>
+          {['all', ...Array.from(new Set(records.map((r) => r.category).filter(Boolean)))].map((cat) => {
+            const count = cat === 'all' ? records.length : records.filter((r) => r.category === cat).length;
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                  category === cat
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {cat === 'all' ? 'All' : cat} ({count})
+              </button>
+            );
+          })}
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 ml-2 mr-1">Client:</span>
+          <button
+            type="button"
+            onClick={() => setSelectedClient('all')}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+              selectedClient === 'all'
+                ? 'bg-emerald-700 text-white'
+                : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+            }`}
+          >
+            All ({records.length})
+          </button>
+          {realClients.map((c) => {
+            const folder = (c as any).client_folder || c.id;
+            const comp = (c as any).company || c.name;
+            const count = records.filter((r) => r.client_folder?.toLowerCase() === folder?.toLowerCase()).length;
+            if (count === 0) return null;
+            return (
+              <button
+                key={folder}
+                type="button"
+                onClick={() => setSelectedClient(folder)}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                  selectedClient === folder
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                {comp} ({count})
+              </button>
+            );
+          })}
         </div>
 
         {/* VIEW MODE 1: DIRECT SIDE-BY-SIDE SPLIT WORKSPACE */}

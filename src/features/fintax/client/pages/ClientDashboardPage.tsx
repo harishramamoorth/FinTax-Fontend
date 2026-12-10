@@ -1,46 +1,58 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  AlertTriangle,
-  ArrowUpRight,
+  CalendarClock,
+  Upload,
   Calendar,
-  Download,
-  FileCheck2,
-  FileText,
-  Home,
-  LayoutGrid,
-  RefreshCw,
+  Clock,
   Sparkles,
-  UploadCloud,
   X,
+  Download,
+  FileText,
 } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import {
+  checkClientDeletionWindow,
+  deleteAccountingDriveFile,
   getAccountingDriveFiles,
+  uploadAccountingDriveFile,
+  getBackendBaseUrl,
   type DriveFile,
 } from '@/services/driveFiles';
 import { ensureLiveEventsConnected } from '@/services/liveEvents';
 import type { AssistantLanguage } from '../domain/clientAssistant';
-import type { DemoDocument } from '../../shared/demoWorkflow';
+import type { DemoCategory, DemoDocument } from '../../shared/demoWorkflow';
 import type { MonthlyPeriod } from '../../shared/storage/models';
 import type { ClientProfile } from '../domain/clientProfile';
-import { mapDriveFilesToClientDocuments } from '../domain/clientDocuments';
 import { t3 } from '../clientPageUtils';
 import { usePortalLanguage } from '../../shared/portalLanguage';
-import ClientMonthlyDashboard from '../components/ClientMonthlyDashboard';
-import ClientSettingsView from '../components/ClientSettingsView';
-import ClientHelpBot from '../components/ClientHelpBot';
-import KanzleiClientPortal, { type ClientPortalAreaKey } from '../components/KanzleiClientPortal';
-import ClientHomeDashboard from '../components/portal/ClientHomeDashboard';
-import ClientMessagesPage from './ClientMessagesPage';
+const ClientMonthlyDashboard = dynamic(() => import('../components/ClientMonthlyDashboard'), { ssr: false });
+const ClientUploadInterface = dynamic(() => import('../components/ClientUploadInterface'), { ssr: false });
+import type { UploadAreaId } from '../components/portal/types';
+const ClientDocumentHistoryPage = dynamic(() => import('./ClientDocumentHistoryPage'), { ssr: false });
+import type { ClientDocumentFilter } from './ClientDocumentHistoryPage';
+const ClientCorrectionModal = dynamic(() => import('../components/ClientCorrectionModal'), { ssr: false });
+const ClientSettingsView = dynamic(() => import('../components/ClientSettingsView'), { ssr: false });
+const KanzleiClientPortal = dynamic(() => import('../components/KanzleiClientPortal'), { ssr: false });
+import type { ClientPortalAreaKey } from '../components/KanzleiClientPortal';
+const ClientHomeDashboard = dynamic(() => import('../components/portal/ClientHomeDashboard'), { ssr: false });
+const ClientMessagesPage = dynamic(() => import('./ClientMessagesPage'), { ssr: false });
 import { usePortalSync } from '../api/portalSync';
+import { type CategoryCounts } from '../components/AccountingDriveFilesPanel';
+import { useDemoDocumentsStore } from '@/stores/demoDocumentsStore';
 import { readDemoSession } from '../../shared/demoAuth';
+import safeStorage from '@/lib/safeStorage';
+
+function inferDocumentType(file: DriveFile): string {
+  return file.document_type || file.category || 'other';
+}
 
 type DocumentFilter = 'all' | 'processing' | 'attention' | 'approved';
 export type ClientArea = 'formation' | 'payroll' | 'accounting' | 'correspondence';
-export type ClientDashboardTab = 'months' | 'areas' | 'tasks' | 'settings';
+export type ClientDashboardTab = 'months' | 'areas' | 'upload' | 'documents' | 'tasks' | 'settings';
 
 export const AREA_DOCUMENT_TYPES: Record<string, string[]> = {
   formation: [
@@ -61,6 +73,12 @@ export const AREA_DOCUMENT_TYPES: Record<string, string[]> = {
     'Allowances & Deductions',
     'WPS / SIF Files',
     'Final Settlement',
+    'Immediate notification (Sofortmeldung)',
+    'New employee',
+    'Sick notes',
+    'Timesheets',
+    'Pay / hours change',
+    'Employee leaving',
     'Others',
   ],
   accounting: ['Bank statements', 'Cash Statement'],
@@ -88,6 +106,8 @@ interface ClientDashboardPageProps {
   storageError?: string | null;
   documentFilter?: DocumentFilter;
   onDocumentFilterChange?: (filter: DocumentFilter) => void;
+  onOpenDocuments?: () => void;
+  onOpenUpload?: (area?: ClientArea, category?: DemoCategory) => void;
   onSelectPeriod?: (periodId: string) => void;
   onSetNotApplicable?: (
     periodId: string,
@@ -98,6 +118,8 @@ interface ClientDashboardPageProps {
   ) => void;
   onFinishPeriod?: () => void;
   onRespondToRequest?: (documentId: string, response: string) => void;
+  onUploadReplacement?: (document: DemoDocument) => void;
+  onUploadForRequest?: (document: DemoDocument) => void;
   clientFolder?: string;
   darkMode?: boolean;
   onToggleTheme?: () => void;
@@ -108,9 +130,10 @@ interface ClientDashboardPageProps {
 export default function ClientDashboardPage({
   activeClient,
   activeClientEmail,
-  advisorFirm = '',
-  advisorId = '',
+  advisorFirm = 'FinTax Consulting',
+  advisorId = '7',
   clientFolder,
+  documents: allDocuments,
   clientPeriods = [],
   activePeriod,
   onSelectPeriod,
@@ -120,7 +143,6 @@ export default function ClientDashboardPage({
   greeting,
   activeTab: activeTabProp,
   homeNavigationSignal = 0,
-  helpBotOpenSignal = 0,
   onTabChange: onTabChangeProp,
   darkMode,
   onToggleTheme,
@@ -129,23 +151,30 @@ export default function ClientDashboardPage({
 }: ClientDashboardPageProps) {
   const session = typeof window !== 'undefined' ? readDemoSession() : null;
   const resolvedClientFolder = useMemo(() => {
-    if (clientFolder?.trim()) return clientFolder.trim();
-    if (session?.clientFolder?.trim()) return session.clientFolder.trim();
-    return '';
-  }, [clientFolder, session]);
+    if (clientFolder && clientFolder.trim()) return clientFolder.trim();
+    if (session?.clientFolder && session.clientFolder.trim()) return session.clientFolder.trim();
 
-  const portalLang =
-    usePortalLanguage((state) => state.language) || (language as AssistantLanguage) || 'en';
+    if (session?.role === 'client') {
+      const adv = (session.advisorId || advisorId || '07').replace(/^0+/, '').padStart(2, '0');
+      const normEmail = (activeClientEmail || session.email || '').toLowerCase().trim();
+      const normUser = (session.userName || activeClient.name || activeClient.company || 'client')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_');
+      if (
+        normEmail === 'client@fintax.demo' ||
+        normUser.includes('muster') ||
+        normUser.includes('haris')
+      ) {
+        return '07_002_haris';
+      }
+      return `${adv}_005_${normUser}`;
+    }
 
-  // Navigation State
+    return process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
+  }, [clientFolder, session, advisorId, activeClientEmail, activeClient]);
+
   const [internalTab, setInternalTab] = useState<ClientDashboardTab>('months');
   const activeTab = activeTabProp === 'areas' ? 'months' : activeTabProp ?? internalTab;
-  const [dashboardView, setDashboardView] = useState<'home' | 'portal' | 'monthly'>('home');
-  const [portalArea, setPortalArea] = useState<ClientPortalAreaKey | null>(null);
-  const [portalSubAction, setPortalSubAction] = useState<string | null>(null);
-  const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-
   const handleTabChange = (tab: ClientDashboardTab) => {
     setInternalTab(tab);
     onTabChangeProp?.(tab);
@@ -157,11 +186,23 @@ export default function ClientDashboardPage({
     }
   }, [activeTabProp]);
 
+  const [dashboardView, setDashboardView] = useState<'home' | 'areas' | 'monthly'>('home');
+  const [portalArea, setPortalArea] = useState<ClientPortalAreaKey | null>(null);
+  const [portalSubAction, setPortalSubAction] = useState<string | null>(null);
+  const [selectedUploadArea, setSelectedUploadArea] = useState<UploadAreaId>('accounting');
+
+  // Document history filter & search state (for ClientDocumentHistoryPage)
+  const [docHistoryFilter, setDocHistoryFilter] = useState<ClientDocumentFilter>('all');
+  const [docHistorySearch, setDocHistorySearch] = useState('');
+  const [docFolderFilter, setDocFolderFilter] = useState('all');
+  const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
+
   useEffect(() => {
-    if (activeTabProp !== 'areas') return;
-    setDashboardView('portal');
-    setPortalArea(null);
-    setPortalSubAction(null);
+    if (activeTabProp === 'areas') {
+      setDashboardView('areas');
+      setPortalArea(null);
+      setPortalSubAction(null);
+    }
   }, [activeTabProp]);
 
   useEffect(() => {
@@ -171,11 +212,26 @@ export default function ClientDashboardPage({
     setPortalSubAction(null);
   }, [homeNavigationSignal]);
 
-  const portalSync = usePortalSync(resolvedClientFolder || activeClientEmail, {
-    companyName: activeClient?.company || activeClient?.name || '',
-    contactName: activeClient?.name || '',
-    kd: 0,
+  const portalSync = usePortalSync(resolvedClientFolder, {
+    companyName: activeClient?.company || activeClient?.name || 'Muster Gastro GmbH',
+    contactName: activeClient?.name || 'Client',
+    kd: Number((resolvedClientFolder || '').match(/\d+/)?.[0]) || 750,
   });
+
+  const updateDocument = useDemoDocumentsStore((state) => state.updateDocument);
+  const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
+  const [replacementNotice, setReplacementNotice] = useState<string | null>(null);
+  const portalLang =
+    usePortalLanguage((state) => state.language) || (language as AssistantLanguage) || 'en';
+  const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
+
+  const openTasks =
+    activePeriod?.checklist.filter((item) => item.required && item.state === 'missing') ?? [];
+  const checklistSummary = !activePeriod
+    ? t3(portalLang, 'No active period', 'Keine aktive Periode', 'لا توجد فترة نشطة')
+    : openTasks.length
+      ? `${openTasks.length} ${t3(portalLang, 'checklist items to finish', 'Punkte auf der Checkliste offen', 'عناصر متبقية في القائمة')}`
+      : t3(portalLang, 'Checklist complete', 'Checkliste vollständig', 'اكتملت القائمة');
 
   const selectedPeriodDate = activePeriod
     ? new Date(activePeriod.year, activePeriod.month - 1, 1)
@@ -188,74 +244,69 @@ export default function ClientDashboardPage({
   const clientCompanyName =
     session?.userName || activeClient.company || activeClient.name || 'Client Workspace';
 
-  // Live Drive / Vault Files Sync
-  const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>([]);
-  const [liveVaultReady, setLiveVaultReady] = useState(false);
-  const [vaultLoadError, setVaultLoadError] = useState<string | null>(null);
+  const [liveVaultFiles, setLiveVaultFiles] = useState<DriveFile[]>(() => {
+    try {
+      const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
+      const raw = safeStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DriveFile[];
+        return parsed.filter((f) => !f.is_csv);
+      }
+    } catch { }
+    return [];
+  });
 
-  const triggerManualSync = () => {
+  const [liveVaultReady, setLiveVaultReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      const key = `fintax-drive-files-${resolvedClientFolder || 'default'}`;
+      const raw = safeStorage.getItem(key);
+      if (raw) {
+        const files: DriveFile[] = JSON.parse(raw);
+        const cleaned = files.filter((f) => !f.is_csv);
+        if (cleaned.length !== files.length) {
+          safeStorage.setItem(key, JSON.stringify(cleaned));
+          setLiveVaultFiles(cleaned);
+        }
+      }
+    } catch { }
+  }, [resolvedClientFolder]);
+
+  const refreshVault = async () => {
     if (!resolvedClientFolder) return;
-    setIsRefreshing(true);
-    getAccountingDriveFiles(resolvedClientFolder, 'all', { allowLocalFallback: false })
-      .then((files) => {
-        if (files) setLiveVaultFiles(files);
-        portalSync.refresh?.();
-      })
-      .finally(() => setTimeout(() => setIsRefreshing(false), 450));
+    const files = await getAccountingDriveFiles(resolvedClientFolder, 'all');
+    if (files) {
+      setLiveVaultFiles(files);
+      setLiveVaultReady(true);
+    }
   };
 
   useEffect(() => {
     let active = true;
     const fetchVault = () => {
-      if (!resolvedClientFolder) {
-        setLiveVaultFiles([]);
-        setVaultLoadError(
-          t3(
-            portalLang,
-            'File storage is not configured for this client account.',
-            'Dateispeicher ist für dieses Mandantenkonto nicht konfiguriert.',
-            'لم يتم إعداد مساحة تخزين الملفات لهذا الحساب.',
-          ),
-        );
-        setLiveVaultReady(true);
-        return;
+      if (resolvedClientFolder) {
+        getAccountingDriveFiles(resolvedClientFolder, 'all')
+          .then((files) => {
+            if (active && files) {
+              setLiveVaultFiles(files);
+              setLiveVaultReady(true);
+            }
+          })
+          .catch(() => {
+            if (active) setLiveVaultReady(true);
+          });
       }
-      setLiveVaultReady(false);
-      setVaultLoadError(null);
-      getAccountingDriveFiles(resolvedClientFolder, 'all', { allowLocalFallback: false })
-        .then((files) => {
-          if (active && files) {
-            setLiveVaultFiles(files);
-            setLiveVaultReady(true);
-          }
-        })
-        .catch((error: unknown) => {
-          if (!active) return;
-          setLiveVaultFiles([]);
-          setVaultLoadError(error instanceof Error ? error.message : 'Could not load client files.');
-          setLiveVaultReady(true);
-        });
     };
 
     ensureLiveEventsConnected();
     fetchVault();
 
     const handleFilesChanged = (e: Event) => {
-      const customEvt = e as CustomEvent<{
-        clientFolder?: string;
-        action?: string;
-        file?: DriveFile;
-      }>;
-      const detail = customEvt.detail;
-      if (detail?.clientFolder && detail.clientFolder !== resolvedClientFolder) return;
-      const uploadedFile = detail?.action === 'upload' ? detail.file : undefined;
-      if (uploadedFile) {
-        setLiveVaultFiles((current) => [
-          uploadedFile,
-          ...current.filter((file) => file.id !== uploadedFile.id),
-        ]);
+      const customEvt = e as CustomEvent;
+      if (!customEvt.detail?.clientFolder || customEvt.detail.clientFolder === resolvedClientFolder) {
+        fetchVault();
       }
-      fetchVault();
     };
 
     window.addEventListener('fintax-drive-files-changed', handleFilesChanged);
@@ -263,9 +314,9 @@ export default function ClientDashboardPage({
       active = false;
       window.removeEventListener('fintax-drive-files-changed', handleFilesChanged);
     };
-  }, [resolvedClientFolder, portalLang]);
+  }, [resolvedClientFolder]);
 
-  // Safety polling every 30s while files are in OCR/pipeline processing
+  // Safety fallback poll every 30s while files are processing
   useEffect(() => {
     const hasActiveProcessing = liveVaultFiles.some((f) =>
       ['unprocessed', 'extracted', 'mapped'].includes(f.pipeline_status || ''),
@@ -273,20 +324,11 @@ export default function ClientDashboardPage({
     if (!hasActiveProcessing || !resolvedClientFolder) return;
     let active = true;
     const timer = window.setInterval(() => {
-      getAccountingDriveFiles(resolvedClientFolder, 'all', { allowLocalFallback: false })
+      getAccountingDriveFiles(resolvedClientFolder, 'all')
         .then((files) => {
-          if (active && files) {
-            setLiveVaultFiles(files);
-            setVaultLoadError(null);
-          }
+          if (active && files) setLiveVaultFiles(files);
         })
-        .catch((error: unknown) => {
-          if (active) {
-            setVaultLoadError(
-              error instanceof Error ? error.message : 'Could not refresh client files.',
-            );
-          }
-        });
+        .catch(() => null);
     }, 30000);
     return () => {
       active = false;
@@ -294,13 +336,179 @@ export default function ClientDashboardPage({
     };
   }, [liveVaultFiles, resolvedClientFolder]);
 
-  // Map & deduplicate live Vault files
-  const syncedClientDocs = useMemo(
-    () => mapDriveFilesToClientDocuments(liveVaultFiles, activeClientEmail),
-    [liveVaultFiles, activeClientEmail],
-  );
+  const clientDocs = useMemo(() => {
+    const normEmail = (activeClientEmail || session?.email || '').toLowerCase().trim();
+    const normUser = (activeClient.company || activeClient.name || session?.userName || '')
+      .toLowerCase()
+      .trim();
+    const normFolder = (resolvedClientFolder || session?.clientFolder || '').toLowerCase().trim();
+    return allDocuments.filter((d) => {
+      if (!d.clientId) return false;
+      const docOwner = d.clientId.toLowerCase().trim();
+      return (
+        docOwner === normEmail ||
+        (normUser && docOwner === normUser) ||
+        (normFolder && docOwner === normFolder)
+      );
+    });
+  }, [allDocuments, activeClientEmail, session, activeClient, resolvedClientFolder]);
 
-  // Checklist rows synced with activePeriod or live vault documents
+  // Synchronize & deduplicate documents with live Vault files
+  const syncedClientDocs = useMemo(() => {
+    const deduplicate = (docs: DemoDocument[]): DemoDocument[] => {
+      const seen = new Map<string, DemoDocument>();
+      for (const doc of docs) {
+        const key = (doc.name || '').trim().toLowerCase();
+        if (!seen.has(key)) {
+          seen.set(key, doc);
+        } else {
+          const existing = seen.get(key)!;
+          const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const docTime = new Date(doc.updatedAt || doc.createdAt || 0).getTime();
+          if (docTime > existingTime) {
+            seen.set(key, doc);
+          }
+        }
+      }
+      return Array.from(seen.values());
+    };
+
+    if (liveVaultFiles.length > 0) {
+      const mapped: DemoDocument[] = liveVaultFiles.map((file) => {
+        const catLower = (file.category || '').toLowerCase();
+        const isContract = ['contract', 'lease', 'loan', 'rent', 'vertrag', 'miet'].some((term) =>
+          catLower.includes(term),
+        );
+        const area: ClientArea =
+          catLower.includes('formation') || catLower.includes('company')
+            ? 'formation'
+            : catLower.includes('payroll')
+              ? 'payroll'
+              : catLower.includes('correspondence') || catLower.includes('letter')
+                ? 'correspondence'
+                : 'accounting';
+
+        const inferredCat: DemoCategory = isContract
+          ? 'contract'
+          : area === 'formation'
+            ? 'company_formation'
+            : area === 'payroll'
+              ? 'payroll'
+              : area === 'correspondence'
+                ? 'correspondence'
+                : 'bank_statement';
+
+        const docType = inferDocumentType(file);
+        const matchDoc = clientDocs.find(
+          (d) =>
+            !d.sample &&
+            (d.id === file.id || d.name.toLowerCase() === file.filename.toLowerCase()),
+        );
+
+        return {
+          id: file.id,
+          name: file.filename,
+          clientId: activeClientEmail,
+          periodId: `${activeClientEmail}:${file.year}-${String(file.month || 1).padStart(2, '0')}`,
+          category: inferredCat,
+          area,
+          documentType: docType,
+          sizeBytes: file.size_bytes,
+          mimeType: file.mime_type || 'application/pdf',
+          uploadedAt: file.uploaded_at,
+          createdAt: file.uploaded_at,
+          updatedAt: file.uploaded_at,
+          status: file.warning
+            ? ('action_required' as const)
+            : file.is_csv ||
+              file.pipeline_status === 'ready_for_export' ||
+              file.pipeline_status === 'exported'
+              ? ('approved' as const)
+              : file.pipeline_status === 'needs_review'
+                ? ('review' as const)
+                : matchDoc?.status || ('processing' as const),
+          workflowStage: file.warning
+            ? ('staff_review' as const)
+            : file.is_csv ||
+              file.pipeline_status === 'ready_for_export' ||
+              file.pipeline_status === 'exported'
+              ? ('completed' as const)
+              : file.pipeline_status === 'needs_review'
+                ? ('staff_review' as const)
+                : file.pipeline_status === 'extracted' || file.pipeline_status === 'mapped'
+                  ? ('checks' as const)
+                  : matchDoc?.workflowStage || ('extraction' as const),
+          clientSaved: true,
+          sample: false,
+          confidence: matchDoc?.confidence ?? 0.95,
+          note: file.warning ? `Action needed: ${file.warning}` : docType,
+          validationWarnings: file.warning ? [file.warning] : matchDoc?.validationWarnings || [],
+          clientRequest: file.warning
+            ? { reason: file.warning, createdAt: file.uploaded_at }
+            : matchDoc?.clientRequest,
+          contentUrl:
+            file.content_url ||
+            (file.id ? `${getBackendBaseUrl()}/api/files/${file.id}/content` : undefined),
+          fields: {
+            documentDate:
+              matchDoc?.fields?.documentDate ||
+              `${file.year}-${String(file.month || 1).padStart(2, '0')}-01`,
+            reference:
+              matchDoc?.fields?.reference ||
+              (file.id.startsWith('doc_') ? `#${file.id.slice(4, 12)}` : `#${file.id.slice(0, 8)}`),
+            grossAmount: matchDoc?.fields?.grossAmount || '',
+            vatRate: matchDoc?.fields?.vatRate || '',
+            vatAmount: matchDoc?.fields?.vatAmount || '',
+            netAmount: matchDoc?.fields?.netAmount || '',
+            counterparty: matchDoc?.fields?.counterparty || clientCompanyName,
+            description: docType,
+            debitAccount: matchDoc?.fields?.debitAccount || '',
+            creditAccount: matchDoc?.fields?.creditAccount || '',
+          },
+        };
+      });
+      return deduplicate(mapped);
+    }
+
+    const cleanClientDocs = clientDocs.filter((d) => !d.sample);
+    if (cleanClientDocs.length > 0) {
+      return deduplicate(cleanClientDocs);
+    }
+    return deduplicate(clientDocs);
+  }, [liveVaultFiles, clientDocs, activeClientEmail, clientCompanyName]);
+
+  const [previewDoc, setPreviewDoc] = useState<DemoDocument | null>(null);
+  const [driveCategoryCounts] = useState<CategoryCounts | null>(null);
+
+  const visibleHistoryDocs = useMemo(() => {
+    const q = docHistorySearch.trim().toLowerCase();
+    return syncedClientDocs.filter((doc) => {
+      if (docHistoryFilter === 'processing' && doc.status !== 'processing' && doc.status !== 'review') {
+        return false;
+      }
+      if (
+        docHistoryFilter === 'attention' &&
+        !['needs_information', 'rejected', 'action_required', 'password_required'].includes(
+          doc.status,
+        )
+      ) {
+        return false;
+      }
+      if (docHistoryFilter === 'approved' && doc.status !== 'approved') {
+        return false;
+      }
+      if (docFolderFilter !== 'all' && (doc.area || 'accounting') !== docFolderFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        doc.name.toLowerCase().includes(q) ||
+        (doc.documentType || '').toLowerCase().includes(q) ||
+        (doc.fields?.counterparty || '').toLowerCase().includes(q)
+      );
+    });
+  }, [syncedClientDocs, docHistoryFilter, docFolderFilter, docHistorySearch]);
+
   const enrichedChecklistRows = useMemo(() => {
     const rawChecklist =
       activePeriod?.checklist?.filter(
@@ -343,365 +551,352 @@ export default function ClientDashboardPage({
     ];
   }, [activePeriod, syncedClientDocs, portalLang]);
 
-  const approvedCount = useMemo(
-    () => syncedClientDocs.filter((d) => d.status === 'approved').length,
-    [syncedClientDocs],
-  );
-  const attentionCount = useMemo(
-    () =>
-      syncedClientDocs.filter((d) =>
-        ['action_required', 'needs_information', 'rejected', 'password_required'].includes(
-          d.status,
-        ),
-      ).length,
-    [syncedClientDocs],
-  );
-
-  const viewTabs = [
-    {
-      id: 'home' as const,
-      label: t3(portalLang, 'Overview', 'Übersicht', 'الرئيسية'),
-      icon: Home,
-    },
-    {
-      id: 'portal' as const,
-      label: t3(portalLang, '7 Areas', '7 Bereiche', 'الأقسام'),
-      icon: LayoutGrid,
-    },
-    {
-      id: 'monthly' as const,
-      label: t3(portalLang, '12 Months', '12 Monate', 'السنة'),
-      icon: Calendar,
-    },
-  ];
-
-  const handleViewSwitch = (viewId: 'home' | 'portal' | 'monthly') => {
-    setDashboardView(viewId);
-    setPortalArea(null);
-    setPortalSubAction(null);
-    if (viewId === 'portal') onTabChangeProp?.('areas');
-    else if (activeTabProp === 'areas') onTabChangeProp?.('months');
+  const handleOpenUploadForArea = (area: UploadAreaId) => {
+    setSelectedUploadArea(area);
+    handleTabChange('upload');
   };
 
-  return (
-    <div
-      style={
-        {
-          '--portal-page': '#F8FAFC',
-          '--portal-card': '#FFFFFF',
-          '--portal-ink': '#0F172A',
-          '--portal-muted': '#475569',
-          '--portal-line': '#E2E8F0',
-          '--portal-primary': '#0D9488',
-          '--portal-deep': '#0F172A',
-          '--portal-tint': '#CCFBF1',
-          '--portal-accent': '#4F46E5',
-        } as React.CSSProperties
-      }
-      className="mx-auto w-full max-w-7xl px-1 sm:px-0 space-y-4 sm:space-y-5 pb-24 lg:pb-8 text-slate-900"
-    >
-      {/* Storage / Vault Warning */}
-      <AnimatePresence>
-        {vaultLoadError && (
-          <motion.div
-            initial={{ opacity: 0, y: -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            role="status"
-            className="flex items-center gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs sm:text-sm font-medium text-amber-950 shadow-2xs"
-          >
-            <AlertTriangle className="size-4 shrink-0 text-amber-600" />
-            <span>{vaultLoadError}</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+  const handleReplaceDocument = async (docId: string, newFile: File, clientNote?: string) => {
+    const existingDoc = clientDocs.find((d) => d.id === docId);
+    const category = existingDoc?.category || 'accounting';
+    const blobUrl = typeof URL !== 'undefined' ? URL.createObjectURL(newFile) : undefined;
 
-      {activeTabProp !== 'areas' && activeTab === 'months' && (
-        <div className="flex lg:hidden items-center justify-between gap-2 pt-1">
-          <nav
-            aria-label={t3(portalLang, 'Dashboard views', 'Dashboard-Ansichten', 'طرق عرض لوحة التحكم')}
-            className="inline-flex min-h-10 items-center rounded-xl border border-slate-200 bg-white p-1 shadow-2xs"
-          >
-            {([
-              ['home', t3(portalLang, 'Overview', 'Übersicht', 'الرئيسية')],
-              ['monthly', t3(portalLang, '12 Months', '12 Monate', '12 شهرًا')],
-            ] as const).map(([view, label]) => {
-              const selected = dashboardView === view;
-              return (
-                <button
-                  key={view}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => handleViewSwitch(view)}
-                  className={`min-h-8 rounded-lg px-3 text-xs font-bold transition active:scale-95 ${
-                    selected ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </nav>
+    updateDocument(docId, {
+      name: newFile.name,
+      sizeBytes: newFile.size,
+      status: 'processing',
+      workflowStage: 'validation',
+      contentUrl: blobUrl,
+      validationWarnings: [],
+      clientRequest: undefined,
+      note: clientNote
+        ? `Client uploaded corrected file: ${clientNote}`
+        : 'Corrected replacement uploaded. Verifying details.',
+      reviewHistory: [
+        ...(existingDoc?.reviewHistory || []),
+        {
+          at: new Date().toISOString(),
+          action: 'Document Replaced',
+          details: `Uploaded corrected replacement: ${newFile.name}`,
+        },
+      ],
+    });
+
+    setCorrectionModalDoc(null);
+    setReplacementNotice(
+      `Corrected document "${newFile.name}" submitted successfully! Sent for verification.`,
+    );
+    setTimeout(() => setReplacementNotice(null), 8000);
+
+    try {
+      await uploadAccountingDriveFile(
+        newFile,
+        resolvedClientFolder,
+        category,
+        undefined,
+        activePeriod ? { year: activePeriod.year, month: activePeriod.month } : undefined,
+      );
+      if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
+        await deleteAccountingDriveFile(docId, 'client').catch(() => { });
+      }
+    } catch (err) {
+      console.warn('Drive upload error on replacement:', err);
+    }
+  };
+
+  const safeLang = portalLang === 'fa' ? 'en' : portalLang;
+
+  return (
+    <div className="space-y-5">
+      {/* Replacement Success Banner */}
+      {replacementNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="flex size-6 items-center justify-center rounded-full bg-emerald-200 text-emerald-800">
+              ✓
+            </span>
+            <span>{replacementNotice}</span>
+          </div>
           <button
             type="button"
-            onClick={triggerManualSync}
-            aria-label={t3(portalLang, 'Refresh sync', 'Aktualisieren', 'تحديث')}
-            className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 active:scale-95 transition"
+            onClick={() => setReplacementNotice(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
           >
-            <RefreshCw className={`size-4 ${isRefreshing ? 'animate-spin text-teal-600' : ''}`} />
+            <X className="size-4" />
           </button>
         </div>
       )}
 
-      {/* DESKTOP GLASS WORKSPACE HEADER (Hidden on mobile to eliminate double headers) */}
-      <motion.header
-        initial={{ opacity: 0, y: -6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25 }}
-        className="hidden lg:block sticky top-0 z-30 rounded-2xl border border-slate-200/90 bg-white/90 px-5 py-3.5 backdrop-blur-md shadow-xs"
-      >
-        <div className="flex items-center justify-between gap-4">
-          {/* Workspace Context */}
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-slate-900 via-indigo-950 to-teal-900 text-white font-extrabold text-sm shadow-xs">
-              {clientCompanyName.slice(0, 2).toUpperCase()}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="m-0 truncate text-lg font-extrabold tracking-tight text-slate-900">
-                  {clientCompanyName}
+      {/* PAGE 1: HOME / AREAS / MONTHLY OVERVIEW */}
+      {activeTab === 'months' && (
+        <>
+          {/* Hero / Welcome Section */}
+          <section
+            aria-label="Client dashboard greeting"
+            className="relative overflow-hidden rounded-2xl border border-[#22375d] bg-gradient-to-br from-[#0f1f3d] via-[#18345d] to-[#244b77] p-3.5 sm:p-5 text-white shadow-[0_16px_38px_-24px_rgba(15,31,61,.65)]"
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -end-12 -top-20 size-40 sm:size-56 rounded-full border-[20px] sm:border-[28px] border-white/[.04]"
+            />
+            <div className="relative flex flex-col gap-2.5 sm:gap-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[.14em] text-[#e3c36d]">
+                  {t3(
+                    safeLang,
+                    'FinTax Consulting Client Portal',
+                    'FinTax Consulting Mandantenportal',
+                    'بوابة عملاء FinTax للاستشارات',
+                  )}
+                </p>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-white/90 shrink-0">
+                  <span className="size-1.5 rounded-full bg-emerald-400" />
+                  {t3(safeLang, 'Active Client', 'Aktiver Mandant', 'عميل نشط')}
+                </span>
+              </div>
+
+              <div>
+                <h1 className="font-serif text-lg sm:text-2xl font-semibold tracking-tight text-white leading-tight break-words">
+                  {greeting}, <span className="text-[#e3c36d]">{clientCompanyName}</span>
                 </h1>
-                <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200/80 px-2.5 py-0.5 text-[11px] font-bold text-teal-800">
-                  <Sparkles className="size-3 text-teal-600" />
-                  {selectedMonth}
-                </span>
+                <p className="mt-0.5 text-[11px] sm:text-xs text-white/80 line-clamp-1 sm:line-clamp-none">
+                  {t3(
+                    safeLang,
+                    'Your documents and monthly checklist, all in one place.',
+                    'Ihre Dokumente und monatliche Checkliste an einem Ort.',
+                    'مستنداتك وقائمتك الشهرية، كلها في مكان واحد.',
+                  )}
+                  <span className="hidden sm:inline">
+                    {' '}
+                    · {advisorFirm} · {t3(safeLang, 'Advisor ID:', 'Berater-ID:', 'معرف المستشار:')}{' '}
+                    {advisorId}
+                  </span>
+                </p>
               </div>
-              <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-                {advisorFirm && <span>{advisorFirm}</span>}
-                {advisorFirm && <span>·</span>}
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
-                  <span className="size-1.5 rounded-full bg-teal-500 animate-pulse" />
-                  {liveVaultReady
-                    ? `${liveVaultFiles.length} ${t3(portalLang, 'documents synced', 'Dokumente synchronisiert', 'مستندات متزامنة')}`
-                    : t3(portalLang, 'Syncing vault...', 'Synchronisiert...', 'جارٍ المزامنة...')}
-                </span>
-                <span>·</span>
-                <span className="inline-flex items-center gap-1 font-semibold text-teal-700">
-                  <FileCheck2 className="size-3.5" />
-                  {approvedCount} {t3(portalLang, 'verified', 'geprüft', 'معتمد')}
-                </span>
-                {attentionCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleViewSwitch('portal')}
-                    className="inline-flex items-center gap-1 rounded-md bg-rose-50 border border-rose-200 px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
-                  >
-                    <span>
-                      {attentionCount} {t3(portalLang, 'action needed', 'Handlungsbedarf', 'إجراء مطلوب')}
-                    </span>
-                    <ArrowUpRight className="size-3" />
-                  </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] items-center gap-2.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('tasks')}
+                  className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs text-white text-left hover:bg-white/15 transition cursor-pointer min-h-[42px]"
+                >
+                  <CalendarClock className="size-3.5 text-[#F0D18B] shrink-0" />
+                  <span className="font-medium text-white/80">
+                    {t3(safeLang, 'Next:', 'Weiter:', 'التالي:')}
+                  </span>
+                  <span className="font-semibold text-white truncate text-[11px] sm:text-xs">
+                    {checklistSummary}
+                  </span>
+                  <span className="ms-auto text-[10px] text-[#e3c36d] font-bold shrink-0">
+                    {t3(safeLang, 'Checklist →', 'Liste →', 'القائمة ←')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('upload')}
+                  className="client-main-upload-action flex items-center justify-center gap-2 rounded-xl bg-[#0B7F99] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#096A80] active:scale-[0.99] min-h-[42px] w-full sm:w-auto shrink-0 cursor-pointer"
+                >
+                  <Upload className="size-3.5" />
+                  <span>
+                    {t3(safeLang, 'Upload a document', 'Dokument hochladen', 'رفع مستند')}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Sub-View Selector */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100/90 border border-slate-200/80 shadow-inner w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setDashboardView('home')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-3 sm:px-4 py-2 min-h-[38px] text-xs font-bold transition-all cursor-pointer ${dashboardView === 'home'
+                  ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/70'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
+              >
+                <span>{t3(safeLang, 'Home', 'Start', 'الرئيسية')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardView('areas')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-3 sm:px-4 py-2 min-h-[38px] text-xs font-bold transition-all cursor-pointer ${dashboardView === 'areas'
+                  ? 'bg-white text-[#1E7A4F] shadow-sm ring-1 ring-slate-200/70'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
+              >
+                <Sparkles className="size-3.5" />
+                <span>{t3(safeLang, 'Your areas', 'Ihre Bereiche', 'مجالاتك')}</span>
+                {openTasks.length > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-black flex items-center justify-center">
+                    {openTasks.length}
+                  </span>
                 )}
-              </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardView('monthly')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl px-3 sm:px-4 py-2 min-h-[38px] text-xs font-bold transition-all cursor-pointer ${dashboardView === 'monthly'
+                  ? 'bg-white text-[#0B7F99] shadow-sm ring-1 ring-slate-200/70'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
+              >
+                <Calendar className="size-3.5" />
+                <span className="sm:hidden">{t3(safeLang, 'Months', 'Monate', 'الأشهر')}</span>
+                <span className="hidden sm:inline">
+                  {t3(safeLang, '12-Month Overview', '12-Monats-Übersicht', 'نظرة 12 شهراً')}
+                </span>
+              </button>
             </div>
           </div>
 
-          {/* Right Controls: View Switcher + Refresh + Quick Upload */}
-          <div className="flex items-center gap-2.5">
-            {activeTab === 'months' && (
-              <div
-                role="group"
-                aria-label={t3(portalLang, 'Workspace views', 'Ansichten', 'طرق العرض')}
-                className="relative inline-flex items-center rounded-xl border border-slate-200 bg-slate-100/80 p-1"
-              >
-                {viewTabs.map((tab) => {
-                  const Icon = tab.icon;
-                  const active = dashboardView === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => handleViewSwitch(tab.id)}
-                      className={`relative z-10 inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold transition-colors cursor-pointer ${
-                        active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="desktopWorkspacePill"
-                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                          className="absolute inset-0 -z-10 rounded-lg bg-white shadow-xs border border-slate-200/70"
-                        />
-                      )}
-                      <Icon className={`size-3.5 ${active ? 'text-teal-600' : ''}`} />
-                      <span>{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={triggerManualSync}
-              title={t3(portalLang, 'Refresh sync', 'Aktualisieren', 'تحديث')}
-              className="flex size-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition cursor-pointer"
-            >
-              <RefreshCw className={`size-4 ${isRefreshing ? 'animate-spin text-teal-600' : ''}`} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setDashboardView('portal');
-                setPortalArea('fibu');
-                if (activeTab !== 'months') handleTabChange('months');
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-slate-900 to-indigo-950 hover:from-slate-800 hover:to-indigo-900 px-3.5 text-xs font-bold text-white shadow-xs transition cursor-pointer"
-            >
-              <UploadCloud className="size-3.5 text-teal-400" />
-              <span>{t3(portalLang, 'Quick Upload', 'Schnell-Upload', 'رفع سريع')}</span>
-            </button>
-          </div>
-        </div>
-      </motion.header>
-
-      {/* ANIMATED MAIN VIEWPORT */}
-      <AnimatePresence mode="wait">
-        {activeTab === 'months' && (
-          <motion.div
-            key={`months-${dashboardView}-${portalArea || 'root'}`}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.22, ease: 'easeOut' }}
-            className="space-y-4 sm:space-y-5"
-          >
-            {dashboardView === 'home' && (
-              <ClientHomeDashboard
-                lang={portalLang}
-                greeting={greeting}
-                contactName={portalSync.capabilities.contactName || activeClient?.name || ''}
-                companyName={clientCompanyName}
-                items={portalSync.items}
-                invoices={portalSync.invoices}
-                capabilities={portalSync.capabilities}
-                selectedMonth={selectedMonth}
-                checklistRows={enrichedChecklistRows}
-                documents={syncedClientDocs}
-                onChangeLanguage={onLanguageChange}
-                onOpenMonthlyView={() => handleViewSwitch('monthly')}
-                onOpenArea={(area, subAction) => {
-                  setPortalArea(area);
-                  setPortalSubAction(subAction || null);
-                  setDashboardView('portal');
-                }}
-              />
-            )}
-
-            {dashboardView === 'portal' && (
-              <div id="client-portal-areas">
-                <KanzleiClientPortal
-                  lang={portalLang}
-                  companyName={clientCompanyName}
-                  advisorFirm={advisorFirm}
-                  activePeriodLabel={
-                    activePeriod ? `${activePeriod.month}/${activePeriod.year}` : ''
-                  }
-                  activePeriod={activePeriod}
-                  liveDocCount={liveVaultFiles.length || syncedClientDocs.length}
-                  documents={syncedClientDocs}
-                  clientKey={resolvedClientFolder}
-                  activeClientName={activeClient?.name}
-                  activeClientEmail={activeClientEmail}
-                  categoryCounts={null}
-                  onRespondToRequest={onRespondToRequest}
-                  controlledArea={portalArea}
-                  controlledSubAction={portalSubAction}
-                  onAreaChange={(a) => {
-                    setPortalArea(a);
-                    if (!a) setPortalSubAction(null);
-                  }}
-                  onOpenMonthlyView={() => setDashboardView('monthly')}
-                  onOpenHelp={onOpenHelp}
-                />
-              </div>
-            )}
-
-            {dashboardView === 'monthly' && (
-              <ClientMonthlyDashboard
-                documents={syncedClientDocs}
-                currentClientEmail={activeClientEmail}
-                companyName={clientCompanyName}
-                liveDataAvailable={liveVaultReady && !vaultLoadError}
-                periods={clientPeriods}
-                activePeriod={activePeriod}
-                onSubmitPeriod={(periodId) => {
-                  onSelectPeriod?.(periodId);
-                  onFinishPeriod?.();
-                }}
-              />
-            )}
-          </motion.div>
-        )}
-
-        {activeTab === 'tasks' && (
-          <motion.div
-            key="tasks-view"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.2 }}
-          >
-            <ClientMessagesPage
-              lang={portalLang}
-              clientName={portalSync.capabilities.contactName || activeClient?.name || 'Client'}
-              items={portalSync.items}
-              queries={portalSync.queries}
-              clientKey={resolvedClientFolder}
+          {dashboardView === 'home' && (
+            <ClientHomeDashboard
+              lang={safeLang}
+              greeting={greeting}
+              contactName={portalSync.capabilities.contactName || activeClient?.name || ''}
               companyName={clientCompanyName}
-              onRefresh={portalSync.refresh}
+              items={portalSync.items}
+              invoices={portalSync.invoices}
+              capabilities={portalSync.capabilities}
+              selectedMonth={selectedMonth}
+              checklistRows={enrichedChecklistRows}
+              documents={syncedClientDocs}
+              onChangeLanguage={onLanguageChange}
+              onOpenMonthlyView={() => setDashboardView('monthly')}
+              onOpenArea={(area, subAction) => {
+                setPortalArea(area);
+                setPortalSubAction(subAction || null);
+                setDashboardView('areas');
+              }}
             />
-          </motion.div>
-        )}
+          )}
 
-        {activeTab === 'settings' && (
-          <motion.div
-            key="settings-view"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.2 }}
-          >
-            <ClientSettingsView
-              activeClient={activeClient}
-              activeClientEmail={activeClientEmail}
-              advisorFirm={advisorFirm}
-              advisorId={advisorId}
-              onBack={() => handleTabChange('months')}
-              onOpenHelp={onOpenHelp}
-              darkMode={darkMode}
-              onToggleTheme={onToggleTheme}
-              onLanguageChange={onLanguageChange}
+          {dashboardView === 'areas' && (
+            <div id="client-portal-areas">
+              <KanzleiClientPortal
+                lang={safeLang}
+                companyName={clientCompanyName}
+                advisorFirm={advisorFirm}
+                activePeriodLabel={activePeriod ? `${activePeriod.month}/${activePeriod.year}` : ''}
+                liveDocCount={liveVaultFiles.length || syncedClientDocs.length}
+                documents={syncedClientDocs}
+                clientKey={resolvedClientFolder}
+                activeClientName={activeClient?.name}
+                activeClientEmail={activeClientEmail}
+                categoryCounts={driveCategoryCounts}
+                onRespondToRequest={onRespondToRequest}
+                controlledArea={portalArea}
+                controlledSubAction={portalSubAction}
+                onAreaChange={(a) => {
+                  setPortalArea(a);
+                  if (!a) setPortalSubAction(null);
+                }}
+                onOpenMonthlyView={() => setDashboardView('monthly')}
+                onOpenHelp={onOpenHelp}
+              />
+            </div>
+          )}
+
+          {dashboardView === 'monthly' && (
+            <ClientMonthlyDashboard
+              documents={syncedClientDocs}
+              currentClientEmail={activeClientEmail}
+              companyName={clientCompanyName}
+              liveDataAvailable={liveVaultReady || syncedClientDocs.length > 0}
+              periods={clientPeriods}
+              activePeriod={activePeriod}
+              onSubmitPeriod={(periodId) => {
+                onSelectPeriod?.(periodId);
+                onFinishPeriod?.();
+              }}
             />
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </>
+      )}
 
-      {/* INSPECT DOCUMENT MODAL */}
+      {/* PAGE 2: YOUR AREAS UPLOAD VIEW */}
+      {activeTab === 'upload' && (
+        <ClientUploadInterface
+          companyName={clientCompanyName}
+          initialArea={selectedUploadArea === 'contracts' ? 'correspondence' : selectedUploadArea}
+          clientFolder={resolvedClientFolder}
+          onGoToDashboard={() => handleTabChange('months')}
+        />
+      )}
+
+      {/* PAGE 3: MESSAGES & INBOX */}
+      {activeTab === 'tasks' && (
+        <motion.div
+          key="tasks-view"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={{ duration: 0.2 }}
+        >
+          <ClientMessagesPage
+            lang={safeLang}
+            clientName={portalSync.capabilities.contactName || activeClient?.name || 'Client'}
+            items={portalSync.items}
+            queries={portalSync.queries}
+            clientKey={resolvedClientFolder}
+            companyName={clientCompanyName}
+            onRefresh={portalSync.refresh}
+          />
+        </motion.div>
+      )}
+
+      {/* PAGE 4: DOCUMENT HISTORY & ARCHIVE */}
+      {activeTab === 'documents' && (
+        <ClientDocumentHistoryPage
+          documents={syncedClientDocs}
+          visibleDocuments={visibleHistoryDocs}
+          documentFolders={['accounting', 'payroll', 'formation', 'correspondence']}
+          filter={docHistoryFilter}
+          documentSearch={docHistorySearch}
+          folderFilter={docFolderFilter}
+          expandedId={expandedDocId}
+          lang={safeLang}
+          reduceMotion={false}
+          onFilterChange={setDocHistoryFilter}
+          onDocumentSearchChange={setDocHistorySearch}
+          onFolderFilterChange={setDocFolderFilter}
+          onExpandedIdChange={setExpandedDocId}
+          onUploadReplacement={(doc) => setCorrectionModalDoc(doc)}
+          onRefresh={refreshVault}
+        />
+      )}
+
+      {/* PAGE 5: ACCOUNT & PROFILE SETTINGS */}
+      {activeTab === 'settings' && (
+        <ClientSettingsView
+          activeClient={activeClient}
+          activeClientEmail={activeClientEmail}
+          advisorFirm={advisorFirm}
+          advisorId={advisorId}
+          onBack={() => handleTabChange('months')}
+          onOpenHelp={onOpenHelp}
+          darkMode={darkMode}
+          onToggleTheme={onToggleTheme}
+          onLanguageChange={onLanguageChange}
+        />
+      )}
+
+      {/* Inspect Document Modal */}
       <AnimatePresence>
         {previewDoc && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
             <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-              className="relative w-full max-w-lg rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="relative w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="flex size-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700 shrink-0">
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-sky-100 text-[#0B7F99] shrink-0">
                     <FileText className="size-4" />
                   </span>
                   <div className="min-w-0">
@@ -715,59 +910,63 @@ export default function ClientDashboardPage({
                 <button
                   type="button"
                   onClick={() => setPreviewDoc(null)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
                 >
                   <X className="size-4" />
                 </button>
               </div>
 
-              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">
-                    {t3(portalLang, 'Status', 'Status', 'الحالة')}
-                  </span>
-                  <span className="font-bold text-slate-900 capitalize">
-                    {previewDoc.status.replace(/_/g, ' ')}
-                  </span>
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl border border-slate-100 bg-slate-50 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">
+                      {t3(safeLang, 'Status', 'Status', 'الحالة')}
+                    </span>
+                    <span className="font-bold text-slate-900 capitalize">
+                      {previewDoc.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  {previewDoc.fields?.counterparty && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">
+                        {t3(safeLang, 'Counterparty / Issuer', 'Aussteller', 'الطرف الآخر')}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {previewDoc.fields.counterparty}
+                      </span>
+                    </div>
+                  )}
+                  {previewDoc.fields?.grossAmount && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">
+                        {t3(safeLang, 'Gross Amount', 'Bruttobetrag', 'المبلغ الإجمالي')}
+                      </span>
+                      <span className="font-bold text-[#0B7F99]">
+                        {previewDoc.fields.grossAmount}
+                      </span>
+                    </div>
+                  )}
+                  {previewDoc.fields?.documentDate && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">
+                        {t3(safeLang, 'Document Date', 'Belegdatum', 'تاريخ المستند')}
+                      </span>
+                      <span className="font-medium text-slate-800">
+                        {previewDoc.fields.documentDate}
+                      </span>
+                    </div>
+                  )}
+                  {previewDoc.fields?.reference && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">
+                        {t3(safeLang, 'Reference Number', 'Referenz', 'الرقم المرجعي')}
+                      </span>
+                      <span className="font-mono text-slate-800">
+                        {previewDoc.fields.reference}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                {previewDoc.fields?.counterparty && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">
-                      {t3(portalLang, 'Counterparty / Issuer', 'Aussteller', 'الطرف الآخر')}
-                    </span>
-                    <span className="font-bold text-slate-900">
-                      {previewDoc.fields.counterparty}
-                    </span>
-                  </div>
-                )}
-                {previewDoc.fields?.grossAmount && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">
-                      {t3(portalLang, 'Gross Amount', 'Bruttobetrag', 'المبلغ الإجمالي')}
-                    </span>
-                    <span className="font-bold text-teal-700">
-                      {previewDoc.fields.grossAmount}
-                    </span>
-                  </div>
-                )}
-                {previewDoc.fields?.documentDate && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">
-                      {t3(portalLang, 'Document Date', 'Belegdatum', 'تاريخ المستند')}
-                    </span>
-                    <span className="font-medium text-slate-800">
-                      {previewDoc.fields.documentDate}
-                    </span>
-                  </div>
-                )}
-                {previewDoc.fields?.reference && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">
-                      {t3(portalLang, 'Reference Number', 'Referenz', 'الرقم المرجعي')}
-                    </span>
-                    <span className="font-mono text-slate-800">{previewDoc.fields.reference}</span>
-                  </div>
-                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
@@ -777,17 +976,13 @@ export default function ClientDashboardPage({
                   onClick={() => setPreviewDoc(null)}
                   className="rounded-xl text-xs"
                 >
-                  {t3(portalLang, 'Close', 'Schließen', 'إغلاق')}
+                  {t3(safeLang, 'Close', 'Schließen', 'إغلاق')}
                 </Button>
                 <Button
                   variant="primary"
                   size="sm"
-                  className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold"
+                  className="bg-[#0B7F99] hover:bg-[#096A80] text-white rounded-xl text-xs font-bold"
                   onClick={() => {
-                    if (previewDoc.contentUrl) {
-                      window.open(previewDoc.contentUrl, '_blank', 'noopener,noreferrer');
-                      return;
-                    }
                     const blob = new Blob(
                       [`FinTax Document\nName: ${previewDoc.name}\nStatus: ${previewDoc.status}`],
                       { type: 'text/plain' },
@@ -801,7 +996,7 @@ export default function ClientDashboardPage({
                   }}
                   icon={<Download className="size-3.5" />}
                 >
-                  {t3(portalLang, 'Download', 'Herunterladen', 'تنزيل')}
+                  {t3(safeLang, 'Download', 'Herunterladen', 'تنزيل')}
                 </Button>
               </div>
             </motion.div>
@@ -809,25 +1004,12 @@ export default function ClientDashboardPage({
         )}
       </AnimatePresence>
 
-      <ClientHelpBot
-        launcherVisible
-        openSignal={helpBotOpenSignal}
-        activeClient={activeClient}
-        documents={syncedClientDocs}
-        onNavigateTab={(tab) => {
-          if (tab === 'areas') {
-            handleViewSwitch('portal');
-          } else if (tab === 'tasks') {
-            handleTabChange('tasks');
-          } else {
-            handleTabChange('months');
-            setDashboardView('home');
-          }
-        }}
-        onOpenDocument={(documentId) => {
-          const document = syncedClientDocs.find((item) => item.id === documentId);
-          if (document) setPreviewDoc(document);
-        }}
+      {/* Document Replacement Modal */}
+      <ClientCorrectionModal
+        document={correctionModalDoc}
+        isOpen={Boolean(correctionModalDoc)}
+        onClose={() => setCorrectionModalDoc(null)}
+        onReplaceDocument={handleReplaceDocument}
       />
     </div>
   );

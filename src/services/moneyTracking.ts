@@ -177,6 +177,8 @@ export interface AdminClientBookkeepingRecord {
     cash_method?: string;
     count?: string | number;
     custodian?: string;
+    date?: string;
+    description?: string;
     direction?: string;
     document_group?: string;
     drive_path?: string;
@@ -234,20 +236,31 @@ export function validateIbanMod97(raw: string, expectedCountry?: string): { vali
   return { valid: res.valid, normalized: res.normalized, error: res.error };
 }
 
+function moneyAuthHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  const token = getClientAuthToken();
+  return {
+    ...headers,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 export async function fetchSavedBankAccounts(clientId: string): Promise<SavedBankAccount[]> {
-  try {
-    const res = await fetchWithBackendFallback(`/api/money/saved-accounts?client_id=${encodeURIComponent(clientId)}`);
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data.accounts) ? data.accounts : [];
-  } catch {
-    return [];
+  const res = await fetchWithBackendFallback(`/api/money/saved-accounts?client_id=${encodeURIComponent(clientId)}`, {
+    headers: moneyAuthHeaders(),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Failed to load saved accounts.' }));
+    throw new Error(error.detail || 'Failed to load saved accounts.');
   }
+  const data = await res.json();
+  if (!Array.isArray(data.accounts)) throw new Error('Saved accounts response was invalid.');
+  return data.accounts;
 }
 
 export async function previewStatementExtraction(form: FormData): Promise<StatementPreviewResult> {
   const res = await fetchWithBackendFallback('/api/money/statements/extract-preview', {
     method: 'POST',
+    headers: moneyAuthHeaders(),
     body: form,
   });
   if (!res.ok) {
@@ -260,6 +273,7 @@ export async function previewStatementExtraction(form: FormData): Promise<Statem
 export async function uploadMoneyStatement(form: FormData): Promise<MoneyStatementItem> {
   const res = await fetchWithBackendFallback('/api/money/statements/upload', {
     method: 'POST',
+    headers: moneyAuthHeaders(),
     body: form,
   });
   if (!res.ok) {
@@ -274,7 +288,9 @@ export async function fetchClientMoneySummary(clientId: string, month?: string):
   try {
     const qs = new URLSearchParams({ client_id: clientId });
     if (month) qs.set('month', month);
-    const res = await fetchWithBackendFallback(`/api/money/client/summary?${qs.toString()}`);
+    const res = await fetchWithBackendFallback(`/api/money/client/summary?${qs.toString()}`, {
+      headers: moneyAuthHeaders(),
+    });
     if (!res.ok) return null;
     return (await res.json()) as ClientMoneySummary;
   } catch {
@@ -285,7 +301,7 @@ export async function fetchClientMoneySummary(clientId: string, month?: string):
 export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoneyClientSummary[]> {
   const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
   const res = await fetchWithBackendFallback(`/api/money/admin/clients${qs}`, {
-    headers: { 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking list.');
   const data = await res.json();
@@ -303,7 +319,7 @@ export async function fetchAdminClientMoneyDetail(
   if (filters?.status && filters.status !== 'all') qs.set('status', filters.status);
   const query = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithBackendFallback(`/api/money/admin/client/${encodeURIComponent(clientId)}${query}`, {
-    headers: { 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
   return (await res.json()) as AdminClientMoneyDetail;
@@ -313,14 +329,10 @@ export async function fetchAdminClientBookkeepingRecords(
   clientId: string,
 ): Promise<AdminClientBookkeepingRecord[]> {
   const query = new URLSearchParams({ client_folder: clientId });
-  const token = getClientAuthToken();
   const res = await fetchWithBackendFallback(
     `/api/client/areas/staff/fibu/records?${query.toString()}`,
     {
-      headers: {
-        'x-user-role': 'admin',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
     },
   );
   if (!res.ok) {
@@ -332,10 +344,9 @@ export async function fetchAdminClientBookkeepingRecords(
 }
 
 export async function fetchAdminClientBookkeepingFile(fileId: string): Promise<Blob> {
-  const token = getClientAuthToken();
   const res = await fetchWithBackendFallback(
     `/api/files/${encodeURIComponent(fileId)}/staff-content`,
-    { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    { headers: moneyAuthHeaders() },
   );
   if (!res.ok) {
     const error = await res.json().catch(() => ({ detail: 'Failed to download client file.' }));
@@ -347,7 +358,7 @@ export async function fetchAdminClientBookkeepingFile(fileId: string): Promise<B
 export async function markTransactionExplained(txId: string, note: string, actorName = 'Admin'): Promise<void> {
   const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}/explain`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify({ note, actor_name: actorName }),
   });
   if (!res.ok) {
@@ -362,7 +373,7 @@ export async function editTransactionRow(
 ): Promise<void> {
   const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify(updates),
   });
   if (!res.ok) {
@@ -379,7 +390,7 @@ export async function manualMatchTransaction(
 ): Promise<void> {
   const res = await fetchWithBackendFallback(`/api/money/admin/transactions/${encodeURIComponent(txId)}/match`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify({ document_id: documentId, matched_amount: matchedAmount || null, actor_name: actorName }),
   });
   if (!res.ok) {
@@ -391,7 +402,7 @@ export async function manualMatchTransaction(
 export async function decideSuggestedMatch(matchId: string, decision: 'confirm' | 'reject', actorName = 'Admin'): Promise<void> {
   const res = await fetchWithBackendFallback(`/api/money/admin/matches/${encodeURIComponent(matchId)}/decide`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify({ decision, actor_name: actorName }),
   });
   if (!res.ok) {
@@ -403,7 +414,7 @@ export async function decideSuggestedMatch(matchId: string, decision: 'confirm' 
 export async function requestMissingDocumentForAlert(alertId: string, note = '', actorName = 'Admin'): Promise<{ message_sent: string }> {
   const res = await fetchWithBackendFallback(`/api/money/admin/alerts/${encodeURIComponent(alertId)}/request-document`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify({ note, actor_name: actorName }),
   });
   if (!res.ok) {
@@ -421,7 +432,7 @@ export async function bulkRequestMissingDocuments(
 ): Promise<{ message_sent: string; count: number }> {
   const res = await fetchWithBackendFallback('/api/money/admin/transactions/bulk-request', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin' },
+    headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
     body: JSON.stringify({ client_id: clientId, transaction_ids: transactionIds, note, actor_name: actorName }),
   });
   if (!res.ok) {
@@ -441,4 +452,30 @@ export function getAdminMoneyPdfExportUrl(clientId: string, month?: string): str
   const base = getBackendBaseUrl();
   const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
   return `${base}/api/money/admin/client/${encodeURIComponent(clientId)}/export.pdf${qs}`;
+}
+
+export async function downloadAdminMoneyExport(
+  clientId: string,
+  month: string | undefined,
+  format: 'xlsx' | 'pdf',
+): Promise<void> {
+  const query = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/client/${encodeURIComponent(clientId)}/export.${format}${query}`,
+    {
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Money report download failed.' }));
+    throw new Error(error.detail || 'Money report download failed.');
+  }
+  const blobUrl = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = format === 'xlsx' ? 'fintax-money-tracking.xlsx' : 'fintax-money-tracking.pdf';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
 }

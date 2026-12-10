@@ -233,7 +233,7 @@ export default function ClientWorkspace({
   const [dashboardTab, setDashboardTab] = useState<ClientDashboardTab>(() => {
     if (typeof window !== 'undefined') {
       const saved = safeStorage.getItem('fintax-client-tab');
-      if (saved === 'months' || saved === 'areas' || saved === 'tasks' || saved === 'settings') return saved;
+      if (saved === 'months' || saved === 'tasks' || saved === 'settings') return saved;
     }
     return 'months';
   });

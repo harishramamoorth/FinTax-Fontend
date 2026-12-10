@@ -16,6 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { ensureLiveEventsConnected } from '@/services/liveEvents';
+import {
+  fetchAdminMoneyClients,
+  fetchAdminClientMoneyDetail,
+} from '@/services/moneyTracking';
 import type { DemoDocument } from '../../../../shared/demoWorkflow';
 import {
   PORTAL_SYNC_EVENT,
@@ -258,7 +262,8 @@ export default function AdminBookkeepingPage({
   documents?: DemoDocument[];
   initialKd?: number | null;
 }) {
-  const [data, setData] = useState<Record<number, ClientBookkeepingBundle>>(INITIAL_FIBU_DATA);
+  const [data, setData] = useState<Record<number, ClientBookkeepingBundle>>({});
+  const [loadingClients, setLoadingClients] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedKd, setSelectedKd] = useState<number | null>(initialKd);
   const [area, setArea] = useState<'bank' | 'kasse' | null>(null);
@@ -299,6 +304,155 @@ export default function AdminBookkeepingPage({
       window.removeEventListener('storage', refreshPortalCount);
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingClients(true);
+    fetchAdminMoneyClients()
+      .then((clients) => {
+        if (!active) return;
+        const next: Record<number, ClientBookkeepingBundle> = {};
+        clients.forEach((c, idx) => {
+          const parsedKd = Number.parseInt(String(c.client_id || '').replace(/\D+/g, ''), 10);
+          const kd = Number.isFinite(parsedKd) && parsedKd > 0 ? parsedKd : 1000 + idx;
+          next[kd] = {
+            kd,
+            clientFolder: c.client_id,
+            clientName: c.company_name || c.client_id,
+            bankAccounts: [],
+            cash: null,
+          };
+        });
+        setData(next);
+      })
+      .catch(() => {
+        if (active) setData({});
+      })
+      .finally(() => {
+        if (active) setLoadingClients(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedKd) return;
+    const bundle = data[selectedKd];
+    if (!bundle) return;
+    let active = true;
+    fetchAdminClientMoneyDetail(bundle.clientFolder)
+      .then((detail) => {
+        if (!active) return;
+        const bankMap = new Map<string, BankAccountRecord>();
+        const cashMonths: Record<string, { src: 'app' | 'upload'; entries: CashEntry[] }> = {};
+        let cashBalanceCents = 0;
+
+        for (const stmt of detail.statements) {
+          const monthKey = stmt.month || '2026-01';
+          const stmtTxs = detail.transactions.filter((tx) => tx.statement_id === stmt.id);
+
+          if (stmt.type === 'cash') {
+            const closing = Math.round(Number.parseFloat(stmt.closing_balance || '0') * 100);
+            if (Number.isFinite(closing)) cashBalanceCents = closing;
+            const entries: CashEntry[] = stmtTxs.map((tx, idx) => {
+              const inCents = Math.round(Number.parseFloat(tx.amount_in || '0') * 100);
+              const outCents = Math.round(Number.parseFloat(tx.amount_out || '0') * 100);
+              const amountCents = inCents > 0 ? inCents : -Math.abs(outCents);
+              const isExplained = Boolean((tx as { explained?: boolean }).explained);
+              const status: CashEntry['status'] =
+                tx.status === 'matched' || isExplained
+                  ? 'ok'
+                  : tx.status === 'partial'
+                    ? 'unread'
+                    : 'missing';
+              return {
+                id: tx.id,
+                no: `K-${idx + 1}`,
+                date: tx.date || '',
+                text: tx.description || tx.counterparty || 'Cash entry',
+                amountCents,
+                skr: 4980,
+                src: stmt.source === 'manual' ? 'app' : 'upload',
+                receiptName: tx.linked_documents?.[0]?.filename || null,
+                status,
+                noReceiptNeeded: isExplained,
+              };
+            });
+            cashMonths[monthKey] = {
+              src: stmt.source === 'manual' ? 'app' : 'upload',
+              entries,
+            };
+          } else {
+            const accId = stmt.account_id || stmt.iban || stmt.id;
+            if (!bankMap.has(accId)) {
+              const last4 = (stmt.iban || stmt.account_no || '0000').slice(-4);
+              bankMap.set(accId, {
+                id: accId,
+                bank: stmt.bank_name || 'Bank Account',
+                last4,
+                skr: '1200',
+                months: {},
+              });
+            }
+            const acc = bankMap.get(accId)!;
+            const transactions: BankTx[] = [];
+            const receipts: BankReceipt[] = [];
+            stmtTxs.forEach((tx, idx) => {
+              const inCents = Math.round(Number.parseFloat(tx.amount_in || '0') * 100);
+              const outCents = Math.round(Number.parseFloat(tx.amount_out || '0') * 100);
+              const amountCents = inCents > 0 ? inCents : -Math.abs(outCents);
+              transactions.push({
+                id: tx.id,
+                date: tx.date || '',
+                text: tx.description || tx.counterparty || 'Transaction',
+                amountCents,
+                skr: 4980,
+                noReceiptNeeded: Boolean((tx as { explained?: boolean }).explained),
+              });
+              const doc = tx.linked_documents?.[0];
+              if (doc) {
+                const docStatus: BankReceipt['status'] =
+                  tx.status === 'matched'
+                    ? 'ok'
+                    : tx.status === 'partial'
+                      ? 'amount'
+                      : 'nomatch';
+                receipts.push({
+                  id: doc.document_id || tx.id,
+                  name: doc.filename,
+                  date: doc.date || tx.date || '',
+                  counterparty: doc.vendor || tx.counterparty || '',
+                  amountCents: Math.round(Number.parseFloat(doc.matched_amount || '0') * 100),
+                  skr: 4980,
+                  status: docStatus,
+                  matchedTxIndex: idx,
+                  source: 'app',
+                });
+              }
+            });
+            acc.months[monthKey] = {
+              stmtFile: stmt.filename || null,
+              transactions,
+              receipts,
+            };
+          }
+        }
+
+        setData((prev) => ({
+          ...prev,
+          [selectedKd]: {
+            ...bundle,
+            bankAccounts: Array.from(bankMap.values()),
+            cash: Object.keys(cashMonths).length > 0 ? { balanceCents: cashBalanceCents, months: cashMonths } : null,
+          },
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedKd]);
 
   // Master Client List sorted by total open items descending
   const clientSummaryList = useMemo(() => {

@@ -1,0 +1,73 @@
+FinTax AI Agent - Project Structure & File Purpose
+===================================================
+
+1. BACKEND (FinTax-AI-Agent-frontend/backend/) [ACTIVE]
+-------------------------------------------------------
+main.py                                -> FastAPI entry point, CORS, security/cache headers, startup checks
+requirements.txt                       -> Python dependencies
+.env.example                           -> Backend environment variable template
+app/
+  api.py                               -> Core Google Drive & document upload/download endpoints
+  auth.py                              -> HS256 JWT & PBKDF2-HMAC-SHA256 authentication
+  config.py                            -> Environment & application settings
+  database.py                          -> SQLAlchemy database engine & session management
+  drive_service.py                     -> Google Drive API integration
+  models.py                            -> SQLAlchemy ORM database models
+  schemas.py                           -> Pydantic request/response schemas
+  ws_events.py                         -> WebSocket / live event broadcasting
+  routers/
+    accounting.py                      -> Accounting & booking API routes
+    client_areas.py                    -> Client Portal area records API routes
+    clients.py                         -> Client & staff account management API routes
+    money_tracking.py                  -> Bank/Cash statements, reconciliation, transaction editing, Excel/PDF exports
+    pipeline.py                        -> Document processing, review, and approval pipeline
+  services/
+    document_extraction_engine.py      -> Document text & field extraction
+    money_tracking_service.py          -> Reconciliation logic & client health calculation
+    paddle_ocr_service.py              -> PaddleOCR integration
+    single_csv_exporter.py             -> Single CSV export helper
+    accounting/
+      anthropic_pipeline.py            -> Anthropic LLM accounting pipeline
+      bank_utils.py                    -> Bank statement parsing utilities
+      cloud_ai_engine.py               -> Cloud AI extraction & mapping
+      datev_batch_exporter.py          -> DATEV batch export
+      datev_exporter.py                -> DATEV CSV export
+      llm_extractor.py                 -> LLM field extractor
+      monthly_batches.py               -> Monthly batch grouping
+      pipeline.py                      -> Accounting pipeline orchestrator
+      pipeline_schemas.py              -> Pipeline schemas
+      receipt_staging.py               -> Receipt staging
+      rules_engine.py                  -> SKR03 accounting rules engine
+      skr03_prompt.py                  -> SKR03 LLM prompts
+      skr03_validator.py               -> SKR03 validation
+prompts/                               -> LLM prompt templates (classification, extraction, SKR03)
+data/                                  -> DATEV & SKR03 reference JSON data
+eval/                                  -> Evaluation gold cases & runner
+tests/                                 -> Pytest automated test suite
+
+2. FRONTEND (FinTax-AI-Agent-frontend/src/) [ACTIVE]
+----------------------------------------------------
+app/                                   -> Next.js App Router pages
+components/                            -> Shared UI primitives
+services/
+  api.ts                               -> Base API client
+  driveFiles.ts                        -> Google Drive & backend file API client
+  liveEvents.ts                        -> Live event stream client
+  moneyTracking.ts                     -> Money Tracking & Bookkeeping API client
+  paddleOcr.ts                         -> OCR API client
+  stream.ts                            -> Streaming helper
+stores/                                -> Client state stores
+features/fintax/
+  client/                              -> Client Portal (ClientDashboardPage, ClientUploadInterface, BookkeepingAreaPage, KanzleiClientPortal)
+  admin/                               -> Admin Portal (AdminOverviewDashboard, AdminClientsPage, AdminMoneyTrackingPage, AdminBookkeepingPage, ModalShell, MoneyTxRow, useLatestGuard)
+  staff/                               -> Staff Portal (StaffWorkspace, StaffReviewSplitView, StaffDocumentManagementTable)
+  shared/                              -> Shared portal components, language/auth helpers, WorkspaceChrome
+
+3. LEGACY / UNUSED / TEST ARTIFACTS
+-----------------------------------
+src/features/fintax/shared/clientDemoData.ts      -> Legacy demo data (unused in live views)
+src/features/fintax/shared/storage/seedPeriods.ts -> Legacy period seeder (unused)
+src/features/fintax/shared/demoAccounts.ts        -> Legacy demo accounts
+src/features/fintax/shared/demoWorkflow.ts        -> Legacy demo helpers (DemoDocument type still referenced)
+src/features/agents/, analytics/, knowledge/, workflows/ -> Generic template folders outside FinTax
+backend/test_run.db, test_unittest.db*            -> Local SQLite test database files

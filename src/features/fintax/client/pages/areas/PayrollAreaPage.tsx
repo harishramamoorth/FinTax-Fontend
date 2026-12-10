@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -244,7 +244,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
 
   // Company context (Industry controls Immediate Notification / Sofortmeldung visibility)
-  const companyName = 'Muster Gastro GmbH';
+  const companyName = '';
   const requiresImmediateNotification = true; // Gastronomy / Hospitality requires Sofortmeldung
 
   // Screen & Directory State
@@ -252,9 +252,31 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
   const [teamTab, setTeamTab] = useState<'active' | 'left'>('active');
   const [actionOpen, setActionOpen] = useState<boolean>(false);
   const [showArchiveDrawer, setShowArchiveDrawer] = useState<boolean>(false);
-  const [employees, setEmployees] = useState<EmployeeRecord[]>(INITIAL_EMPLOYEES);
+  const storageKey = `fintax_payroll_employees_${props.clientKey || 'default'}`;
+  const [employees, setEmployees] = useState<EmployeeRecord[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(`fintax_payroll_employees_${props.clientKey || 'default'}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(employees));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [employees, storageKey]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('emp-1');
   const [toastBanner, setToastBanner] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<{ id: string; message: string; time: string }[]>([]);
 
   // Employee Detail Actions State (Sick note, Pay change, Leaving)
   const [activeSubAction, setActiveSubAction] = useState<'none' | 'sick' | 'pay' | 'leave'>('none');
@@ -268,6 +290,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [stepIndex, setStepIndex] = useState<number>(0);
   const [stepErrors, setStepErrors] = useState<Record<string, string>>({});
+  const [wizDocs, setWizDocs] = useState<File[]>([]);
   const [ocrPrefilledKeys, setOcrPrefilledKeys] = useState<Set<string>>(new Set());
 
   // Immediate Notification Quick Form State
@@ -279,29 +302,29 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
 
   // Full Onboarding Form State (10-step structure, conditional Work Permit step)
   const [wizForm, setWizForm] = useState({
-    firstName: 'Aylin',
-    lastName: 'Demir',
-    birthName: 'Demir',
-    dob: '1997-06-12',
-    placeOfBirth: 'Istanbul',
-    gender: 'female' as GenderOption,
-    nationality: 'Turkey',
-    street: 'Rosenstraße 7',
-    postcode: '63450',
-    city: 'Hanau',
-    phone: '0151 23456789',
-    email: 'aylin.demir@example.de',
+    firstName: '',
+    lastName: '',
+    birthName: '',
+    dob: '',
+    placeOfBirth: '',
+    gender: 'unspecified' as GenderOption,
+    nationality: '',
+    street: '',
+    postcode: '',
+    city: '',
+    phone: '',
+    email: '',
     workPermitNumber: '',
     workPermitExpiry: '',
-    roleTitle: 'Service',
+    roleTitle: '',
     employmentType: 'Full-time',
-    startDate: '2026-12-15',
-    monthlyGrossEur: '2450',
-    taxId: '86 419 205 731',
+    startDate: '',
+    monthlyGrossEur: '',
+    taxId: '',
     taxClass: 'I',
-    ssn: '19 120697 D 052',
-    healthInsurance: 'TK (Techniker Krankenkasse)',
-    iban: 'DE89 3704 0044 0532 0130 00',
+    ssn: '',
+    healthInsurance: '',
+    iban: '',
   });
 
   // Timesheets Screen State ('ts')
@@ -406,6 +429,10 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
 
   const notify = (msg: string) => {
     setToastBanner(msg);
+    setNotifications((prev) => [
+      { id: `notif-${Date.now()}`, message: msg, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+      ...prev.slice(0, 4),
+    ]);
     setTimeout(() => setToastBanner(null), 3800);
   };
 
@@ -508,6 +535,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
     setImmSsn('');
     setImmError(null);
     setScreen('home');
+    setWizDocs([]);
     notify(
       t3(
         lang,
@@ -541,12 +569,13 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
       }
       if (!wizForm.city.trim()) errs.city = t3(lang, 'Required', 'Pflichtfeld', 'مطلوب');
     } else if (currentStepId === 'permit') {
-      if (!wizForm.workPermitNumber.trim()) {
+      const permit = wizForm.workPermitNumber.trim().toUpperCase();
+      if (!/^[A-Z0-9]{8,12}$/.test(permit)) {
         errs.workPermitNumber = t3(
           lang,
-          'Residence / work permit number is required for non-EU citizens',
-          'Aufenthaltstitel / Arbeitserlaubnis ist erforderlich',
-          'رقم تصريح العمل مطلوب',
+          'Permit / eAT number must be 8–12 letters/digits (e.g. Y12345678)',
+          'Aufenthaltstitel-Nr. muss 8–12 Zeichen lang sein (z. B. Y12345678)',
+          'يجب أن يتكون رقم تصريح العمل من 8 إلى 12 حرفاً/رقماً',
         );
       }
     }
@@ -601,6 +630,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
         : [draftRecord, ...prev];
     });
     setScreen('home');
+    setWizDocs([]);
     notify(
       t3(
         lang,
@@ -647,6 +677,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
         : [completedRecord, ...prev];
     });
     setScreen('home');
+    setWizDocs([]);
     notify(
       t3(
         lang,
@@ -713,6 +744,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
     setTsSubmittedMonths((prev) => ({ ...prev, [tsMonth]: true }));
     setTsFile(null);
     setScreen('home');
+    setWizDocs([]);
     notify(
       t3(
         lang,
@@ -786,6 +818,35 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
             {t3(lang, 'Payslips & files', 'Abrechnungen', 'كشوف الرواتب')}
           </button>
         </header>
+
+        {/* Persistent On-Page Notifications */}
+        {notifications.length > 0 && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-emerald-900">
+                {t3(lang, 'Recent notifications', 'Aktuelle Benachrichtigungen', 'الإشعارات الأخيرة')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setNotifications([])}
+                className="text-[11px] font-bold text-emerald-700 hover:underline"
+              >
+                {t3(lang, 'Clear', 'Löschen', 'مسح')}
+              </button>
+            </div>
+            <ul className="space-y-1">
+              {notifications.map((n) => (
+                <li key={n.id} className="flex items-center justify-between gap-2 text-xs text-emerald-900">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />
+                    <span>{n.message}</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-emerald-700 shrink-0">{n.time}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* MAIN 12-COLUMN RESPONSIVE GRID */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
@@ -1340,9 +1401,13 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <input
                           type="text"
+                          maxLength={50}
                           value={wizForm.firstName}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, firstName: e.target.value }))
+                            setWizForm((f) => ({
+                              ...f,
+                              firstName: e.target.value.replace(/[^\p{L}\s'-]/gu, '').slice(0, 50),
+                            }))
                           }
                           className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
                             isFieldGap('firstName', wizForm.firstName)
@@ -1350,9 +1415,10 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                               : 'border-slate-300'
                           }`}
                         />
-                        {stepErrors.firstName && (
-                          <span className="text-xs text-rose-600">{stepErrors.firstName}</span>
-                        )}
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{stepErrors.firstName ? <span className="text-rose-600">{stepErrors.firstName}</span> : t3(lang, 'Letters only', 'Nur Buchstaben', 'أحرف فقط')}</span>
+                          <span className="font-mono">{wizForm.firstName.length}/50</span>
+                        </div>
                       </div>
 
                       <div>
@@ -1364,15 +1430,20 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <input
                           type="text"
+                          maxLength={50}
                           value={wizForm.lastName}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, lastName: e.target.value }))
+                            setWizForm((f) => ({
+                              ...f,
+                              lastName: e.target.value.replace(/[^\p{L}\s'-]/gu, '').slice(0, 50),
+                            }))
                           }
                           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                         />
-                        {stepErrors.lastName && (
-                          <span className="text-xs text-rose-600">{stepErrors.lastName}</span>
-                        )}
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{stepErrors.lastName ? <span className="text-rose-600">{stepErrors.lastName}</span> : t3(lang, 'Letters only', 'Nur Buchstaben', 'أحرف فقط')}</span>
+                          <span className="font-mono">{wizForm.lastName.length}/50</span>
+                        </div>
                       </div>
 
                       <div>
@@ -1384,20 +1455,27 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <input
                           type="text"
+                          maxLength={50}
                           value={wizForm.birthName}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, birthName: e.target.value }))
+                            setWizForm((f) => ({
+                              ...f,
+                              birthName: e.target.value.replace(/[^\p{L}\s'-]/gu, '').slice(0, 50),
+                            }))
                           }
                           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                         />
-                        <span className="text-[11px] text-slate-500">
-                          {t3(
-                            lang,
-                            'If the same, repeat last name',
-                            'Falls unverändert, Nachname wiederholen',
-                            'إذا كان نفسه، كرر اسم العائلة',
-                          )}
-                        </span>
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                          <span>
+                            {t3(
+                              lang,
+                              'If the same, repeat last name',
+                              'Falls unverändert, Nachname wiederholen',
+                              'إذا كان نفسه، كرر اسم العائلة',
+                            )}
+                          </span>
+                          <span className="font-mono text-slate-400">{wizForm.birthName.length}/50</span>
+                        </div>
                       </div>
 
                       <div>
@@ -1519,10 +1597,15 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <input
                           type="text"
+                          maxLength={80}
                           value={wizForm.street}
-                          onChange={(e) => setWizForm((f) => ({ ...f, street: e.target.value }))}
+                          onChange={(e) => setWizForm((f) => ({ ...f, street: e.target.value.slice(0, 80) }))}
                           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                         />
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{stepErrors.street ? <span className="text-rose-600">{stepErrors.street}</span> : t3(lang, 'Street & house number', 'Straße & Hausnummer', 'الشارع والرقم')}</span>
+                          <span className="font-mono">{wizForm.street.length}/80</span>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1535,16 +1618,19 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                           </div>
                           <input
                             type="text"
+                            inputMode="numeric"
                             maxLength={5}
                             value={wizForm.postcode}
                             onChange={(e) =>
-                              setWizForm((f) => ({ ...f, postcode: e.target.value }))
+                              setWizForm((f) => ({ ...f, postcode: e.target.value.replace(/\D/g, '').slice(0, 5) }))
                             }
+                            placeholder="63450"
                             className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
                           />
-                          {stepErrors.postcode && (
-                            <span className="text-xs text-rose-600">{stepErrors.postcode}</span>
-                          )}
+                          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                            <span>{stepErrors.postcode ? <span className="text-rose-600">{stepErrors.postcode}</span> : t3(lang, '5 digits', '5 Ziffern', '5 أرقام')}</span>
+                            <span className="font-mono">{wizForm.postcode.length}/5</span>
+                          </div>
                         </div>
 
                         <div>
@@ -1556,10 +1642,15 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                           </div>
                           <input
                             type="text"
+                            maxLength={50}
                             value={wizForm.city}
-                            onChange={(e) => setWizForm((f) => ({ ...f, city: e.target.value }))}
+                            onChange={(e) => setWizForm((f) => ({ ...f, city: e.target.value.replace(/[^\p{L}\s'-]/gu, '').slice(0, 50) }))}
                             className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                           />
+                          <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                            <span>{stepErrors.city ? <span className="text-rose-600">{stepErrors.city}</span> : t3(lang, 'Letters only', 'Nur Buchstaben', 'أحرف فقط')}</span>
+                            <span className="font-mono">{wizForm.city.length}/50</span>
+                          </div>
                         </div>
 
                         <div>
@@ -1568,10 +1659,14 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                           </label>
                           <input
                             type="tel"
+                            maxLength={20}
                             value={wizForm.phone}
-                            onChange={(e) => setWizForm((f) => ({ ...f, phone: e.target.value }))}
-                            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                            onChange={(e) => setWizForm((f) => ({ ...f, phone: e.target.value.replace(/[^\d+\s()-]/g, '').slice(0, 20) }))}
+                            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
                           />
+                          <div className="mt-1 flex justify-end text-[11px] font-mono text-slate-400">
+                            {wizForm.phone.length}/20
+                          </div>
                         </div>
 
                         <div>
@@ -1614,22 +1709,31 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </label>
                         <input
                           type="text"
+                          maxLength={12}
                           value={wizForm.workPermitNumber}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, workPermitNumber: e.target.value }))
+                            setWizForm((f) => ({
+                              ...f,
+                              workPermitNumber: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12),
+                            }))
                           }
                           placeholder="Y12345678"
-                          className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${
+                          className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono uppercase ${
                             isFieldGap('workPermitNumber', wizForm.workPermitNumber)
                               ? 'border-amber-400 bg-amber-50/60'
                               : 'border-slate-300'
                           }`}
                         />
-                        {stepErrors.workPermitNumber && (
-                          <span className="text-xs text-rose-600">
-                            {stepErrors.workPermitNumber}
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>
+                            {stepErrors.workPermitNumber ? (
+                              <span className="text-rose-600">{stepErrors.workPermitNumber}</span>
+                            ) : (
+                              t3(lang, '8–12 letters/digits', '8–12 Zeichen (A–Z, 0–9)', '8–12 حرفاً/رقماً')
+                            )}
                           </span>
-                        )}
+                          <span className="font-mono">{wizForm.workPermitNumber.length}/12</span>
+                        </div>
                       </div>
 
                       <div>
@@ -1649,18 +1753,12 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                   </div>
                 )}
 
-                {/* REMAINING STEPS (Job, Compensation, Tax, Social Security, Bank, Docs, Review) */}
-                {!['personal', 'address', 'permit'].includes(wizardSteps[stepIndex]?.id || '') && (
+                {/* STEP: Employment & hours */}
+                {wizardSteps[stepIndex]?.id === 'job' && (
                   <div className="space-y-4">
                     <h2 className="text-xl font-extrabold text-slate-900">
-                      {t3(
-                        lang,
-                        wizardSteps[stepIndex].titleEn,
-                        wizardSteps[stepIndex].titleDe,
-                        wizardSteps[stepIndex].titleAr,
-                      )}
+                      {t3(lang, 'Employment & hours', 'Beschäftigung', 'بيانات العمل')}
                     </h2>
-
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1668,26 +1766,83 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </label>
                         <input
                           type="text"
+                          maxLength={60}
                           value={wizForm.roleTitle}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, roleTitle: e.target.value }))
+                            setWizForm((f) => ({ ...f, roleTitle: e.target.value.slice(0, 60) }))
+                          }
+                          placeholder={t3(lang, 'e.g. Service, Kitchen, Driver', 'z. B. Service, Küche', 'مثال: خدمة، مطبخ')}
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                        <div className="mt-1 flex justify-end text-[11px] font-mono text-slate-400">
+                          {wizForm.roleTitle.length}/60
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Employment type', 'Beschäftigungsart', 'نوع التوظيف')}
+                        </label>
+                        <select
+                          value={wizForm.employmentType}
+                          onChange={(e) =>
+                            setWizForm((f) => ({ ...f, employmentType: e.target.value }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
+                        >
+                          <option value="Full-time">{t3(lang, 'Full-time', 'Vollzeit', 'دوام كامل')}</option>
+                          <option value="Part-time">{t3(lang, 'Part-time', 'Teilzeit', 'دوام جزئي')}</option>
+                          <option value="Minijob">{t3(lang, 'Minijob (€603)', 'Minijob (603 €)', 'عمل مصغر')}</option>
+                          <option value="Midijob">{t3(lang, 'Midijob', 'Midijob', 'عمل متوسط')}</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Start date', 'Eintrittsdatum', 'تاريخ البدء')}
+                        </label>
+                        <input
+                          type="date"
+                          value={wizForm.startDate}
+                          onChange={(e) =>
+                            setWizForm((f) => ({ ...f, startDate: e.target.value }))
                           }
                           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                         />
                       </div>
+                    </div>
+                  </div>
+                )}
 
+                {/* STEP: Compensation */}
+                {wizardSteps[stepIndex]?.id === 'pay' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Compensation', 'Vergütung', 'الراتب')}
+                    </h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
                           {t3(lang, 'Monthly gross pay (€)', 'Bruttogehalt (€)', 'الراتب الإجمالي (€)')}
                         </label>
                         <input
-                          type="number"
+                          type="text"
+                          inputMode="decimal"
+                          maxLength={10}
                           value={wizForm.monthlyGrossEur}
                           onChange={(e) =>
-                            setWizForm((f) => ({ ...f, monthlyGrossEur: e.target.value }))
+                            setWizForm((f) => ({
+                              ...f,
+                              monthlyGrossEur: e.target.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 10),
+                            }))
                           }
-                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                          placeholder="0.00"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
                         />
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{t3(lang, 'Numbers only', 'Nur Zahlen', 'أرقام فقط')}</span>
+                          <span className="font-mono">€ {wizForm.monthlyGrossEur || '0'}</span>
+                        </div>
                         {isTransitionRangePay(Number(wizForm.monthlyGrossEur)) && (
                           <span className="mt-1 inline-block rounded bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
                             {t3(
@@ -1699,19 +1854,117 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                           </span>
                         )}
                       </div>
+                    </div>
+                  </div>
+                )}
 
+                {/* STEP: Tax details */}
+                {wizardSteps[stepIndex]?.id === 'tax' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Tax details', 'Steuerdaten', 'البيانات الضريبية')}
+                    </h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          {t3(lang, 'Tax ID (11 digits)', 'Steuer-ID', 'الرقم الضريبي')}
+                          {t3(lang, 'Tax ID (11 digits)', 'Steuer-ID (11 Ziffern)', 'الرقم الضريبي (11 رقماً)')}
                         </label>
                         <input
                           type="text"
+                          inputMode="numeric"
+                          maxLength={11}
                           value={wizForm.taxId}
-                          onChange={(e) => setWizForm((f) => ({ ...f, taxId: e.target.value }))}
+                          onChange={(e) =>
+                            setWizForm((f) => ({ ...f, taxId: e.target.value.replace(/\D/g, '').slice(0, 11) }))
+                          }
+                          placeholder="12345678901"
                           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
                         />
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{t3(lang, '11 digits only', 'Nur 11 Ziffern', '11 رقماً فقط')}</span>
+                          <span className="font-mono">{wizForm.taxId.length}/11</span>
+                        </div>
                       </div>
 
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Tax class', 'Steuerklasse', 'الفئة الضريبية')}
+                        </label>
+                        <select
+                          value={wizForm.taxClass}
+                          onChange={(e) =>
+                            setWizForm((f) => ({ ...f, taxClass: e.target.value }))
+                          }
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
+                        >
+                          {['I', 'II', 'III', 'IV', 'V', 'VI'].map((cls) => (
+                            <option key={cls} value={cls}>{cls}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP: Social security */}
+                {wizardSteps[stepIndex]?.id === 'social' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Social security', 'Sozialversicherung', 'التأمين الاجتماعي')}
+                    </h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Social security number (SV-Nr.)', 'Sozialversicherungsnummer', 'رقم التأمين الاجتماعي')}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={12}
+                          value={wizForm.ssn}
+                          onChange={(e) =>
+                            setWizForm((f) => ({
+                              ...f,
+                              ssn: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12),
+                            }))
+                          }
+                          placeholder="19120697D052"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase"
+                        />
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{t3(lang, '12 characters (A–Z, 0–9)', '12 Zeichen (A–Z, 0–9)', '12 حرفاً/رقماً')}</span>
+                          <span className="font-mono">{wizForm.ssn.length}/12</span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Health insurance', 'Krankenkasse', 'التأمين الصحي')}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={60}
+                          value={wizForm.healthInsurance}
+                          onChange={(e) =>
+                            setWizForm((f) => ({ ...f, healthInsurance: e.target.value.slice(0, 60) }))
+                          }
+                          placeholder="e.g. TK, AOK, Barmer"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                        <div className="mt-1 flex justify-end text-[11px] font-mono text-slate-400">
+                          {wizForm.healthInsurance.length}/60
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP: Bank account */}
+                {wizardSteps[stepIndex]?.id === 'bank' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Bank account', 'Bankverbindung', 'الحساب البنكي')}
+                    </h2>
+                    <div className="grid grid-cols-1 gap-3.5">
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-xs font-bold text-slate-700">IBAN</label>
@@ -1719,10 +1972,144 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <input
                           type="text"
+                          maxLength={22}
                           value={wizForm.iban}
-                          onChange={(e) => setWizForm((f) => ({ ...f, iban: e.target.value }))}
-                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono"
+                          onChange={(e) =>
+                            setWizForm((f) => ({
+                              ...f,
+                              iban: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 22),
+                            }))
+                          }
+                          placeholder="DE89370400440532013000"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase"
                         />
+                        <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{t3(lang, 'Letters & digits only', 'Nur Buchstaben & Zahlen', 'أحرف وأرقام فقط')}</span>
+                          <span className="font-mono">{wizForm.iban.length}/22</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP: Documents */}
+                {wizardSteps[stepIndex]?.id === 'docs' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Documents', 'Unterlagen', 'المستندات')}
+                    </h2>
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-xs text-slate-600 space-y-3">
+                      <div>
+                        <p className="font-bold text-slate-800">
+                          {t3(
+                            lang,
+                            'Supporting documents (ID / Passport, Tax ID letter, Health insurance card)',
+                            'Nachweise (Ausweis / Reisepass, Steuer-ID, Krankenkassenkarte)',
+                            'المستندات الداعمة (الهوية/الجواز، خطاب الرقم الضريبي، بطاقة التأمين)',
+                          )}
+                        </p>
+                        <p className="mt-1 text-slate-500">
+                          {t3(
+                            lang,
+                            'Optional: attach PDF or photo files now, or proceed to review.',
+                            'Optional: PDF- oder Fotodateien jetzt anhängen oder direkt zur Übersicht.',
+                            'اختياري: أرفق ملفات PDF أو صور الآن أو انتقل للمراجعة.',
+                          )}
+                        </p>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                        <Upload className="size-4 text-emerald-600" />
+                        <span>{t3(lang, 'Choose files (PDF / Image)', 'Dateien auswählen (PDF / Bild)', 'اختر ملفات (PDF / صورة)')}</span>
+                        <input
+                          type="file"
+                          multiple
+                          accept=".pdf,.jpg,.jpeg,.png"
+                          className="hidden"
+                          onChange={(e) => {
+                            const files = Array.from(e.target.files || []);
+                            if (files.length > 0) {
+                              setWizDocs((prev) => [...prev, ...files]);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {wizDocs.length > 0 && (
+                        <ul className="space-y-1.5 pt-1">
+                          {wizDocs.map((file, idx) => (
+                            <li
+                              key={`${file.name}-${idx}`}
+                              className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                            >
+                              <span className="truncate font-medium text-slate-800">{file.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setWizDocs((prev) => prev.filter((_, i) => i !== idx))}
+                                className="ml-2 text-rose-600 font-bold hover:underline"
+                              >
+                                {t3(lang, 'Remove', 'Entfernen', 'إزالة')}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP: Review & send (Single summary form) */}
+                {wizardSteps[stepIndex]?.id === 'review' && (
+                  <div className="space-y-4">
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      {t3(lang, 'Review & send', 'Prüfen & senden', 'المراجعة والإرسال')}
+                    </h2>
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-3 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Full name', 'Vollständiger Name', 'الاسم الكامل')}:</span>{' '}
+                          <span className="font-bold text-slate-900">{wizForm.firstName || '—'} {wizForm.lastName || ''}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Date of birth', 'Geburtsdatum', 'تاريخ الميلاد')}:</span>{' '}
+                          <span className="font-bold text-slate-900">{wizForm.dob || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Nationality', 'Staatsangehörigkeit', 'الجنسية')}:</span>{' '}
+                          <span className="font-bold text-slate-900">{wizForm.nationality || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Address', 'Adresse', 'العنوان')}:</span>{' '}
+                          <span className="font-bold text-slate-900">
+                            {[wizForm.street, wizForm.postcode, wizForm.city].filter(Boolean).join(', ') || '—'}
+                          </span>
+                        </div>
+                        {needsWorkPermit && (
+                          <div>
+                            <span className="text-slate-500">{t3(lang, 'Work permit', 'Arbeitserlaubnis', 'تصريح العمل')}:</span>{' '}
+                            <span className="font-mono font-bold text-slate-900">{wizForm.workPermitNumber || '—'}</span>
+                          </div>
+                        )}
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Job title', 'Tätigkeit', 'المسمى الوظيفي')}:</span>{' '}
+                          <span className="font-bold text-slate-900">{wizForm.roleTitle || '—'} ({wizForm.employmentType})</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Monthly gross', 'Bruttogehalt', 'الراتب الإجمالي')}:</span>{' '}
+                          <span className="font-mono font-bold text-slate-900">€ {wizForm.monthlyGrossEur || '0'}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'Tax ID / Class', 'Steuer-ID / Klasse', 'الرقم الضريبي')}:</span>{' '}
+                          <span className="font-mono font-bold text-slate-900">{wizForm.taxId || '—'} / {wizForm.taxClass}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">{t3(lang, 'SV-Nr. / Health', 'SV-Nr. / Kasse', 'التأمين')}:</span>{' '}
+                          <span className="font-mono font-bold text-slate-900">{wizForm.ssn || '—'}</span>{' '}
+                          <span className="text-slate-700">{wizForm.healthInsurance ? `(${wizForm.healthInsurance})` : ''}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">IBAN:</span>{' '}
+                          <span className="font-mono font-bold text-slate-900">{wizForm.iban || '—'}</span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1984,6 +2371,69 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                     </button>
                   </div>
                 )}
+
+                {/* Full Employee Details */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                      {t3(lang, 'Employee details', 'Mitarbeiterdaten', 'بيانات الموظف')}
+                    </h3>
+                    <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-700 capitalize">
+                      {selectedEmployee.status}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Full name', 'Vollständiger Name', 'الاسم الكامل')}:</span>{' '}
+                      <span className="font-bold text-slate-900">{selectedEmployee.firstName} {selectedEmployee.lastName}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Date of birth', 'Geburtsdatum', 'تاريخ الميلاد')}:</span>{' '}
+                      <span className="font-bold text-slate-900">{selectedEmployee.dob || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Nationality', 'Staatsangehörigkeit', 'الجنسية')}:</span>{' '}
+                      <span className="font-bold text-slate-900">{selectedEmployee.nationality || '—'}</span>
+                    </div>
+                    {selectedEmployee.workPermitNumber && (
+                      <div>
+                        <span className="text-slate-500">{t3(lang, 'Work permit', 'Arbeitserlaubnis', 'تصريح العمل')}:</span>{' '}
+                        <span className="font-mono font-bold text-slate-900">
+                          {selectedEmployee.workPermitNumber}
+                        </span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Phone / Email', 'Telefon / E-Mail', 'الهاتف / البريد')}:</span>{' '}
+                      <span className="font-bold text-slate-900">
+                        {[selectedEmployee.phone, selectedEmployee.email].filter(Boolean).join(' · ') || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Start date', 'Eintrittsdatum', 'تاريخ البدء')}:</span>{' '}
+                      <span className="font-bold text-slate-900">{selectedEmployee.startDate || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Monthly gross', 'Bruttogehalt', 'الراتب الإجمالي')}:</span>{' '}
+                      <span className="font-mono font-bold text-slate-900">€ {selectedEmployee.monthlyGrossEur || 0}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'Tax ID', 'Steuer-ID', 'الرقم الضريبي')}:</span>{' '}
+                      <span className="font-mono font-bold text-slate-900">
+                        {selectedEmployee.taxId || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t3(lang, 'SV-Nr. / Health', 'SV-Nr. / Kasse', 'التأمين')}:</span>{' '}
+                      <span className="font-mono font-bold text-slate-900">{selectedEmployee.ssn || '—'}</span>{' '}
+                      <span className="text-slate-700">{selectedEmployee.healthInsurance ? `(${selectedEmployee.healthInsurance})` : ''}</span>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-slate-500">IBAN:</span>{' '}
+                      <span className="font-mono font-bold text-slate-900">{selectedEmployee.iban || '—'}</span>
+                    </div>
+                  </div>
+                </div>
 
                 {/* Sub-form: Sick note */}
                 {activeSubAction === 'sick' && (

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Banknote,
@@ -26,15 +27,30 @@ import {
 } from 'lucide-react';
 import { t3 } from '../../clientPageUtils';
 import {
+  clientAreaQueryKeys,
   useClientAreaRecords,
   useCreateClientAreaRecord,
   useReplyToClientAreaRecord,
 } from '../../api/clientAreaQueries';
 import type { JsonValue } from '../../api/clientAreaApi';
+import {
+  fetchClientMoneySummary,
+  type ClientMoneySummary,
+  type MoneyStatementItem,
+} from '@/services/moneyTracking';
+import {
+  IBAN_COUNTRIES,
+  IBAN_LENGTH_MAP,
+  detectBankFromIban,
+  formatIbanGroups,
+  formatMoneyLocale,
+  validateIbanCountryAware,
+} from '@/lib/ibanAndCurrency';
 import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import StatementUploadWizard from '../../components/StatementUploadWizard';
 
 type SubRoute = 'start' | 'bank' | 'kasse';
 type CashMode = 'app' | 'paper' | 'register';
@@ -43,6 +59,7 @@ type UploadStep = 'closed' | 'source' | 'scanner' | 'format' | 'classify';
 
 interface BankAccountItem {
   id: string;
+  moneyAccountId: string;
   bankName: string;
   last4: string;
   ibanClean: string;
@@ -53,6 +70,14 @@ interface PendingDoc {
   id: string;
   name: string;
   kind: 'statement' | 'receipt';
+  file?: File;
+}
+
+interface StatementUploadState {
+  type: 'bank' | 'cash';
+  accountId?: string;
+  iban?: string;
+  bankName?: string;
   file?: File;
 }
 
@@ -68,28 +93,11 @@ const DE_BLZ_MAP: Record<string, string> = {
 };
 
 function cleanIban(raw: string): string {
-  return raw.replace(/\s+/g, '').toUpperCase();
+  return raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 }
 
-function formatIban(raw: string): string {
-  return cleanIban(raw).replace(/(.{4})/g, '$1 ').trim();
-}
-
-function isValidIbanMod97(raw: string): boolean {
-  const iban = cleanIban(raw);
-  if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
-  if (iban.startsWith('DE') && iban.length !== 22) return false;
-  const moved = iban.slice(4) + iban.slice(0, 4);
-  let digits = '';
-  for (let i = 0; i < moved.length; i++) {
-    const c = moved.charCodeAt(i);
-    digits += c >= 65 && c <= 90 ? String(c - 55) : moved[i];
-  }
-  let rem = 0;
-  for (let i = 0; i < digits.length; i += 7) {
-    rem = Number(String(rem) + digits.slice(i, i + 7)) % 97;
-  }
-  return rem === 1;
+function isValidIbanMod97(raw: string, countryCode?: string): boolean {
+  return validateIbanCountryAware(raw, countryCode).valid;
 }
 
 function resolveBankName(raw: string): string {
@@ -124,12 +132,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
   // Live API Hooks (No demo data)
   const { data: records = [], isPending } = useClientAreaRecords('fibu');
+  const queryClient = useQueryClient();
   const createRecord = useCreateClientAreaRecord('fibu');
   const replyRecord = useReplyToClientAreaRecord('fibu');
 
   // Navigation & Period State
   const [route, setRoute] = useState<SubRoute>('start');
   const [periodDate, setPeriodDate] = useState<Date>(initialPeriod);
+  const [moneySummary, setMoneySummary] = useState<ClientMoneySummary | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showArchiveMobile, setShowArchiveMobile] = useState(false);
 
@@ -140,16 +150,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   // Add Bank Account Modal State
   const [addOpen, setAddOpen] = useState(false);
   const [addTab, setAddTab] = useState<AddTab>('iban');
+  const [ibanCountry, setIbanCountry] = useState<string>('DE');
   const [ibanInput, setIbanInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
   const [ibanError, setIbanError] = useState<string | null>(null);
+  const [cardPhotoName, setCardPhotoName] = useState<string | null>(null);
 
   // Upload & Scanner Sheet State
+  const [selectedBankAccountId, setSelectedBankAccountId] = useState<string | null>(null);
   const [targetAccountId, setTargetAccountId] = useState<string | null>(null);
   const [uploadStep, setUploadStep] = useState<UploadStep>('closed');
   const [scanPages, setScanPages] = useState<string[]>([]);
   const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [pendingDocs, setPendingDocs] = useState<PendingDoc[]>([]);
+  const [statementUpload, setStatementUpload] = useState<StatementUploadState | null>(null);
   const [bankNote, setBankNote] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -161,11 +175,30 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [cashMode, setCashMode] = useState<CashMode>('register');
   const [cashAppAmount, setCashAppAmount] = useState('');
   const [cashAppType, setCashAppType] = useState<'income' | 'expense'>('income');
+  const [cashAppDescription, setCashAppDescription] = useState('');
+  const [cashAppDate, setCashAppDate] = useState(() => {
+    const today = new Date();
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  });
 
   const periodKey = `${periodDate.getFullYear()}-${String(periodDate.getMonth() + 1).padStart(2, '0')}`;
   const locale = lang === 'de' ? 'de-DE' : lang === 'ar' ? 'ar-AE' : 'en-US';
   const monthYearLabel = periodDate.toLocaleDateString(locale, { month: 'long', year: 'numeric' });
   const monthLabel = periodDate.toLocaleDateString(locale, { month: 'long' });
+
+  const clientFolderKey = props.clientKey?.trim() || '';
+  useEffect(() => {
+    if (!clientFolderKey) return;
+    let active = true;
+    fetchClientMoneySummary(clientFolderKey)
+      .then((res) => {
+        if (active && res) setMoneySummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [clientFolderKey, periodKey, records.length]);
 
   // Derive Live Bank Accounts, Period Submissions & Office Queries from Backend Records
   const bankAccounts = useMemo<BankAccountItem[]>(() => {
@@ -177,6 +210,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       if (!ibanClean || map.has(ibanClean)) continue;
       map.set(ibanClean, {
         id: r.id,
+        moneyAccountId: strVal(d.money_account_id),
         bankName: strVal(d.bank_name) || resolveBankName(ibanClean),
         last4: strVal(d.last4) || ibanClean.slice(-4),
         ibanClean,
@@ -185,6 +219,11 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     }
     return Array.from(map.values());
   }, [records]);
+
+  const selectedBankAccount = useMemo(
+    () => bankAccounts.find((a) => a.id === selectedBankAccountId) || null,
+    [bankAccounts, selectedBankAccountId],
+  );
 
   const periodRecords = useMemo(
     () =>
@@ -195,10 +234,33 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     [records, periodKey],
   );
 
-  // Live Chips per Bank Account
+  // Live Chips & Money Tracking Values per Bank Account
   const accountStats = useMemo(() => {
-    const stats: Record<string, { hasStatement: boolean; receipts: number }> = {};
-    for (const acc of bankAccounts) stats[acc.id] = { hasStatement: false, receipts: 0 };
+    const stats: Record<
+      string,
+      {
+        hasStatement: boolean;
+        receipts: number;
+        latestStmt: MoneyStatementItem | null;
+        periodStmt: MoneyStatementItem | null;
+      }
+    > = {};
+    const moneyStatements = moneySummary?.statements ?? [];
+    for (const acc of bankAccounts) {
+      const matchingStmts = moneyStatements.filter((s) => {
+        if (s.type !== 'bank') return false;
+        const sIban = cleanIban(s.iban || '');
+        return (sIban && sIban === acc.ibanClean) || (acc.moneyAccountId && s.account_id === acc.moneyAccountId);
+      });
+      const periodStmt = matchingStmts.find((s) => s.month === periodKey) || null;
+      const latestStmt = periodStmt || matchingStmts[0] || null;
+      stats[acc.id] = {
+        hasStatement: Boolean(periodStmt),
+        receipts: 0,
+        latestStmt,
+        periodStmt,
+      };
+    }
 
     for (const r of periodRecords) {
       const d = r.data as Record<string, JsonValue>;
@@ -210,7 +272,23 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       }
     }
     return stats;
-  }, [bankAccounts, periodRecords]);
+  }, [bankAccounts, periodRecords, moneySummary, periodKey]);
+
+  const totalBankBalance = useMemo(() => {
+    let sum = 0;
+    let hasAny = false;
+    for (const acc of bankAccounts) {
+      const stmt = accountStats[acc.id]?.latestStmt;
+      if (stmt) {
+        const val = Number.parseFloat(stmt.closing_balance || '0');
+        if (Number.isFinite(val)) {
+          sum += val;
+          hasAny = true;
+        }
+      }
+    }
+    return hasAny ? sum : null;
+  }, [bankAccounts, accountStats]);
 
   const missingStatementsCount = useMemo(
     () => bankAccounts.filter((a) => !accountStats[a.id]?.hasStatement).length,
@@ -220,6 +298,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   // Live Cash Balance & Counts for Selected Period
   const cashMetrics = useMemo(() => {
     let balance = 0;
+    let totalIn = 0;
+    let totalOut = 0;
+    let cashStatements = 0;
     let zReports = 0;
     let cashReceipts = 0;
     let paperPages = 0;
@@ -229,7 +310,17 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       const group = strVal(d.document_group);
       if (group === 'cash_entry') {
         const amt = Number(strVal(d.amount)) || 0;
-        balance += strVal(d.direction) === 'expense' ? -amt : amt;
+        if (strVal(d.direction) === 'expense') {
+          totalOut += amt;
+          balance -= amt;
+        } else {
+          totalIn += amt;
+          balance += amt;
+        }
+      } else if (group === 'cash_statement') {
+        cashStatements += 1;
+        const closing = Number(strVal(d.closing_balance));
+        if (Number.isFinite(closing) && closing !== 0) balance = closing;
       } else if (group === 'z_report') {
         zReports += 1;
       } else if (group === 'cash_receipt') {
@@ -238,8 +329,38 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         paperPages += 1;
       }
     }
-    return { balance, zReports, cashReceipts, paperPages };
+    return { balance, totalIn, totalOut, cashStatements, zReports, cashReceipts, paperPages };
   }, [periodRecords]);
+
+  const cashPeriodRecords = useMemo(
+    () =>
+      periodRecords.filter((r) => {
+        const g = strVal((r.data as Record<string, JsonValue>).document_group);
+        return (
+          g === 'cash_statement' ||
+          g === 'cash_entry' ||
+          g === 'z_report' ||
+          g === 'cash_receipt' ||
+          g === 'cash_book_page'
+        );
+      }),
+    [periodRecords],
+  );
+
+  const docs = props.documents ?? [];
+  const cashDocs = useMemo(
+    () =>
+      docs.filter((doc) => {
+        const text = `${doc.category || ''} ${doc.documentType || ''} ${doc.name || ''} ${doc.note || ''}`.toLowerCase();
+        return /(cash|kasse|z_report|z-bon|zbon|cash_receipt|cash_book|cash_statement|\bbar\b)/.test(text);
+      }),
+    [docs],
+  );
+
+  const bankDocs = useMemo(
+    () => docs.filter((doc) => !cashDocs.some((c) => c.id === doc.id)),
+    [docs, cashDocs],
+  );
 
   // Live "Query from FinTax" banner item (status === 'needs_information')
   const openQueryRecord = useMemo(
@@ -256,13 +377,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
   const handleSaveBankAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = cleanIban(ibanInput);
-    if (!isValidIbanMod97(cleaned)) {
-      setIbanError(
-        t3(lang, 'Invalid IBAN checksum. Please check the digits.', 'Ungültige IBAN-Prüfsumme.', 'رقم IBAN غير صالح.'),
-      );
+    const check = validateIbanCountryAware(ibanInput, ibanCountry);
+    if (!check.valid) {
+      setIbanError(check.error);
       return;
     }
+    const cleaned = check.normalized;
     if (bankAccounts.some((a) => a.ibanClean === cleaned)) {
       setIbanError(
         t3(lang, 'This IBAN is already registered.', 'Diese IBAN ist bereits hinterlegt.', 'رقم IBAN مسجل بالفعل.'),
@@ -271,22 +391,89 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     }
 
     const bankName = resolveBankName(cleaned);
-    await createRecord.mutateAsync({
-      record_type: 'bank_account',
-      status: 'submitted',
-      data: {
-        iban: cleaned,
-        bank_name: bankName,
-        last4: cleaned.slice(-4),
-        label: labelInput.trim(),
-      },
-    });
+    let createdId: string | null = null;
+    try {
+      const created = await createRecord.mutateAsync({
+        record_type: 'bank_account',
+        status: 'submitted',
+        data: {
+          iban: cleaned,
+          bank_name: bankName,
+          last4: cleaned.slice(-4),
+          label: labelInput.trim(),
+        },
+      });
+      if (created && typeof created === 'object' && 'id' in created && typeof created.id === 'string') {
+        createdId = created.id;
+      }
+    } catch (error) {
+      setIbanError(error instanceof Error ? error.message : 'Could not save this bank account.');
+      return;
+    }
 
     setIbanInput('');
     setLabelInput('');
     setIbanError(null);
     setAddOpen(false);
+    if (createdId) {
+      setSelectedBankAccountId(createdId);
+    }
     notify(t3(lang, `${bankName} ···· ${cleaned.slice(-4)} added.`, `${bankName} hinzugefügt.`, `تمت إضافة ${bankName}.`));
+  };
+
+  const uploadReceiptsDirectly = async (files: File[]) => {
+    if (!targetAccountId || !files.length) return;
+    const clientFolder = props.clientKey?.trim();
+    if (!clientFolder) {
+      setUploadError(
+        t3(
+          lang,
+          'Your client folder is not available. Please sign in again before uploading.',
+          'Ihr Mandantenordner ist nicht verfügbar. Bitte melden Sie sich erneut an.',
+          'مجلد العميل غير متاح. يرجى تسجيل الدخول مرة أخرى قبل الرفع.',
+        ),
+      );
+      return;
+    }
+    setUploadingFiles(true);
+    setUploadError(null);
+    try {
+      for (const file of files) {
+        const uploaded = await uploadAccountingDriveFile(
+          file,
+          clientFolder,
+          'Accounting',
+          'receipt',
+          resolveClientUploadPeriod({
+            year: periodDate.getFullYear(),
+            month: periodDate.getMonth() + 1,
+          }),
+          { allowLocalFallback: false, createDemoOcrRecord: false },
+        );
+        await createRecord.mutateAsync({
+          record_type: 'bookkeeping_submission',
+          status: 'submitted',
+          data: {
+            period: periodKey,
+            account_id: targetAccountId,
+            document_group: 'receipt',
+            file_id: uploaded.id,
+            file_name: uploaded.filename,
+            drive_path: `FiBu/Bank/${periodKey}/`,
+          },
+        });
+      }
+      setUploadStep('closed');
+      setPendingDocs([]);
+      setScanFiles([]);
+      setScanPages([]);
+      notify(t3(lang, `${files.length} receipt(s) uploaded & saved.`, `${files.length} Beleg(e) hochgeladen.`, `تم رفع ${files.length} إيصال(ات).`));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Upload failed.';
+      setUploadError(t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`));
+    } finally {
+      setUploadingFiles(false);
+    }
   };
 
   const handleFilesSelected = (list: FileList | null, source: 'gallery' | 'file') => {
@@ -298,15 +485,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       setUploadStep('format');
       return;
     }
-    setPendingDocs(
-      files.map((f, i) => ({
-        id: `doc-${Date.now()}-${i}`,
-        name: f.name,
-        kind: /auszug|statement|\.csv$/i.test(f.name) ? 'statement' : 'receipt',
-        file: f,
-      })),
-    );
-    setUploadStep('classify');
+    void uploadReceiptsDirectly(files);
   };
 
   const handleCameraPagesSelected = (list: FileList | null) => {
@@ -336,16 +515,19 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     setUploadingFiles(true);
     setUploadError(null);
     try {
-      for (const doc of pendingDocs) {
+      const statementDocs = pendingDocs.filter((doc) => doc.kind === 'statement');
+      if (statementDocs.length > 1) {
+        throw new Error('Upload one bank statement at a time so each statement can be reconciled correctly.');
+      }
+      for (const doc of pendingDocs.filter((item) => item.kind === 'receipt')) {
         if (!doc.file) {
           throw new Error(`The selected page for "${doc.name}" is unavailable. Please select it again.`);
         }
-        const documentGroup = doc.kind === 'statement' ? 'bank_statement' : 'receipt';
         const uploaded = await uploadAccountingDriveFile(
           doc.file,
           clientFolder,
           'Accounting',
-          documentGroup,
+          'receipt',
           resolveClientUploadPeriod({
             year: periodDate.getFullYear(),
             month: periodDate.getMonth() + 1,
@@ -358,12 +540,31 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           data: {
             period: periodKey,
             account_id: targetAccountId,
-            document_group: documentGroup,
+            document_group: 'receipt',
             file_id: uploaded.id,
             file_name: uploaded.filename,
             drive_path: `FiBu/Bank/${periodKey}/`,
           },
         });
+      }
+      if (statementDocs.length === 1) {
+        const statementFile = statementDocs[0].file;
+        if (!statementFile) {
+          throw new Error(`The selected statement "${statementDocs[0].name}" is unavailable. Please select it again.`);
+        }
+        const account = bankAccounts.find((item) => item.id === targetAccountId);
+        setStatementUpload({
+          type: 'bank',
+          accountId: account?.moneyAccountId,
+          iban: account?.ibanClean,
+          bankName: account?.bankName,
+          file: statementFile,
+        });
+        setUploadStep('closed');
+        setPendingDocs([]);
+        setScanFiles([]);
+        setScanPages([]);
+        return;
       }
       setUploadStep('closed');
       setTargetAccountId(null);
@@ -404,19 +605,26 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   };
 
   const handleRecordCashItem = async (
-    group: 'cash_entry' | 'z_report' | 'cash_receipt' | 'cash_book_page',
+    group: 'cash_entry' | 'cash_month_submitted' | 'z_report' | 'cash_receipt' | 'cash_book_page',
     extra: Record<string, JsonValue> = {},
-  ) => {
-    await createRecord.mutateAsync({
-      record_type: 'bookkeeping_submission',
-      status: 'submitted',
-      data: {
-        period: periodKey,
-        document_group: group,
-        ...extra,
-      },
-    });
-    notify(t3(lang, 'Saved to cash bookkeeping.', 'In der Kasse gespeichert.', 'تم الحفظ في سجل النقد.'));
+  ): Promise<boolean> => {
+    try {
+      await createRecord.mutateAsync({
+        record_type: 'bookkeeping_submission',
+        status: 'submitted',
+        data: {
+          period: periodKey,
+          document_group: group,
+          ...extra,
+        },
+      });
+      notify(t3(lang, 'Saved to cash bookkeeping.', 'In der Kasse gespeichert.', 'تم الحفظ في سجل النقد.'));
+      return true;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Could not save this cash-book entry.';
+      setUploadError(t3(lang, `Save failed: ${reason}`, `Speichern fehlgeschlagen: ${reason}`, `فشل الحفظ: ${reason}`));
+      return false;
+    }
   };
 
   const handleCashDocumentUpload = async (
@@ -436,6 +644,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       return;
     }
 
+    if (file.size > 25 * 1024 * 1024) {
+      setUploadError(
+        t3(
+          lang,
+          'File is larger than the 25 MB upload limit.',
+          'Die Datei ist größer als das 25-MB-Limit.',
+          'حجم الملف أكبر من الحد الأقصى 25 ميجابايت.',
+        ),
+      );
+      return;
+    }
+
     setUploadError(null);
     setUploadingFiles(true);
     try {
@@ -450,11 +670,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         }),
         { allowLocalFallback: false, createDemoOcrRecord: false },
       );
-      await handleRecordCashItem(group, {
+      const saved = await handleRecordCashItem(group, {
         file_id: uploaded.id,
         file_name: uploaded.filename,
         drive_path: `FiBu/Kasse/${periodKey}/`,
       });
+      if (!saved) throw new Error('The file uploaded but its bookkeeping record could not be saved.');
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
       setUploadError(
@@ -486,7 +707,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             {route !== 'start' && (
               <button
                 type="button"
-                onClick={() => setRoute('start')}
+                onClick={() => {
+                  if (route === 'bank' && selectedBankAccountId) {
+                    setSelectedBankAccountId(null);
+                  } else {
+                    setSelectedBankAccountId(null);
+                    setRoute('start');
+                  }
+                }}
                 className="flex size-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 <ArrowLeft className="size-5" />
@@ -495,7 +723,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             <div>
               <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
                 {route === 'start' && t3(lang, 'Financial accounting', 'Finanzbuchhaltung', 'المحاسبة المالية')}
-                {route === 'bank' && t3(lang, 'Bank', 'Bank', 'البنك')}
+                {route === 'bank' && !selectedBankAccount && t3(lang, 'Bank', 'Bank', 'البنك')}
+                {route === 'bank' && selectedBankAccount && `${selectedBankAccount.bankName} ···· ${selectedBankAccount.last4}`}
                 {route === 'kasse' && t3(lang, 'Cash', 'Kasse', 'النقد')}
               </h1>
               <p className="text-xs text-slate-500">{monthYearLabel}</p>
@@ -666,10 +895,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           'كشوف الحساب والإيصالات لحساباتك التجارية',
                         )}
                       </p>
-                      <div className="mt-3">
-                        {bankAccounts.length === 0 ? (
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {totalBankBalance !== null && (
+                          <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-xs font-bold text-indigo-800">
+                            {t3(lang, 'Balance', 'Stand', 'الرصيد')}: €{totalBankBalance.toFixed(2)}
+                          </span>
+                        )}
+                        {bankAccounts.length === 0 && bankDocs.length === 0 ? (
                           <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
                             {t3(lang, 'No accounts yet', 'Noch keine Konten', 'لا توجد حسابات بعد')}
+                          </span>
+                        ) : bankAccounts.length === 0 && bankDocs.length > 0 ? (
+                          <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700">
+                            {bankDocs.length}{' '}
+                            {t3(lang, 'bank file(s) uploaded', 'Bankdatei(en) hochgeladen', 'ملفات بنكية مرفوعة')}
                           </span>
                         ) : missingStatementsCount > 0 ? (
                           <span className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-bold text-amber-800">
@@ -713,9 +952,15 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           {t3(lang, 'Balance', 'Bestand', 'الرصيد')}: €
                           {cashMetrics.balance.toFixed(2)}
                         </span>
-                        {cashMetrics.cashReceipts > 0 && (
+                        {cashMetrics.cashStatements > 0 && (
+                          <span className="rounded-md bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">
+                            {cashMetrics.cashStatements} {t3(lang, 'statement(s) ✓', 'Kassenbericht(e) ✓', 'كشف نقدي ✓')}
+                          </span>
+                        )}
+                        {(cashMetrics.cashReceipts + cashMetrics.zReports + cashMetrics.paperPages + cashDocs.length) > 0 && (
                           <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
-                            {cashMetrics.cashReceipts} {t3(lang, 'receipts', 'Belege', 'إيصالات')}
+                            {cashMetrics.cashReceipts + cashMetrics.zReports + cashMetrics.paperPages + cashDocs.length}{' '}
+                            {t3(lang, 'file(s)', 'Datei(en)', 'ملف(ات)')}
                           </span>
                         )}
                       </div>
@@ -737,6 +982,306 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             {/* ==================== ROUTE: #bank ==================== */}
             {route === 'bank' && (
               <div className="space-y-4">
+                {selectedBankAccount ? (
+                  <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-700">
+                          <Building2 className="size-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-base font-extrabold text-slate-900 truncate">
+                            {selectedBankAccount.bankName} ···· {selectedBankAccount.last4}
+                            {selectedBankAccount.label ? ` (${selectedBankAccount.label})` : ''}
+                          </div>
+                          <div className="text-xs font-mono text-slate-500 truncate">
+                            {selectedBankAccount.ibanClean}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBankAccountId(null)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700"
+                        >
+                          <ArrowLeft className="size-3.5" />
+                          <span>{t3(lang, 'All accounts', 'Alle Konten', 'كل الحسابات')}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const st = accountStats[selectedBankAccount.id] || {
+                        hasStatement: false,
+                        receipts: 0,
+                        latestStmt: null,
+                        periodStmt: null,
+                      };
+                      const activeStmt = st.periodStmt || st.latestStmt;
+                      const accountMoneyStmts = (moneySummary?.statements ?? []).filter((s) => {
+                        if (s.type !== 'bank') return false;
+                        const sIban = cleanIban(s.iban || '');
+                        return (
+                          (sIban && sIban === selectedBankAccount.ibanClean) ||
+                          (selectedBankAccount.moneyAccountId && s.account_id === selectedBankAccount.moneyAccountId)
+                        );
+                      });
+                      const accRecords = periodRecords.filter(
+                        (r) => strVal((r.data as Record<string, JsonValue>).account_id) === selectedBankAccount.id,
+                      );
+                      const matchingBankDocs = bankDocs.filter((doc) => {
+                        const txt = `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`.toLowerCase();
+                        return txt.includes(selectedBankAccount.last4.toLowerCase());
+                      });
+
+                      return (
+                        <div className="space-y-4">
+                          {/* Live Account Value Summary from Money Tracking */}
+                          {activeStmt && (
+                            <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3.5 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-bold text-slate-600">
+                                  {t3(lang, 'Latest Statement Value', 'Aktueller Kontostand', 'قيمة الكشف الأخيرة')} · {activeStmt.month}
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-bold ${
+                                    activeStmt.balance_status === 'verified'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : activeStmt.balance_status === 'mismatch'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {activeStmt.balance_status === 'verified'
+                                    ? t3(lang, 'Balanced ✓', 'Abgestimmt ✓', 'متوازن ✓')
+                                    : activeStmt.balance_status === 'mismatch'
+                                      ? t3(lang, 'Check mismatch', 'Abweichung prüfen', 'يحتاج مراجعة')
+                                      : t3(lang, 'Pending', 'Ausstehend', 'قيد الانتظار')}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2">
+                                <div>
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    {t3(lang, 'Money In', 'Eingänge', 'الوارد')}
+                                  </div>
+                                  <div className="text-sm sm:text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                                    +{formatMoneyLocale(Number.parseFloat(activeStmt.total_in || '0') || 0, activeStmt.currency || 'EUR')}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    {t3(lang, 'Money Out', 'Ausgänge', 'الصادر')}
+                                  </div>
+                                  <div className="text-sm sm:text-base font-extrabold text-rose-700 tabular-nums mt-0.5">
+                                    −{formatMoneyLocale(Number.parseFloat(activeStmt.total_out || '0') || 0, activeStmt.currency || 'EUR')}
+                                  </div>
+                                </div>
+                                <div className="text-right">
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    {t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
+                                  </div>
+                                  <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                                    {formatMoneyLocale(Number.parseFloat(activeStmt.closing_balance || '0') || 0, activeStmt.currency || 'EUR')}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Plain-English 2-Card Upload Guide for Clients */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 flex flex-col justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-extrabold text-indigo-950">
+                                    {t3(lang, '1. Monthly Bank Statement', '1. Monatlicher Kontoauszug', '1. كشف الحساب الشهري')}
+                                  </span>
+                                  {st.hasStatement ? (
+                                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                      {t3(lang, 'Uploaded ✓', 'Vorhanden ✓', 'تم الرفع ✓')}
+                                    </span>
+                                  ) : (
+                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                      {t3(lang, 'Needed once/month', '1× pro Monat', 'مطلوب شهرياً')}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] leading-relaxed text-slate-600">
+                                  {t3(
+                                    lang,
+                                    'Download the monthly PDF or CSV summary from your bank app (shows opening & closing balance).',
+                                    'Laden Sie die monatliche PDF- oder CSV-Übersicht aus Ihrer Bank-App hoch (mit Anfangs- & Endsaldo).',
+                                    'قم برفع ملخص كشف الحساب الشهري (PDF أو CSV) من تطبيق البنك.',
+                                  )}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTargetAccountId(selectedBankAccount.id);
+                                  setUploadError(null);
+                                  setStatementUpload({
+                                    type: 'bank',
+                                    accountId: selectedBankAccount.moneyAccountId,
+                                    iban: selectedBankAccount.ibanClean,
+                                    bankName: selectedBankAccount.bankName,
+                                  });
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs"
+                              >
+                                <FileSpreadsheet className="size-3.5" />
+                                <span>{t3(lang, 'Upload Bank Statement', 'Kontoauszug hochladen', 'رفع كشف الحساب')}</span>
+                              </button>
+                            </div>
+
+                            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-extrabold text-slate-900">
+                                    {t3(lang, '2. Bills & Receipts', '2. Rechnungen & Belege', '2. الفواتير والإيصالات')}
+                                  </span>
+                                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                    {st.receipts} {t3(lang, 'uploaded', 'hochgeladen', 'مرفوع')}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] leading-relaxed text-slate-600">
+                                  {t3(
+                                    lang,
+                                    'Upload photos or PDFs of invoices, bills, and receipts paid from this bank account.',
+                                    'Laden Sie Fotos oder PDFs von Rechnungen und Belegen hoch, die von diesem Konto bezahlt wurden.',
+                                    'قم برفع صور أو ملفات PDF للفواتير والإيصالات المدفوعة من هذا الحساب.',
+                                  )}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTargetAccountId(selectedBankAccount.id);
+                                  setScanPages([]);
+                                  setScanFiles([]);
+                                  setPendingDocs([]);
+                                  setUploadError(null);
+                                  setUploadStep('source');
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-800 shadow-xs"
+                              >
+                                <Receipt className="size-3.5 text-indigo-600" />
+                                <span>{t3(lang, 'Add Receipt / Bill', 'Beleg / Rechnung hinzufügen', 'إضافة إيصال / فاتورة')}</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                            <span>{monthYearLabel}</span>
+                          </div>
+
+                          {accRecords.length === 0 && matchingBankDocs.length === 0 && accountMoneyStmts.length === 0 ? (
+                            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center space-y-2">
+                              <p className="text-sm font-bold text-slate-700">
+                                {t3(
+                                  lang,
+                                  'No documents uploaded for this account yet',
+                                  'Noch keine Dokumente für dieses Konto hochgeladen',
+                                  'لم يتم رفع مستندات لهذا الحساب بعد',
+                                )}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {t3(
+                                  lang,
+                                  'Use "Upload Bank Statement" or "Add Receipt / Bill" above to add documents to this account.',
+                                  'Nutzen Sie oben „Kontoauszug hochladen“ oder „Beleg / Rechnung hinzufügen“.',
+                                  'استخدم "رفع كشف الحساب" أو "إضافة إيصال / فاتورة" أعلاه لإضافة مستندات إلى هذا الحساب.',
+                                )}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                              {accountMoneyStmts.map((stmt) => (
+                                <div key={`mt-${stmt.id}`} className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+                                      <FileSpreadsheet className="size-4" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{stmt.filename}</div>
+                                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500">
+                                        <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                                          {stmt.month}
+                                        </span>
+                                        <span>
+                                          {t3(lang, 'Open', 'Anfang', 'البداية')}: {formatMoneyLocale(Number.parseFloat(stmt.opening_balance || '0') || 0, stmt.currency || 'EUR')} →{' '}
+                                          {t3(lang, 'Close', 'Ende', 'النهاية')}: <strong>{formatMoneyLocale(Number.parseFloat(stmt.closing_balance || '0') || 0, stmt.currency || 'EUR')}</strong>
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                      stmt.balance_status === 'verified'
+                                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                                        : stmt.balance_status === 'mismatch'
+                                          ? 'bg-amber-50 border border-amber-200 text-amber-800'
+                                          : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    {stmt.status}
+                                  </span>
+                                </div>
+                              ))}
+                              {accRecords.map((rec) => {
+                                const d = rec.data as Record<string, JsonValue>;
+                                const group = strVal(d.document_group);
+                                const isStatement = group === 'bank_statement';
+                                const fileName = strVal(d.file_name) || (isStatement ? 'Bank Statement' : 'Receipt');
+                                return (
+                                  <div key={rec.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <div className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${isStatement ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-700'}`}>
+                                        {isStatement ? <FileSpreadsheet className="size-4" /> : <Receipt className="size-4" />}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{fileName}</div>
+                                        <div className="flex items-center gap-2 mt-0.5">
+                                          <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${isStatement ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700'}`}>
+                                            {isStatement
+                                              ? t3(lang, 'Bank Statement', 'Kontoauszug', 'كشف حساب')
+                                              : t3(lang, 'Receipt / Bill', 'Beleg / Rechnung', 'إيصال / فاتورة')}
+                                          </span>
+                                          <span className="text-[11px] text-slate-400">{monthYearLabel}</span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <span className="shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                                      {t3(lang, 'Synced ✓', 'Gespeichert ✓', 'تم الحفظ ✓')}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              {matchingBankDocs.map((doc) => (
+                                <div key={doc.id} className="p-3.5 flex items-center justify-between gap-3 bg-white">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+                                      <FileText className="size-4" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{doc.name}</div>
+                                      <div className="text-[11px] text-slate-500">{doc.documentType || monthYearLabel}</div>
+                                    </div>
+                                  </div>
+                                  <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                                    {doc.status || 'Synced'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : (
                 <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -746,9 +1291,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       <p className="text-xs text-slate-500">
                         {t3(
                           lang,
-                          'One uniform Upload button per account — files are classified automatically.',
-                          'Ein einheitlicher Upload-Button pro Konto — automatische Erkennung.',
-                          'زر رفع موحد لكل حساب — يتم تصنيف الملفات تلقائياً.',
+                          'Select an account to open it and upload statements or receipts.',
+                          'Wählen Sie ein Konto aus, um Kontoauszüge und Belege hochzuladen.',
+                          'اختر حساباً لفتحه ورفع كشوف الحساب أو الإيصالات.',
                         )}
                       </p>
                     </div>
@@ -789,11 +1334,26 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   ) : (
                     <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
                       {bankAccounts.map((acc) => {
-                        const st = accountStats[acc.id] || { hasStatement: false, receipts: 0 };
+                        const st = accountStats[acc.id] || {
+                          hasStatement: false,
+                          receipts: 0,
+                          latestStmt: null,
+                          periodStmt: null,
+                        };
+                        const rowStmt = st.periodStmt || st.latestStmt;
                         return (
                           <div
                             key={acc.id}
-                            className="p-4 flex items-center justify-between gap-3 bg-white"
+                            onClick={() => setSelectedBankAccountId(acc.id)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedBankAccountId(acc.id);
+                              }
+                            }}
+                            className="p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-white hover:bg-slate-50/80 transition cursor-pointer"
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
@@ -814,6 +1374,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                       {t3(lang, 'Statement missing', 'Kontoauszug fehlt', 'الكشف مفقود')}
                                     </span>
                                   )}
+                                  {rowStmt && (
+                                    <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-extrabold text-indigo-900 tabular-nums">
+                                      {t3(lang, 'Balance', 'Stand', 'الرصيد')}:{' '}
+                                      {formatMoneyLocale(Number.parseFloat(rowStmt.closing_balance || '0') || 0, rowStmt.currency || 'EUR')}
+                                    </span>
+                                  )}
+                                  {rowStmt && (
+                                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                      (+{formatMoneyLocale(Number.parseFloat(rowStmt.total_in || '0') || 0, rowStmt.currency || 'EUR')} / −
+                                      {formatMoneyLocale(Number.parseFloat(rowStmt.total_out || '0') || 0, rowStmt.currency || 'EUR')})
+                                    </span>
+                                  )}
                                   <span className="text-xs text-slate-500">
                                     {t3(lang, 'Receipts:', 'Belege:', 'الإيصالات:')} {st.receipts}
                                   </span>
@@ -821,21 +1393,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               </div>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTargetAccountId(acc.id);
-                                setScanPages([]);
-                                setScanFiles([]);
-                                setPendingDocs([]);
-                                setUploadError(null);
-                                setUploadStep('source');
-                              }}
-                              className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800"
-                            >
-                              <Upload className="size-3.5 text-indigo-600" />
-                              <span>{t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
+                                <span>{t3(lang, 'Open', 'Öffnen', 'فتح')}</span>
+                                <ChevronRight className="size-3.5" />
+                              </span>
+                            </div>
                           </div>
                         );
                       })}
@@ -854,6 +1417,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                     </span>
                   </p>
                 </div>
+                )}
 
                 {/* Note & Send Month */}
                 <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
@@ -883,9 +1447,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               <div className="space-y-4">
                 {/* Persistent Mode Selector */}
                 <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
-                  <label className="block text-sm font-extrabold text-slate-900">
-                    {t3(lang, 'How do you keep your cash records?', 'Wie führen Sie Ihre Kasse?', 'كيف تحتفظ بسجلاتك النقدية؟')}
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-sm font-extrabold text-slate-900">
+                      {t3(lang, 'How do you keep your cash records?', 'Wie führen Sie Ihre Kasse?', 'كيف تحتفظ بسجلاتك النقدية؟')}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setStatementUpload({ type: 'cash' })}
+                      className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      {t3(lang, 'Upload cash statement', 'Kassenbericht hochladen', 'رفع كشف النقد')}
+                    </button>
+                  </div>
                   <div className="grid grid-cols-3 rounded-2xl bg-slate-100 p-1">
                     {(
                       [
@@ -918,45 +1491,125 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
                 {/* Mode-Specific Block */}
                 {cashMode === 'app' && (
-                  <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-500">
-                        {t3(lang, 'Cash balance', 'Kassenbestand', 'الرصيد النقدي')}
-                      </span>
-                      <span className="text-xl font-extrabold text-emerald-700">
-                        €{cashMetrics.balance.toFixed(2)}
-                      </span>
+                  <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+                    {/* 3-Card Cash Summary */}
+                    <div className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-50 border border-slate-200/80 p-3">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          {t3(lang, 'Cash In', 'Einnahmen', 'الوارد')}
+                        </div>
+                        <div className="text-sm sm:text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                          +€{cashMetrics.totalIn.toFixed(2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          {t3(lang, 'Cash Out', 'Ausgaben', 'المصروف')}
+                        </div>
+                        <div className="text-sm sm:text-base font-extrabold text-rose-700 tabular-nums mt-0.5">
+                          −€{cashMetrics.totalOut.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          {t3(lang, 'Balance', 'Bestand', 'الرصيد')}
+                        </div>
+                        <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                          €{cashMetrics.balance.toFixed(2)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      <select
-                        value={cashAppType}
-                        onChange={(e) => setCashAppType(e.target.value as 'income' | 'expense')}
-                        className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold"
-                      >
-                        <option value="income">+ {t3(lang, 'Income', 'Einnahme', 'دخل')}</option>
-                        <option value="expense">− {t3(lang, 'Expense', 'Ausgabe', 'مصروف')}</option>
-                      </select>
-                      <input
-                        type="number"
-                        step="0.01"
-                        placeholder="0.00 €"
-                        value={cashAppAmount}
-                        onChange={(e) => setCashAppAmount(e.target.value)}
-                        className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                      />
+
+                    {/* Clear 2-Button Toggle: Received vs Paid Out */}
+                    <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (!Number(cashAppAmount)) return;
-                          void handleRecordCashItem('cash_entry', {
+                        onClick={() => setCashAppType('income')}
+                        className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border transition cursor-pointer ${
+                          cashAppType === 'income'
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        + {t3(lang, 'Cash Received (Income)', 'Bargeld erhalten (+)', 'نقد مستلم (+)')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCashAppType('expense')}
+                        className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border transition cursor-pointer ${
+                          cashAppType === 'expense'
+                            ? 'border-rose-500 bg-rose-50 text-rose-900 shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        − {t3(lang, 'Cash Paid Out (Expense)', 'Bar bezahlt (−)', 'نقد مدفوع (−)')}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'What was this for?', 'Wofür war das?', 'ما سبب العملية؟')}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={cashAppDescription}
+                          onChange={(e) => setCashAppDescription(e.target.value)}
+                          placeholder={t3(lang, 'e.g. Daily shop sales, coffee, taxi', 'z. B. Tagesumsatz, Kaffee, Taxi', 'مثال: مبيعات يومية، قهوة، تاكسي')}
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Date', 'Datum', 'التاريخ')}
+                        </label>
+                        <input
+                          type="date"
+                          value={cashAppDate}
+                          onChange={(e) => setCashAppDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          {t3(lang, 'Amount (€)', 'Betrag (€)', 'المبلغ (€)')}
+                        </label>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          placeholder="0.00"
+                          value={cashAppAmount}
+                          onChange={(e) => setCashAppAmount(e.target.value)}
+                          className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-mono font-bold"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Number(cashAppAmount) <= 0 || !cashAppDescription.trim() || createRecord.isPending}
+                        onClick={async () => {
+                          if (Number(cashAppAmount) <= 0 || !cashAppDescription.trim()) return;
+                          const saved = await handleRecordCashItem('cash_entry', {
                             direction: cashAppType,
                             amount: Number(cashAppAmount),
+                            description: cashAppDescription.trim(),
+                            date: cashAppDate,
                           });
-                          setCashAppAmount('');
+                          if (saved) {
+                            setCashAppAmount('');
+                            setCashAppDescription('');
+                          }
                         }}
-                        className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white"
+                        className={`sm:col-span-2 rounded-xl py-3 text-xs font-extrabold text-white transition disabled:opacity-40 ${
+                          cashAppType === 'income'
+                            ? 'bg-emerald-600 hover:bg-emerald-700'
+                            : 'bg-rose-600 hover:bg-rose-700'
+                        }`}
                       >
-                        {t3(lang, 'Add', 'Buchen', 'إضافة')}
+                        {cashAppType === 'income'
+                          ? t3(lang, '+ Save Cash Income', '+ Bareinnahme speichern', '+ حفظ دخل نقدي')
+                          : t3(lang, '− Save Cash Expense', '− Barausgabe speichern', '− حفظ مصروف نقدي')}
                       </button>
                     </div>
                   </div>
@@ -964,19 +1617,36 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
                 {cashMode === 'paper' && (
                   <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
-                    <h3 className="text-sm font-extrabold text-slate-900">
-                      {t3(lang, 'Paper cash book pages', 'Papier-Kassenbuch Seiten', 'صفحات سجل النقد الورقي')}
-                    </h3>
-                    <label className="cursor-pointer flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-slate-900">
+                        {t3(lang, 'Paper cash book pages', 'Papier-Kassenbuch Seiten', 'صفحات سجل النقد الورقي')}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {t3(
+                          lang,
+                          'Take a photo or upload a PDF scan of your handwritten cash book pages.',
+                          'Fotografieren Sie Ihre Kassenbuch-Seiten oder laden Sie einen PDF-Scan hoch.',
+                          'التقط صورة أو ارفع ملف PDF لصفحات دفتر النقد الورقي.',
+                        )}
+                      </p>
+                    </div>
+                    <label className="cursor-pointer flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
                       <Camera className="size-4" />
-                      <span>{t3(lang, 'Photograph page', 'Seite fotografieren', 'تصوير صفحة')}</span>
+                      <span>
+                        {uploadingFiles
+                          ? t3(lang, 'Uploading page...', 'Seite wird hochgeladen...', 'جارٍ رفع الصفحة...')
+                          : t3(lang, 'Upload photo or PDF page', 'Foto oder PDF-Seite hochladen', 'رفع صورة أو صفحة PDF')}
+                      </span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="application/pdf,image/*"
                         className="hidden"
+                        disabled={uploadingFiles}
                         onChange={(e) => {
-                          if (e.target.files?.[0]) {
-                            void handleCashDocumentUpload('cash_book_page', e.target.files[0]);
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) {
+                            void handleCashDocumentUpload('cash_book_page', f);
                           }
                         }}
                       />
@@ -1003,30 +1673,44 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       </p>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white">
+                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
                         <Camera className="size-4" />
-                        <span>{t3(lang, 'Photo', 'Foto', 'صورة')}</span>
+                        <span>
+                          {uploadingFiles
+                            ? t3(lang, 'Uploading...', 'Lädt...', 'جارٍ الرفع...')
+                            : t3(lang, 'Photo', 'Foto', 'صورة')}
+                        </span>
                         <input
                           type="file"
                           accept="image/*"
                           className="hidden"
+                          disabled={uploadingFiles}
                           onChange={(e) => {
-                            if (e.target.files?.[0]) {
-                              void handleCashDocumentUpload('z_report', e.target.files[0]);
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) {
+                              void handleCashDocumentUpload('z_report', f);
                             }
                           }}
                         />
                       </label>
-                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-3 text-xs font-extrabold text-slate-800">
+                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-3 text-xs font-extrabold text-slate-800 transition">
                         <FileSpreadsheet className="size-4 text-emerald-700" />
-                        <span>{t3(lang, 'PDF / export', 'PDF / Export', 'PDF / تصدير')}</span>
+                        <span>
+                          {uploadingFiles
+                            ? t3(lang, 'Uploading...', 'Lädt...', 'جارٍ الرفع...')
+                            : t3(lang, 'PDF / export', 'PDF / Export', 'PDF / تصدير')}
+                        </span>
                         <input
                           type="file"
                           accept=".pdf,.csv,.xml"
                           className="hidden"
+                          disabled={uploadingFiles}
                           onChange={(e) => {
-                            if (e.target.files?.[0]) {
-                              void handleCashDocumentUpload('z_report', e.target.files[0]);
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) {
+                              void handleCashDocumentUpload('z_report', f);
                             }
                           }}
                         />
@@ -1039,39 +1723,143 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 )}
 
                 {/* Cash Receipts Row (Always visible in all 3 modes) */}
-                <label className="cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between shadow-2xs">
-                  <div className="flex items-center gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <label className="cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between gap-3 shadow-2xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                       <Receipt className="size-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-sm font-bold text-slate-900">
-                        {t3(lang, 'Cash receipts', 'Barbelege', 'الإيصالات النقدية')}
+                        {t3(lang, 'Cash receipts & bills', 'Barbelege & Rechnungen', 'الإيصالات والفواتير النقدية')}
                       </div>
                       <div className="text-xs text-slate-500">
-                        {t3(lang, 'Receipts for cash payments', 'Belege für Barzahlungen', 'إيصالات المدفوعات النقدية')}
+                        {t3(lang, 'Tap to upload PDF or photo of cash payments', 'PDF oder Foto von Barzahlungen hochladen', 'اضغط لرفع PDF أو صورة المدفوعات النقدية')}
                       </div>
                     </div>
                   </div>
-                  <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-extrabold text-white">
-                    {cashMetrics.cashReceipts}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="rounded-full bg-slate-900 px-2.5 py-1 text-xs font-extrabold text-white">
+                      {cashMetrics.cashReceipts}
+                    </span>
+                    <span className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
+                      {uploadingFiles ? t3(lang, 'Uploading...', 'Lädt...', 'جارٍ الرفع...') : t3(lang, 'Upload', 'Hochladen', 'رفع')}
+                    </span>
+                  </div>
                   <input
                     type="file"
                     accept="application/pdf,image/*"
                     className="hidden"
                     onChange={(e) => {
-                      if (e.target.files?.[0]) {
-                        void handleCashDocumentUpload('cash_receipt', e.target.files[0]);
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) {
+                        void handleCashDocumentUpload('cash_receipt', f);
                       }
                     }}
                   />
                 </label>
 
+                {/* Visible Uploaded Cash Documents & Entries List */}
+                <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {t3(lang, `Cash files & entries (${monthYearLabel})`, `Kassenbelege & Buchungen (${monthYearLabel})`, `ملفات وسجلات النقد (${monthYearLabel})`)}
+                    </h3>
+                    <span className="text-xs font-bold text-slate-500">
+                      {cashPeriodRecords.length + cashDocs.length}
+                    </span>
+                  </div>
+
+                  {cashPeriodRecords.length === 0 && cashDocs.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
+                      {t3(
+                        lang,
+                        'No cash statements, receipts, or entries uploaded for this month yet.',
+                        'Für diesen Monat wurden noch keine Kassenbelege oder Buchungen hochgeladen.',
+                        'لم يتم رفع كشوف أو إيصالات نقدية لهذا الشهر بعد.',
+                      )}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                      {cashPeriodRecords.map((rec) => {
+                        const d = rec.data as Record<string, JsonValue>;
+                        const g = strVal(d.document_group);
+                        const isEntry = g === 'cash_entry';
+                        const isExpense = isEntry && strVal(d.direction) === 'expense';
+                        const amtVal = Number(strVal(d.amount) || 0).toFixed(2);
+                        const title = isEntry
+                          ? strVal(d.description) || 'Cash entry'
+                          : strVal(d.file_name) || g.replace(/_/g, ' ');
+                        const label =
+                          g === 'cash_statement'
+                            ? t3(lang, 'Cash Statement', 'Kassenbericht', 'كشف نقدي')
+                            : g === 'z_report'
+                              ? 'Z-Report'
+                              : g === 'cash_book_page'
+                                ? t3(lang, 'Paper Cash Book', 'Kassenbuch-Seite', 'صفحة دفتر نقدي')
+                                : isEntry
+                                  ? strVal(d.date) || monthYearLabel
+                                  : t3(lang, 'Cash Receipt', 'Barbeleg', 'إيصال نقدي');
+                        return (
+                          <div key={rec.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className={`flex size-9 shrink-0 items-center justify-center rounded-xl font-extrabold text-sm ${
+                                isEntry
+                                  ? isExpense
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}>
+                                {isEntry ? (isExpense ? '−' : '+') : <Banknote className="size-4" />}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{title}</div>
+                                <div className="flex items-center gap-2 mt-0.5">
+                                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                                    {label}
+                                  </span>
+                                  <span className="text-[11px] text-emerald-700 font-semibold">
+                                    {t3(lang, 'Synced ✓', 'Gespeichert ✓', 'محفوظ ✓')}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            {isEntry ? (
+                              <span className={`shrink-0 font-mono text-xs sm:text-sm font-extrabold tabular-nums ${isExpense ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                {isExpense ? `−€${amtVal}` : `+€${amtVal}`}
+                              </span>
+                            ) : (
+                              <span className="shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                                {t3(lang, 'File ✓', 'Datei ✓', 'ملف ✓')}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {cashDocs.map((doc) => (
+                        <div key={doc.id} className="p-3.5 flex items-center justify-between gap-3 bg-white">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                              <FileText className="size-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{doc.name}</div>
+                              <div className="text-[11px] text-slate-500">{doc.documentType || monthYearLabel}</div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                            {doc.status || 'Synced'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={() =>
-                    void handleRecordCashItem('cash_entry', {
+                    void handleRecordCashItem('cash_month_submitted', {
                       month_submitted: true,
                       drive_path: `FiBu/Kasse/${periodKey}/`,
                     })
@@ -1098,6 +1886,26 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
               <AreaDocumentPage
                 {...props}
+                subFilter={route === 'bank' ? 'bank' : route === 'kasse' ? 'cash' : undefined}
+                documents={
+                  route === 'bank'
+                    ? selectedBankAccount
+                      ? bankDocs.filter((doc) =>
+                          `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`
+                            .toLowerCase()
+                            .includes(selectedBankAccount.last4.toLowerCase()),
+                        )
+                      : bankDocs.filter((doc) =>
+                          bankAccounts.some((acc) =>
+                            `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`
+                              .toLowerCase()
+                              .includes(acc.last4.toLowerCase()),
+                          ),
+                        )
+                    : route === 'kasse'
+                      ? cashDocs
+                      : props.documents
+                }
                 area="fibu"
                 description={t3(
                   lang,
@@ -1110,6 +1918,79 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           </aside>
         </div>
       </div>
+
+      {statementUpload && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
+          <div className="mx-auto my-2 max-w-4xl rounded-2xl bg-white p-3 shadow-2xl sm:my-8 sm:p-5">
+            <div className="mb-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setStatementUpload(null)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                {t3(lang, 'Close', 'Schließen', 'إغلاق')}
+              </button>
+            </div>
+            <StatementUploadWizard
+              clientFolder={props.clientKey?.trim() || ''}
+              stmtType={statementUpload.type}
+              defaultMonth={periodKey}
+              initialAccountId={statementUpload.accountId}
+              initialIban={statementUpload.iban}
+              initialBankName={statementUpload.bankName}
+              initialFile={statementUpload.file}
+              uploadedBy={props.clientKey?.trim() || ''}
+              onCompleted={async (stmt) => {
+                const activeAccId = targetAccountId || selectedBankAccountId;
+                if (statementUpload.type === 'bank' && activeAccId) {
+                  try {
+                    await createRecord.mutateAsync({
+                      record_type: 'bookkeeping_submission',
+                      status: 'submitted',
+                      data: {
+                        period: periodKey,
+                        account_id: activeAccId,
+                        money_account_id: stmt.account_id,
+                        document_group: 'bank_statement',
+                        file_id: stmt.drive_file_id || stmt.id,
+                        file_name: stmt.filename,
+                        iban: stmt.iban,
+                        drive_path: `FiBu/Bank/${periodKey}/`,
+                      },
+                    });
+                  } catch {
+                    // Statement is already saved in Money Tracking
+                  }
+                } else if (statementUpload.type === 'cash') {
+                  try {
+                    await createRecord.mutateAsync({
+                      record_type: 'bookkeeping_submission',
+                      status: 'submitted',
+                      data: {
+                        period: periodKey,
+                        money_account_id: stmt.account_id,
+                        document_group: 'cash_statement',
+                        file_id: stmt.drive_file_id || stmt.id,
+                        file_name: stmt.filename,
+                        closing_balance: stmt.closing_balance,
+                        drive_path: `FiBu/Kasse/${periodKey}/`,
+                      },
+                    });
+                  } catch {
+                    // Statement is already saved in Money Tracking
+                  }
+                }
+                setStatementUpload(null);
+                void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                if (clientFolderKey) {
+                  fetchClientMoneySummary(clientFolderKey).then((res) => { if (res) setMoneySummary(res); }).catch(() => {});
+                }
+                notify(t3(lang, 'Statement saved and sent to FinTax.', 'Bericht gespeichert und zur Abstimmung gesendet.', 'تم حفظ الكشف وإرساله للمطابقة.'));
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* MODAL: ADD BANK ACCOUNT */}
       {addOpen && (
@@ -1146,30 +2027,97 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             </div>
 
             {addTab === 'card' && (
-              <label className="cursor-pointer flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 py-5 text-center">
+              <label className="cursor-pointer flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 py-5 px-4 text-center">
                 <CreditCard className="size-6 text-indigo-600" />
                 <span className="text-xs font-bold text-indigo-900">
-                  {t3(lang, 'Take photo of card (card number is never stored)', 'Karte fotografieren (Kartennummer wird nicht gespeichert)', 'صوّر البطاقة (لا يتم حفظ رقم البطاقة)')}
+                  {cardPhotoName
+                    ? cardPhotoName
+                    : t3(lang, 'Take photo of card (max 10 MB, card number is never stored)', 'Karte fotografieren (max. 10 MB, Kartennummer wird nicht gespeichert)', 'صوّر البطاقة (بحد أقصى 10 ميجابايت)')}
                 </span>
-                <input type="file" accept="image/*" className="hidden" />
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    if (!f.type.startsWith('image/')) {
+                      setIbanError(t3(lang, 'Please select a valid image file.', 'Bitte wählen Sie eine gültige Bilddatei.', 'يرجى اختيار ملف صورة صالح.'));
+                      return;
+                    }
+                    if (f.size > 10 * 1024 * 1024) {
+                      setIbanError(t3(lang, 'Card image must be 10 MB or smaller.', 'Kartenfoto darf maximal 10 MB groß sein.', 'يجب ألا يتجاوز حجم الصورة 10 ميجابايت.'));
+                      return;
+                    }
+                    setIbanError(null);
+                    setCardPhotoName(f.name);
+                  }}
+                />
               </label>
             )}
 
             <form onSubmit={handleSaveBankAccount} className="space-y-3">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">IBAN</label>
-                <input
-                  type="text"
-                  required
-                  value={ibanInput}
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {t3(lang, 'Country', 'Land', 'الدولة')}
+                </label>
+                <select
+                  value={ibanCountry}
                   onChange={(e) => {
-                    setIbanInput(formatIban(e.target.value));
+                    const nextCode = e.target.value;
+                    setIbanCountry(nextCode);
+                    setIbanInput((prev) => formatIbanGroups(prev, nextCode));
                     setIbanError(null);
                   }}
-                  placeholder="DE00 0000 0000 0000 0000 00"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 font-mono text-sm"
-                />
-                {ibanError && <p className="mt-1 text-xs font-semibold text-rose-600">{ibanError}</p>}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium"
+                >
+                  {IBAN_COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.name} ({c.code}) · {c.length} chars
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                {(() => {
+                  const spec = IBAN_COUNTRIES.find((c) => c.code === ibanCountry) || IBAN_COUNTRIES[0];
+                  const maxFormatted = spec.length + Math.floor((spec.length - 1) / 4);
+                  const currentLen = cleanIban(ibanInput).length;
+                  const detected = detectBankFromIban(ibanInput);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs font-bold text-slate-700">IBAN</label>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {currentLen}/{spec.length}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={ibanInput}
+                        maxLength={maxFormatted}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const prefix = cleanIban(raw).slice(0, 2);
+                          const targetCountry = IBAN_LENGTH_MAP[prefix] ? prefix : ibanCountry;
+                          if (targetCountry !== ibanCountry && IBAN_LENGTH_MAP[prefix]) {
+                            setIbanCountry(targetCountry);
+                          }
+                          setIbanInput(formatIbanGroups(raw, targetCountry));
+                          setIbanError(null);
+                        }}
+                        placeholder={spec.placeholder}
+                        className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 font-mono text-sm"
+                      />
+                      {detected?.bank && (
+                        <p className="mt-1 text-[11px] font-semibold text-emerald-700">{detected.bank}</p>
+                      )}
+                      {ibanError && <p className="mt-1 text-xs font-semibold text-rose-600">{ibanError}</p>}
+                    </>
+                  );
+                })()}
               </div>
 
               <div>
@@ -1178,6 +2126,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 </label>
                 <input
                   type="text"
+                  maxLength={80}
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
                   placeholder={t3(lang, 'e.g. business account', 'z. B. Geschäftskonto', 'مثال: حساب تجاري')}
