@@ -48,6 +48,7 @@ import { computeOverdueTodoCount, subscribeTodosStore } from './kanzleiTodos';
 import safeStorage from '@/lib/safeStorage';
 import {
   getBackendClientAccounts,
+  getBackendStaffAccounts,
   getAccountingDriveFiles,
   getAccountingCsvExports,
   getReadyBookingsForPeriod,
@@ -56,19 +57,32 @@ import {
   deleteAccountingDriveFile,
   type DriveFile,
 } from '@/services/driveFiles';
-import { ensureLiveEventsConnected } from '@/services/liveEvents';
+import { ensureLiveEventsConnected, subscribeLiveEvents } from '@/services/liveEvents';
+import { fetchAdminCalendarAppointments } from '@/services/calendar';
 import { fetchPaddleOcrRecords, triggerPaddleOcr, deletePaddleOcrRecord, getRecordDocumentUrl, generateClientPdfBlobUrl, parseWarningIssues, type PaddleOcrRecord } from '@/services/paddleOcr';
 import { getISOWeekInfo, generateWeeksForYear, isDateInRecentPreset, type RecentPreset } from './dateFilterUtils';
 import {
-  CALENDAR_STORAGE_KEY,
-  CALENDAR_UPDATED_EVENT,
   CALENDAR_VIEWER_KEY,
   countTodaysAppointments,
-  loadCalendarAppointments,
 } from '../admin/pages/calendar/calendarData';
-import { PORTAL_SYNC_EVENT, readPortalItems } from './portalSync';
+import { fetchAdminCompanyDetailsRecords } from '@/services/companyDetails';
 
 type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 'banking' | 'bookkeeping' | 'correspondence' | 'contracts' | 'payroll' | 'tasks' | 'exports' | 'clients' | 'calendar' | 'company-details' | 'admin';
+
+type AdminDataState = 'backend' | 'mixed' | 'local';
+
+function adminDataState(screen: Screen): AdminDataState {
+  if (['banking', 'bookkeeping', 'calendar', 'company-details', 'contracts', 'correspondence', 'exports', 'payroll', 'tasks'].includes(screen)) {
+    return 'backend';
+  }
+  if (['admin', 'clients', 'overview', 'review', 'uploads'].includes(screen)) return 'mixed';
+  return 'local';
+}
+
+function adminDataLabel(screen: Screen): string {
+  const state = adminDataState(screen);
+  return state === 'backend' ? 'Backend-synced data' : state === 'mixed' ? 'Mixed data sources' : 'Browser-only demo';
+}
 
 const ADMIN_NAV: NavEntry<Screen>[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'clients' },
@@ -117,311 +131,207 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const refreshCompanyDetailsCount = () => {
-      setOpenCompanyDetailsCount(readPortalItems().filter((item) => (item.area === 'stamm' || item.type === 'stamm') && item.status !== 'Erledigt').length);
+    const refreshCompanyDetailsCount = async () => {
+      if (role !== 'admin') return;
+      try {
+        const records = await fetchAdminCompanyDetailsRecords();
+        setOpenCompanyDetailsCount(records.filter((record) => !['approved', 'done'].includes(record.status)).length);
+      } catch (error) {
+        console.warn('Company details count could not be refreshed:', error);
+        setOpenCompanyDetailsCount(0);
+      }
     };
-    const refreshCalendarCount = () => {
-      const { appointments } = loadCalendarAppointments(userName);
+    const refreshCalendarCount = async () => {
       let viewer = userName;
       try {
         viewer = window.localStorage.getItem(CALENDAR_VIEWER_KEY) || userName;
       } catch {
         viewer = userName;
       }
-      setTodayAppointmentCount(countTodaysAppointments(appointments, viewer));
+      try {
+        const appointments = await fetchAdminCalendarAppointments();
+        setTodayAppointmentCount(countTodaysAppointments(appointments, viewer));
+      } catch (error) {
+        console.warn('Shared calendar count could not be refreshed:', error);
+        setTodayAppointmentCount(0);
+      }
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === CALENDAR_STORAGE_KEY || event.key === CALENDAR_VIEWER_KEY) refreshCalendarCount();
+      if (event.key === CALENDAR_VIEWER_KEY) void refreshCalendarCount();
     };
-    refreshCalendarCount();
-    refreshCompanyDetailsCount();
-    window.addEventListener(CALENDAR_UPDATED_EVENT, refreshCalendarCount);
-    window.addEventListener(PORTAL_SYNC_EVENT, refreshCompanyDetailsCount);
+    void refreshCalendarCount();
+    const unsubscribeCalendar = subscribeLiveEvents((event) => {
+      if (event.type === 'calendar_updated') void refreshCalendarCount();
+    });
+    const unsubscribeCompanyDetails = subscribeLiveEvents((event) => {
+      if (event.type === 'client_area_updated' && (!event.area || event.area === 'stamm')) {
+        void refreshCompanyDetailsCount();
+      }
+    });
+    void refreshCompanyDetailsCount();
     window.addEventListener('storage', handleStorage);
-    const interval = window.setInterval(refreshCalendarCount, 60_000);
+    const interval = window.setInterval(() => {
+      void refreshCalendarCount();
+      void refreshCompanyDetailsCount();
+    }, 60_000);
     return () => {
-      window.removeEventListener(CALENDAR_UPDATED_EVENT, refreshCalendarCount);
-      window.removeEventListener(PORTAL_SYNC_EVENT, refreshCompanyDetailsCount);
+      unsubscribeCalendar();
+      unsubscribeCompanyDetails();
       window.removeEventListener('storage', handleStorage);
       window.clearInterval(interval);
     };
-  }, [userName]);
+  }, [role, userName]);
   const allDocuments = useDemoDocumentsStore((state) => state.documents);
 
   // Load real clients from safeStorage and backend database
-  const [realClients, setRealClients] = useState<DemoRoleAssignment[]>(() => {
-    const saved = safeStorage.getItem('fintax-admin-clients');
-    if (saved) {
-      try {
-        const arr = JSON.parse(saved);
-        if (Array.isArray(arr) && arr.length > 0) {
-          return arr.map((c: any) => ({
-            id: c.id || c.email,
-            name: c.company || c.name || 'Client Company',
-            email: c.email || '',
-            role: 'client' as const,
-            loginName: c.username || c.name,
-            active: true,
-            company: c.company || c.name,
-            client_folder: c.client_folder || c.clientFolder,
-          }));
-        }
-      } catch { }
-    }
-    return [
-      { id: 'client@fintax.demo', name: 'Muster GmbH', email: 'client@fintax.demo', role: 'client', loginName: 'clientdemo', active: true, company: 'Muster GmbH', client_folder: '07_002_haris' },
-      { id: 'fin@fintax.client', name: 'Fintax', email: 'fin@fintax.client', role: 'client', loginName: 'fin', active: true, company: 'Fintax', client_folder: '07_005_fintax' },
-    ];
-  });
+  const [realClients, setRealClients] = useState<DemoRoleAssignment[]>([]);
 
-  // Load real staff members (strictly from storage, no dummy fallbacks)
-  const [realStaff, setRealStaff] = useState<DemoRoleAssignment[]>(() => {
-    const saved = safeStorage.getItem('fintax-admin-staff');
-    if (saved) {
-      try {
-        const arr = JSON.parse(saved);
-        if (Array.isArray(arr) && arr.length > 0) {
-          const filtered = arr.filter((s: any) =>
-            !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
-              ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
-          );
-          return filtered.map((s: any) => ({
-            id: s.id || s.email,
-            name: s.name,
-            email: s.email,
-            role: 'staff' as const,
-            active: s.active !== false,
-            roleTitle: s.roleTitle || 'Tax Accountant',
-            assignedCompanies: s.assignedCompanies || [],
-          }));
-        }
-      } catch { }
-    }
-    return [];
-  });
+  const [realStaff, setRealStaff] = useState<DemoRoleAssignment[]>([]);
 
-  // Real-time synchronization of staff and client changes across components & tabs
+  // Use account records from the backend as the canonical client and staff directory.
   useEffect(() => {
-    const handleStaffUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (Array.isArray(customEvent.detail)) {
-        const filtered = customEvent.detail.filter((s: any) =>
-          !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
-            ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
-        );
-        setRealStaff(filtered.map((s: any) => ({
-          id: s.id || s.email,
-          name: s.name,
-          email: s.email,
-          role: 'staff' as const,
-          active: s.active !== false,
-          roleTitle: s.roleTitle || 'Tax Accountant',
-          assignedCompanies: s.assignedCompanies || [],
+    let active = true;
+    const refreshAccounts = async () => {
+      const clientResult = await getBackendClientAccounts().then(
+        (clients) => ({ clients }),
+        (error: unknown) => ({ error }),
+      );
+      if (!active) return;
+      if ('clients' in clientResult) {
+        setRealClients(clientResult.clients.map((client) => ({
+          id: client.id,
+          name: client.company_name,
+          email: client.email || '',
+          role: 'client' as const,
+          loginName: client.username,
+          active: client.is_active,
+          company: client.company_name,
+          client_folder: client.client_folder,
         })));
       } else {
-        const saved = safeStorage.getItem('fintax-admin-staff');
-        if (saved) {
-          try {
-            const arr = JSON.parse(saved);
-            if (Array.isArray(arr)) {
-              const filtered = arr.filter((s: any) =>
-                !(['staff-lena', 'staff-jonas', 'staff-sarah'].includes(s.id) &&
-                  ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(s.email))
-              );
-              setRealStaff(filtered.map((s: any) => ({
-                id: s.id || s.email,
-                name: s.name,
-                email: s.email,
-                role: 'staff' as const,
-                active: s.active !== false,
-                roleTitle: s.roleTitle || 'Tax Accountant',
-                assignedCompanies: s.assignedCompanies || [],
-              })));
-              return;
-            }
-          } catch { }
-        }
-        setRealStaff([]);
+        console.warn('Backend client directory could not be refreshed:', clientResult.error);
+      }
+
+      if (role !== 'admin') return;
+      const staffResult = await getBackendStaffAccounts().then(
+        (staff) => ({ staff }),
+        (error: unknown) => ({ error }),
+      );
+      if (!active) return;
+      if ('staff' in staffResult) {
+        setRealStaff(staffResult.staff
+          .filter((member) => member.role === 'staff')
+          .map((member) => ({
+            id: member.id,
+            name: member.display_name || member.username,
+            email: member.email,
+            role: 'staff' as const,
+            active: member.is_active,
+            roleTitle: 'Staff',
+            assignedCompanies: [],
+          })));
+      } else {
+        console.warn('Backend staff directory could not be refreshed:', staffResult.error);
       }
     };
 
-    const handleClientsUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (Array.isArray(customEvent.detail)) {
-        setRealClients(customEvent.detail.map((b: any) => ({
-          id: b.id || b.email,
-          name: b.company || b.company_name || b.name,
-          email: b.email || '',
-          role: 'client' as const,
-          loginName: b.username || b.loginName || b.name,
-          active: true,
-          company: b.company || b.company_name || b.name,
-          client_folder: b.client_folder || b.clientFolder,
-        })));
+    const refreshOnLocalAccountChange = () => void refreshAccounts();
+    void refreshAccounts();
+    const interval = window.setInterval(() => void refreshAccounts(), 30_000);
+    window.addEventListener('fintax-staff-updated', refreshOnLocalAccountChange);
+    window.addEventListener('fintax-clients-updated', refreshOnLocalAccountChange);
+    window.addEventListener('storage', refreshOnLocalAccountChange);
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (['client_accounts_updated', 'staff_accounts_updated'].includes(event.type)) {
+        void refreshAccounts();
       }
-    };
-
-    window.addEventListener('fintax-staff-updated', handleStaffUpdate);
-    window.addEventListener('fintax-clients-updated', handleClientsUpdate);
-    window.addEventListener('storage', handleStaffUpdate);
+    });
     return () => {
-      window.removeEventListener('fintax-staff-updated', handleStaffUpdate);
-      window.removeEventListener('fintax-clients-updated', handleClientsUpdate);
-      window.removeEventListener('storage', handleStaffUpdate);
+      active = false;
+      window.clearInterval(interval);
+      unsubscribe();
+      window.removeEventListener('fintax-staff-updated', refreshOnLocalAccountChange);
+      window.removeEventListener('fintax-clients-updated', refreshOnLocalAccountChange);
+      window.removeEventListener('storage', refreshOnLocalAccountChange);
     };
-  }, []);
+  }, [role]);
 
-  // Load real documents from Google Drive and backend DB
-  const [liveVaultDocs, setLiveVaultDocs] = useState<DemoDocument[]>(() => {
-    const allLive: DemoDocument[] = [];
-    try {
-      if (typeof window !== 'undefined') {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith('fintax-drive-files-')) {
-            const folder = k.replace('fintax-drive-files-', '');
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const arr = JSON.parse(raw);
-              if (Array.isArray(arr)) {
-                arr.forEach((file: any) => {
-                  const catLower = (file.category || '').toLowerCase();
-                  const area = catLower.includes('formation') || catLower.includes('company')
-                    ? 'formation'
-                    : catLower.includes('payroll')
-                      ? 'payroll'
-                      : catLower.includes('correspondence') || catLower.includes('letter')
-                        ? 'correspondence'
-                        : 'accounting';
-                  const inferredCat: DemoCategory =
-                    area === 'formation'
-                      ? 'company_formation'
-                      : area === 'payroll'
-                        ? 'payroll'
-                        : area === 'correspondence'
-                          ? 'correspondence'
-                          : 'bank_statement';
-                  allLive.push({
-                    id: file.id,
-                    name: file.filename,
-                    clientId: folder === '07_002_haris' ? 'client@fintax.demo' : folder === '07_005_fintax' || folder === '05_004_fin' ? 'fin@fintax.client' : folder,
-                    periodId: `${folder}:${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}`,
-                    category: inferredCat,
-                    area,
-                    documentType: file.document_type || 'Document',
-                    sizeBytes: file.size_bytes,
-                    mimeType: file.mime_type || 'application/pdf',
-                    createdAt: file.uploaded_at || new Date().toISOString(),
-                    status: file.warning ? 'action_required' : 'approved',
-                    confidence: 0.95,
-                    clientSaved: true,
-                    sample: false,
-                    fields: {
-                      documentDate: `${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}-01`,
-                      reference: `#${(file.id || '').slice(0, 8)}`,
-                      grossAmount: file.is_csv ? '0.00' : '1250.00',
-                      vatRate: '19',
-                      vatAmount: '237.50',
-                      netAmount: '1012.50',
-                      counterparty: folder === '07_002_haris' ? 'Muster GmbH' : 'Fintax',
-                      description: file.document_type || 'Accounting record',
-                      debitAccount: '1200',
-                      creditAccount: '8400',
-                    },
-                  } as any);
-                });
-              }
-            }
-          }
-        }
-      }
-    } catch { }
-    return allLive;
-  });
+  const [liveVaultDocs, setLiveVaultDocs] = useState<DemoDocument[]>([]);
+  const [driveFilesError, setDriveFilesError] = useState('');
 
   // Query backend for real clients and Google Drive documents
   useEffect(() => {
     let active = true;
-    getBackendClientAccounts()
-      .then((bClients) => {
-        if (!active || !bClients || bClients.length === 0) return;
-        const mapped = bClients.map((b) => ({
-          id: b.id,
-          name: b.company_name,
-          email: b.email || '',
-          role: 'client' as const,
-          loginName: b.username,
-          active: true,
-          company: b.company_name,
-          client_folder: b.client_folder,
-        }));
-        setRealClients(mapped);
-      })
-      .catch(() => null);
-
     const clientFolders = realClients
       .map((c: any) => c.client_folder || c.clientFolder)
       .filter(Boolean);
-    const foldersToFetch = Array.from(new Set(['07_002_haris', '07_005_fintax', '05_004_fin', ...clientFolders]));
+    const foldersToFetch = Array.from(new Set(clientFolders));
+    const clientIdByFolder = new Map(realClients.map((client: any) => [
+      client.client_folder || client.clientFolder,
+      client.id,
+    ]));
     const includeDeleted = role === 'admin' || role === 'staff';
     ensureLiveEventsConnected();
     const fetchAllTeamVaultFiles = () => {
+      if (foldersToFetch.length === 0) {
+        setLiveVaultDocs([]);
+        setDriveFilesError('');
+        return;
+      }
       Promise.all(
-        foldersToFetch.map((f) => getAccountingDriveFiles(f, 'all', { includeClientDeleted: includeDeleted }).catch(() => []))
+        foldersToFetch.map(async (folder) => {
+          try {
+            return {
+              folder,
+              files: await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: includeDeleted, allowLocalFallback: false }),
+              error: false,
+            };
+          } catch (error) {
+            console.warn(`Drive files for client folder ${folder} could not be refreshed:`, error);
+            return { folder, files: [] as DriveFile[], error: true };
+          }
+        })
       ).then((results) => {
         if (!active) return;
+        const failedFolders = results.filter((result) => result.error).length;
+        setDriveFilesError(failedFolders
+          ? `Drive files could not be refreshed for ${failedFolders} client ${failedFolders === 1 ? 'folder' : 'folders'}.`
+          : '');
         const combined: DemoDocument[] = [];
-        results.forEach((files, idx) => {
-          const folder = foldersToFetch[idx];
+        results.forEach(({ folder, files }) => {
           files.forEach((file) => {
             const catLower = (file.category || '').toLowerCase();
             const area = catLower.includes('formation') || catLower.includes('company')
               ? 'formation'
               : catLower.includes('payroll')
                 ? 'payroll'
-                : catLower.includes('correspondence') || catLower.includes('letter')
+                : catLower.includes('correspondence') || catLower.includes('letter') || catLower.includes('post')
                   ? 'correspondence'
                   : 'accounting';
-            const inferredCat: DemoCategory =
-              area === 'formation'
-                ? 'company_formation'
-                : area === 'payroll'
-                  ? 'payroll'
-                  : area === 'correspondence'
-                    ? 'correspondence'
-                    : 'bank_statement';
+            const inferredCat = DEMO_CATEGORIES.find(([key]) => key === file.category)?.[0] ?? 'other';
             combined.push({
               id: file.id,
               name: file.filename,
-              clientId: folder === '07_002_haris' ? 'client@fintax.demo' : folder === '07_005_fintax' || folder === '05_004_fin' ? 'fin@fintax.client' : folder,
-              periodId: `${folder}:${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}`,
+              clientId: clientIdByFolder.get(folder) || folder,
+              periodId: file.month ? `${folder}:${file.year}-${String(file.month).padStart(2, '0')}` : undefined,
               category: inferredCat,
               area,
               documentType: file.document_type || 'Document',
               sizeBytes: file.size_bytes,
-              mimeType: file.mime_type || 'application/pdf',
-              createdAt: file.uploaded_at || new Date().toISOString(),
-              status: file.warning ? 'action_required' : file.is_csv || file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported' ? 'approved' : file.pipeline_status === 'needs_review' ? 'review' : 'processing',
-              confidence: 0.95,
+              mime: file.mime_type,
+              contentUrl: file.content_url,
+              folder,
+              createdAt: file.uploaded_at,
+              status: file.warning ? 'action_required' : file.pipeline_status === 'ready_for_export' || file.pipeline_status === 'exported' ? 'approved' : file.pipeline_status === 'needs_review' ? 'review' : 'processing',
+              confidence: 0,
               clientSaved: true,
               sample: false,
               isDeleted: Boolean(file.is_deleted),
               deletedByRole: file.deleted_by_role ?? null,
               deletedBy: file.deleted_by ?? null,
               deletedAt: file.deleted_at ?? null,
-              fields: {
-                documentDate: `${file.year || 2026}-${String(file.month || 1).padStart(2, '0')}-01`,
-                reference: `#${(file.id || '').slice(0, 8)}`,
-                grossAmount: file.is_csv ? '0.00' : '1250.00',
-                vatRate: '19',
-                vatAmount: '237.50',
-                netAmount: '1012.50',
-                counterparty: folder === '07_002_haris' ? 'Muster GmbH' : 'Fintax',
-                description: file.document_type || 'Accounting record',
-                debitAccount: '1200',
-                creditAccount: '8400',
-              },
-            } as any);
+              fields: emptyDemoFields(),
+            });
           });
         });
         setLiveVaultDocs(combined);
@@ -460,7 +370,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       active = false;
       window.removeEventListener('fintax-drive-files-changed', handleDriveSyncChange);
     };
-  }, [role, realClients.length]);
+  }, [role, realClients]);
 
   const roleAssignments = useDemoDocumentsStore((state) => state.roleAssignments);
 
@@ -913,6 +823,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     <div
       ref={workspaceRef}
       data-theme={role === 'admin' ? 'light' : undefined}
+      data-workspace-role={role}
       className={`workspace-shell h-screen h-dvh overflow-x-hidden overflow-y-auto bg-bg text-ink ${role === 'admin' && screen === 'overview' ? 'admin-mobile-overview-shell' : ''}`}
       style={role === 'admin' ? { background: 'radial-gradient(1100px 520px at 50% -8%, #ffffff 0%, rgba(255,255,255,0) 70%), linear-gradient(#e8eef8, #eef2f9)' } : undefined}
     >
@@ -947,9 +858,20 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               </button>
             ))}
           </nav>}
-          <Badge tone="warn" className="hidden shrink-0 2xl:inline-flex">INTERACTIVE DEMO</Badge>
-          <div className="ml-auto hidden shrink-0 items-center gap-2 text-xs text-muted whitespace-nowrap 2xl:flex"><span className="size-2 rounded-full bg-green" /> Browser-only · IndexedDB</div>
-          <div className="workspace-topbar-user hidden shrink-0 items-center gap-2.5 border-l hairline pl-3 sm:flex"><div className="grid size-8 place-items-center rounded-full bg-violet/10 text-violet"><Users className="size-4" /></div><div><p className="text-xs font-medium whitespace-nowrap">{userName}</p><p className="text-[11px] text-muted whitespace-nowrap">{roleLabel} Demo User</p></div></div>
+          {role === 'admin' ? (
+            <Badge tone={adminDataState(screen) === 'backend' ? 'ok' : 'warn'} className="hidden shrink-0 2xl:inline-flex">
+              {adminDataLabel(screen)}
+            </Badge>
+          ) : (
+            <Badge tone="warn" className="hidden shrink-0 2xl:inline-flex">INTERACTIVE DEMO</Badge>
+          )}
+          {role === 'admin' && (
+            <div className="ml-auto hidden shrink-0 items-center gap-2 text-xs text-muted whitespace-nowrap 2xl:flex">
+              <span className={`size-2 rounded-full ${adminDataState(screen) === 'backend' ? 'bg-green' : 'bg-amber'}`} />
+              {adminDataLabel(screen)}
+            </div>
+          )}
+          <div className="workspace-topbar-user hidden shrink-0 items-center gap-2.5 border-l hairline pl-3 sm:flex"><div className="grid size-8 place-items-center rounded-full bg-violet/10 text-violet"><Users className="size-4" /></div><div><p className="text-xs font-medium whitespace-nowrap">{userName}</p><p className="text-[11px] text-muted whitespace-nowrap">{roleLabel} account</p></div></div>
           <Button size="sm" aria-label="Log out" title="Log out" className="size-9 shrink-0 p-0 sm:size-auto sm:px-3" onClick={onSignOut} icon={<LogOut className="size-3.5" />}><span className="sr-only sm:not-sr-only">Logout</span></Button>
         </div>
       </header>
@@ -983,11 +905,21 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
 
         <main className={`min-w-0 space-y-5 ${screen === 'exports' ? 'pb-[calc(10rem+env(safe-area-inset-bottom))]' : 'pb-[calc(6rem+env(safe-area-inset-bottom))]'} sm:space-y-6 lg:pb-12 ${role === 'admin' && screen === 'overview' ? 'admin-mobile-overview-main' : ''}`}>
           <div className={`flex flex-wrap items-start justify-between gap-4 ${role === 'admin' && screen === 'overview' ? 'sr-only' : ''}`}>
-            <div><p className="text-xs font-medium uppercase tracking-[.14em] text-cyan">FinTax · {roleLabel} demo workspace</p><h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">{screen === 'overview' ? `${roleLabel} Dashboard` : screenTitle(screen)}</h1><p className="mt-1.5 max-w-2xl text-sm text-muted">{screenDescription(screen, role)}</p></div>
-            <Badge tone="warn" className="sm:hidden">DEMO · browser-only storage</Badge>
+            <div><p className="text-xs font-medium uppercase tracking-[.14em] text-cyan">FinTax · {roleLabel} {role === 'admin' ? adminDataLabel(screen) : 'workspace'}</p><h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">{screen === 'overview' ? `${roleLabel} Dashboard` : screenTitle(screen)}</h1><p className="mt-1.5 max-w-2xl text-sm text-muted">{screenDescription(screen, role)}</p></div>
+            {role === 'admin' && (
+              <Badge tone={adminDataState(screen) === 'backend' ? 'ok' : 'warn'} className="sm:hidden">
+                {adminDataLabel(screen)}
+              </Badge>
+            )}
           </div>
 
           {notice && <div role="status" className="demo-enter flex items-start gap-2 rounded-lg border border-cyan/20 bg-cyan/5 px-3 py-2.5 text-sm"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-cyan" /><span className="min-w-0 flex-1">{notice}</span><button type="button" aria-label="Dismiss notice" onClick={() => setNotice('')}><X className="size-4 text-muted" /></button></div>}
+          {role === 'admin' && driveFilesError && (
+            <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+              <CircleAlert className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0">{driveFilesError} Some client upload data may be missing until the connection recovers.</span>
+            </div>
+          )}
 
           <motion.div key={screen} className="space-y-5 sm:space-y-6" initial={reduce ? false : { opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
             {role === 'admin' && screen !== 'overview' && screen !== 'clients' && screen !== 'admin' && (
@@ -1069,7 +1001,6 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
             )}
             {screen === 'uploads' && role === 'admin' && (
               <AdminClientUploadsPage
-                documents={documents}
                 onNavigateTab={(route) => {
                   const targetScreen: Screen = route === 'review-queue' ? 'review' : route;
                   navigateTo(targetScreen);
@@ -1102,7 +1033,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
               userName={userName}
               onOpenDocument={openDocumentReview}
             />}
-            {screen === 'correspondence' && role === 'admin' && <AdminCorrespondencePage onOpenClientPage={openAdminClientPage} />}
+            {screen === 'correspondence' && role === 'admin' && <AdminCorrespondencePage actorName={userName} onOpenClientPage={openAdminClientPage} />}
             {screen === 'correspondence' && role !== 'admin' && <CorrespondenceWorkspace adminStyle={false} documents={documents} questions={assistantQuestions} userName={userName} onOpen={(id) => { setSelectedId(id); setScreen('review'); }} onCreateFollowUp={(document) => { addFollowUpTask({ title: `Follow up: ${document.name}`, clientId: document.clientId, documentId: document.id, dueDate: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10), owner: userName }, userName); setNotice(`Follow-up task linked to ${document.name} was created.`); }} onReply={replyToAssistantQuestion} />}
             {screen === 'contracts' && role === 'admin' && <AdminContractsPage onOpenClientPage={openAdminClientPage} />}
             {screen === 'payroll' && role === 'admin' && <AdminPayrollPage onOpenBookkeepingReceipt={(kd) => { setBookkeepingClientKd(kd); navigateTo('bookkeeping'); }} />}
@@ -1127,8 +1058,52 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
           </motion.div>
 
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t hairline pt-4 text-[11px] text-muted">
-            <span>FinTax prototype · documents and monthly periods use browser IndexedDB; other demo actions are session-only</span>
-            <span>Sample workflow only · do not upload real personal, payroll, or identity documents</span>
+            {screen === 'bookkeeping' ? (
+              <>
+                <span>Client bookkeeping records and activity are loaded from the backend API.</span>
+                <span>Uploaded files are accessed through the authenticated backend and Google Drive.</span>
+              </>
+            ) : screen === 'company-details' ? (
+              <>
+                <span>Company details submissions and the registered-client directory are loaded from the staff backend.</span>
+                <span>Clients without a submission are clearly listed as accounts, not submissions.</span>
+              </>
+            ) : role === 'admin' && screen === 'correspondence' ? (
+              <>
+                <span>Correspondence submissions, status changes, and replies are saved through the FinTax backend.</span>
+                <span>Client-uploaded letters are linked to their stored file records.</span>
+              </>
+            ) : role === 'admin' && screen === 'contracts' ? (
+              <>
+                <span>Contract submissions and review statuses are loaded from the FinTax backend.</span>
+                <span>Original client uploads are read from each client’s Contracts folder.</span>
+              </>
+            ) : role === 'admin' && screen === 'calendar' ? (
+              <>
+                <span>Appointments are saved in the shared FinTax backend and sync between client and staff pages.</span>
+                <span>Google Calendar synchronization is not connected.</span>
+              </>
+            ) : role === 'admin' && screen === 'payroll' ? (
+              <>
+                <span>Payroll submissions are loaded from the FinTax backend.</span>
+                <span>Uploaded payroll files remain linked to the client submission.</span>
+              </>
+            ) : role === 'admin' && adminDataState(screen) === 'backend' ? (
+              <>
+                <span>Records on this page are loaded from the FinTax backend.</span>
+                <span>Updates are shared after they are saved by the connected service.</span>
+              </>
+            ) : role === 'admin' && adminDataState(screen) === 'mixed' ? (
+              <>
+                <span>This page combines backend records with browser-stored workflow data.</span>
+                <span>Only records confirmed by the connected service are shared across users.</span>
+              </>
+            ) : (
+              <>
+                <span>FinTax prototype · documents and monthly periods use browser IndexedDB; other demo actions are session-only</span>
+                <span>Sample workflow only · do not upload real personal, payroll, or identity documents</span>
+              </>
+            )}
           </footer>
         </main>
       </div>
@@ -1378,7 +1353,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, overdueTod
           {!collapsed && <>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-slate-800">{userName}</span>
-              <span className="block text-[10px] text-slate-500">Admin demo workspace</span>
+              <span className="block text-[10px] text-slate-500">{adminDataLabel(screen)}</span>
             </span>
             <ChevronRight className="size-3.5 rotate-90 text-slate-400 transition group-open:-rotate-90" />
           </>}
@@ -1387,7 +1362,7 @@ function AdminSidebar({ screen, userName, reviewCount, questionCount, overdueTod
         <div className={`absolute bottom-full z-20 mb-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl ${collapsed ? 'start-full ms-2 w-52' : 'inset-x-0'}`}>
           <div className="border-b border-slate-100 px-2 pb-2 pt-1">
             <p className="truncate text-xs font-medium text-slate-800">{userName}</p>
-            <p className="text-[10px] text-slate-500">Admin demo workspace</p>
+            <p className="text-[10px] text-slate-500">{adminDataLabel(screen)}</p>
           </div>
           <button type="button" onClick={() => onNavigate('clients')} className="mt-1 flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900"><Users className="size-3.5" />Client workspaces</button>
           <button type="button" onClick={() => onNavigate('admin')} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900"><Settings2 className="size-3.5" />Administration</button>
@@ -3592,7 +3567,7 @@ function ReviewPanel({ adminStyle, documents, selected, onSelect, onUpdate, onAp
   const current = selected ?? documents[0] ?? null;
   const issues = current ? validateDemoFields(current.fields) : [];
   const originalUrl = useMemo(() => current?.file ? URL.createObjectURL(current.file) : null, [current?.file]);
-  const lowConfidenceCount = documents.filter((item) => item.confidence < 0.8).length;
+  const lowConfidenceCount = documents.filter((item) => item.confidence > 0 && item.confidence < 0.8).length;
   const clientResponseCount = documents.filter((item) => item.clientRequest?.status === 'pending_review').length;
   const queueDocuments = documents.filter((item) => {
     const query = queueSearch.trim().toLowerCase();
@@ -3629,7 +3604,7 @@ function ReviewPanel({ adminStyle, documents, selected, onSelect, onUpdate, onAp
               </span>
               <span className="flex min-w-0 flex-col items-end gap-1">
                 <DocStatus status={item.status} />
-                <span className={`text-[10px] font-semibold tabular-nums ${item.confidence < 0.8 ? 'text-amber-700' : 'text-emerald-700'}`}>{Math.round(item.confidence * 100)}% confidence</span>
+                <span className={`text-[10px] font-semibold tabular-nums ${item.confidence === 0 ? 'text-slate-500' : item.confidence < 0.8 ? 'text-amber-700' : 'text-emerald-700'}`}>{item.confidence > 0 ? `${Math.round(item.confidence * 100)}% confidence` : 'Not analyzed yet'}</span>
               </span>
             </button>
           </li>;
@@ -3638,7 +3613,7 @@ function ReviewPanel({ adminStyle, documents, selected, onSelect, onUpdate, onAp
         <details className="border-t hairline p-3 sm:p-4"><summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-medium [&::-webkit-details-marker]:hidden"><ShieldCheck className="size-4 text-cyan" />Review checklist</summary><p className="mt-2 pl-6 text-[11px] leading-4 text-muted">Verify the original, check extracted values and resolve every validation warning before approval.</p></details>
       </Panel>
       {current ? <Panel className={`min-w-0 overflow-hidden ${adminStyle ? '!rounded-3xl !border-white/80 !bg-white/90 shadow-[0_24px_60px_-34px_rgba(60,80,140,.35)] backdrop-blur' : ''}`}>
-        <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'UPLOADED'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)} · Confidence {Math.round(current.confidence * 100)}%</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
+        <div className={`flex flex-wrap items-start justify-between gap-3 border-b hairline px-4 py-4 sm:px-5 ${adminStyle ? 'bg-white/70' : ''}`}><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="max-w-full truncate font-semibold">{current.name}</h2><Badge tone={current.sample ? 'violet' : 'warn'}>{current.sample ? 'SAMPLE' : 'UPLOADED'}</Badge></div><p className="mt-1 text-xs text-muted">{labelFor(current.category)} · {formatBytes(current.sizeBytes)}{current.confidence > 0 ? ` · Confidence ${Math.round(current.confidence * 100)}%` : ' · Not analyzed yet'}</p>{current.clientId && <p className="mt-1 text-[11px] text-muted">Uploaded by {demoClientIdentityById(current.clientId)?.name ?? current.clientId} · {demoClientIdentityById(current.clientId)?.email ?? current.clientId} · {new Date(current.createdAt).toLocaleString()}</p>}{current.detectedLanguage && <p className="mt-1 text-[11px] text-muted">Language: {current.detectedLanguage} · {current.pageCount ? `${current.pageCount} pages` : 'Page count not available'}</p>}</div><DocStatus status={current.status} /></div>
         {adminStyle && <div className="grid grid-cols-3 border-b hairline bg-slate-50/70 px-3 py-3 text-center sm:px-5">{[['01', 'Verify document'], ['02', 'Check extracted fields'], ['03', 'Choose an action']].map(([step, label], index) => <div key={step} className={`flex items-center justify-center gap-1.5 text-[9px] sm:gap-2 sm:text-[11px] ${index === 0 ? 'font-semibold text-blue-700' : 'text-slate-500'}`}><span className={`grid size-5 shrink-0 place-items-center rounded-full text-[9px] ${index === 0 ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{step}</span><span className="hidden sm:inline">{label}</span></div>)}</div>}
         <div className="grid gap-4 p-3 sm:gap-5 sm:p-5 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div>
@@ -6355,7 +6330,7 @@ function screenDescription(screen: Screen, role: DemoRole) {
     tasks: 'All open recurring to-dos of all active clients with their deadlines, so staff see deadlines without opening each client.',
     exports: 'High-speed PaddleOCR document intelligence: inspect extracted text, bounding blocks, and accounting entities (.txt / .xlsx).',
     clients: 'Main list of all active clients: master-data completeness, documents with Google Drive links, internal tasks, CRM, invoices, and app items.',
-    calendar: 'Team and personal appointments with week, month, and list views. Demo data remains in this browser until Google Calendar is connected.',
+    calendar: 'Shared FinTax appointments with week, month, and list views. Changes sync between staff and client pages; external Google Calendar sync is not connected.',
     'company-details': 'Review and process company master-data submissions and documents received from the client app.',
     admin: 'Values and modules that control the office web app and client app: Global settings, Invoices (admin), CRM quick entry, and App items.',
   };

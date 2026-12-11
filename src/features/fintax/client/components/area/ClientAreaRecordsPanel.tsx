@@ -208,13 +208,24 @@ export default function ClientAreaRecordsPanel({
     );
   }
   const seenMonthSubs = new Set<string>();
+  const seenFiles = new Set<string>();
   const dedupedRecords = (records ?? []).filter((rec) => {
+    if (rec.record_type === 'bank_account') return false;
     const g = typeof rec.data?.document_group === 'string' ? rec.data.document_group : '';
+    const period = String(rec.data?.period || '');
     if (g === 'cash_month_submitted' || g === 'bank_month_submitted') {
-      const key = `${g}|${String(rec.data?.period || '')}`;
+      const key = `${g}|${period}`;
       if (seenMonthSubs.has(key)) return false;
       seenMonthSubs.add(key);
     }
+    const fileId = typeof rec.data?.file_id === 'string' ? rec.data.file_id.trim() : '';
+    const fileName = typeof rec.data?.file_name === 'string' ? rec.data.file_name.trim() : '';
+    const fileKeys = [
+      fileId ? `${g}|id:${fileId}` : '',
+      fileName ? `${g}|name:${fileName.toLowerCase()}|${period}` : '',
+    ].filter(Boolean);
+    if (fileKeys.some((key) => seenFiles.has(key))) return false;
+    fileKeys.forEach((key) => seenFiles.add(key));
     return true;
   });
 

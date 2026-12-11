@@ -34,7 +34,6 @@ import {
   type DriveFile,
 } from '@/services/driveFiles';
 import { ensureLiveEventsConnected } from '@/services/liveEvents';
-import type { DemoDocument } from '../../../../shared/demoWorkflow';
 import {
   PORTAL_SYNC_EVENT,
   readClientSubmissions,
@@ -53,7 +52,6 @@ export type ReceivedFromAppRoute =
   | 'review-queue';
 
 export interface AdminClientUploadsPageProps {
-  documents: DemoDocument[];
   onNavigateTab?: (route: ReceivedFromAppRoute, clientFolder?: string) => void;
   onOpenInvoices?: () => void;
 }
@@ -192,7 +190,6 @@ function classifyFileCategory(file: {
 }
 
 export default function AdminClientUploadsPage({
-  documents,
   onNavigateTab,
   onOpenInvoices,
 }: AdminClientUploadsPageProps) {
@@ -203,6 +200,7 @@ export default function AdminClientUploadsPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [liveFiles, setLiveFiles] = useState<DriveFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [submissions, setSubmissions] = useState<ClientPortalSubmission[]>(() =>
@@ -227,25 +225,18 @@ export default function AdminClientUploadsPage({
 
   // Resolve list of client folders to load
   const clientFolderOptions = useMemo(() => {
-    return clientAccounts.map((c) => {
-      const advId = String(c.advisorId || '7')
-        .replace(/^0+/, '')
-        .padStart(2, '0');
-      const slug = (c.username || c.company || c.name || 'client')
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '_');
-      const raw =
-        c.client_folder ||
-        c.clientFolder ||
-        (c.email === 'client@fintax.demo' ? '07_002_haris' : `${advId}_005_${slug}`);
-      return {
-        id: c.id,
-        company: c.company || c.name,
-        email: c.email,
-        folder: raw.replace(/^clientauth\/?/, ''),
-      };
+    return clientAccounts.flatMap((client) => {
+      const folder = client.client_folder || client.clientFolder;
+      if (!folder) return [];
+      return [{
+        id: client.id,
+        company: client.company || client.name,
+        email: client.email,
+        folder: folder.replace(/^clientauth\/?/, ''),
+      }];
     });
   }, [clientAccounts]);
+  const clientFoldersKey = clientFolderOptions.map((client) => client.folder).join('|');
 
   // Fetch live Google Drive / Vault files across selected client or all clients
   const loadVaultFiles = async () => {
@@ -258,51 +249,20 @@ export default function AdminClientUploadsPage({
 
       const uniqueTargets = Array.from(new Set(targets.filter(Boolean)));
       const batches = await Promise.all(
-        uniqueTargets.map((folder) =>
-          getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true }).catch(
-            () => [] as DriveFile[],
-          ),
-        ),
+        uniqueTargets.map((folder) => getAccountingDriveFiles(folder, 'all', {
+          includeClientDeleted: true,
+          allowLocalFallback: false,
+        })),
       );
-      const merged = batches.flat();
-
-      // Merge any in-memory session DemoDocuments not yet listed
-      const seenIds = new Set(merged.map((f) => f.id));
-      const extraFromStore: DriveFile[] = documents
-        .filter((d) => {
-          if (seenIds.has(d.id)) return false;
-          if (selectedClientFolder === 'all') return true;
-          const owner = (d.clientId || '').toLowerCase();
-          return owner === selectedClientFolder.toLowerCase();
-        })
-        .map((d) => ({
-          id: d.id,
-          client_folder: d.clientId || selectedClientFolder,
-          filename: d.name,
-          category:
-            d.area === 'formation'
-              ? 'Formation'
-              : d.area === 'payroll'
-                ? 'Payroll'
-                : d.area === 'correspondence'
-                  ? 'Correspondence'
-                  : 'Accounting',
-          year: 2026,
-          month: 12,
-          is_csv: d.name.toLowerCase().endsWith('.csv'),
-          mime_type: d.mime || 'application/pdf',
-          size_bytes: d.sizeBytes || 256000,
-          uploaded_by: 'Client App',
-          uploaded_at: d.createdAt || new Date().toISOString(),
-          content_url: driveFileContentUrl(d.id, false),
-          warning: d.validationWarnings?.[0] || null,
-          document_type: d.documentType || d.category,
-        }));
-
-      const combined = [...merged, ...extraFromStore].sort((a, b) =>
+      const combined = batches.flat().sort((a, b) =>
         (b.uploaded_at || '').localeCompare(a.uploaded_at || ''),
       );
       setLiveFiles(combined);
+      setLoadError('');
+    } catch (error) {
+      console.error('Client uploads could not be loaded from Drive:', error);
+      setLiveFiles([]);
+      setLoadError(error instanceof Error ? error.message : 'Client uploads could not be loaded.');
     } finally {
       setLoadingFiles(false);
     }
@@ -314,7 +274,7 @@ export default function AdminClientUploadsPage({
     const onFilesChanged = () => void loadVaultFiles();
     window.addEventListener('fintax-drive-files-changed', onFilesChanged);
     return () => window.removeEventListener('fintax-drive-files-changed', onFilesChanged);
-  }, [selectedClientFolder, clientFolderOptions.length, documents.length]);
+  }, [selectedClientFolder, clientFoldersKey]);
 
   // Compute live counts and query flags for all 6 client categories
   const categoryStats = useMemo(() => {
@@ -609,6 +569,12 @@ export default function AdminClientUploadsPage({
           <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
             <Loader2 className="size-6 animate-spin text-[#1E7A4F]" />
             <span className="text-xs font-semibold">Loading client uploads from Google Drive…</span>
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="p-8 text-center">
+            <AlertTriangle className="mx-auto size-7 text-amber-600" />
+            <p className="mt-2 text-sm font-bold text-slate-800">Client uploads are unavailable</p>
+            <p className="mt-1 text-xs text-slate-600">{loadError}</p>
           </div>
         ) : visibleFiles.length === 0 ? (
           <div className="p-10 text-center space-y-1.5">

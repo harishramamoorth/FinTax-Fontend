@@ -154,23 +154,7 @@ export default function ClientDashboardPage({
     if (clientFolder && clientFolder.trim()) return clientFolder.trim();
     if (session?.clientFolder && session.clientFolder.trim()) return session.clientFolder.trim();
 
-    if (session?.role === 'client') {
-      const adv = (session.advisorId || advisorId || '07').replace(/^0+/, '').padStart(2, '0');
-      const normEmail = (activeClientEmail || session.email || '').toLowerCase().trim();
-      const normUser = (session.userName || activeClient.name || activeClient.company || 'client')
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '_');
-      if (
-        normEmail === 'client@fintax.demo' ||
-        normUser.includes('muster') ||
-        normUser.includes('haris')
-      ) {
-        return '07_002_haris';
-      }
-      return `${adv}_005_${normUser}`;
-    }
-
-    return process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '07_002_haris';
+    return process.env.NEXT_PUBLIC_DRIVE_CLIENT_FOLDER?.trim() || '';
   }, [clientFolder, session, advisorId, activeClientEmail, activeClient]);
 
   const [internalTab, setInternalTab] = useState<ClientDashboardTab>('months');
@@ -221,6 +205,7 @@ export default function ClientDashboardPage({
   const updateDocument = useDemoDocumentsStore((state) => state.updateDocument);
   const deleteDocument = useDemoDocumentsStore((state) => state.deleteDocument);
   const [replacementNotice, setReplacementNotice] = useState<string | null>(null);
+  const [replacementError, setReplacementError] = useState<string | null>(null);
   const portalLang =
     usePortalLanguage((state) => state.language) || (language as AssistantLanguage) || 'en';
   const [correctionModalDoc, setCorrectionModalDoc] = useState<DemoDocument | null>(null);
@@ -560,47 +545,55 @@ export default function ClientDashboardPage({
     const existingDoc = clientDocs.find((d) => d.id === docId);
     const category = existingDoc?.category || 'accounting';
     const blobUrl = typeof URL !== 'undefined' ? URL.createObjectURL(newFile) : undefined;
-
-    updateDocument(docId, {
-      name: newFile.name,
-      sizeBytes: newFile.size,
-      status: 'processing',
-      workflowStage: 'validation',
-      contentUrl: blobUrl,
-      validationWarnings: [],
-      clientRequest: undefined,
-      note: clientNote
-        ? `Client uploaded corrected file: ${clientNote}`
-        : 'Corrected replacement uploaded. Verifying details.',
-      reviewHistory: [
-        ...(existingDoc?.reviewHistory || []),
-        {
-          at: new Date().toISOString(),
-          action: 'Document Replaced',
-          details: `Uploaded corrected replacement: ${newFile.name}`,
-        },
-      ],
-    });
-
-    setCorrectionModalDoc(null);
-    setReplacementNotice(
-      `Corrected document "${newFile.name}" submitted successfully! Sent for verification.`,
-    );
-    setTimeout(() => setReplacementNotice(null), 8000);
-
+    setReplacementError(null);
+    setReplacementNotice(null);
     try {
-      await uploadAccountingDriveFile(
+      if (!resolvedClientFolder) {
+        throw new Error('Your client storage folder is missing. Sign in again before replacing this file.');
+      }
+      const uploaded = await uploadAccountingDriveFile(
         newFile,
         resolvedClientFolder,
         category,
         undefined,
         activePeriod ? { year: activePeriod.year, month: activePeriod.month } : undefined,
+        { allowLocalFallback: false, createDemoOcrRecord: false },
       );
+      let cleanupWarning = '';
       if (docId && !docId.startsWith('doc_new_') && !docId.startsWith('doc_default_')) {
-        await deleteAccountingDriveFile(docId, 'client').catch(() => { });
+        try {
+          await deleteAccountingDriveFile(docId, 'client');
+        } catch (error) {
+          console.warn('Replacement was saved, but the prior Drive file could not be removed:', error);
+          cleanupWarning = ' The previous file could not be removed and may still appear in your file list.';
+        }
       }
+      updateDocument(docId, {
+        name: newFile.name,
+        sizeBytes: newFile.size,
+        status: 'processing',
+        workflowStage: 'validation',
+        contentUrl: blobUrl,
+        validationWarnings: [],
+        clientRequest: undefined,
+        note: clientNote
+          ? `Client uploaded corrected file: ${clientNote}`
+          : 'Corrected replacement uploaded. Verifying details.',
+        reviewHistory: [
+          ...(existingDoc?.reviewHistory || []),
+          {
+            at: new Date().toISOString(),
+            action: 'Document Replaced',
+            details: `Uploaded corrected replacement: ${uploaded.filename}`,
+          },
+        ],
+      });
+      setCorrectionModalDoc(null);
+      setReplacementNotice(`Corrected document "${uploaded.filename}" was saved to your client folder.${cleanupWarning}`);
+      setTimeout(() => setReplacementNotice(null), 8000);
     } catch (err) {
-      console.warn('Drive upload error on replacement:', err);
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+      setReplacementError(err instanceof Error ? err.message : 'The replacement was not saved. Please try again.');
     }
   };
 
@@ -622,6 +615,14 @@ export default function ClientDashboardPage({
             onClick={() => setReplacementNotice(null)}
             className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
           >
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
+      {replacementError && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-900 shadow-sm">
+          <span>{replacementError}</span>
+          <button type="button" onClick={() => setReplacementError(null)} aria-label="Dismiss error" className="text-rose-700 hover:text-rose-900">
             <X className="size-4" />
           </button>
         </div>

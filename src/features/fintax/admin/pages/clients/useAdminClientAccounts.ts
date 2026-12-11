@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import safeStorage from '@/lib/safeStorage';
-import { createBackendClientAccount, getBackendClientAccounts } from '@/services/driveFiles';
+import { getBackendClientAccounts } from '@/services/driveFiles';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 import type { DemoClientAccount } from '../../../shared/demoAccounts';
 
 export type AdminClientAccount = DemoClientAccount & {
@@ -67,9 +68,10 @@ export default function useAdminClientAccounts() {
 
   useEffect(() => {
     let active = true;
-    getBackendClientAccounts()
-      .then((backendClients) => {
-        if (!active || !backendClients?.length) return;
+    const refreshBackendClients = async () => {
+      try {
+        const backendClients = await getBackendClientAccounts();
+        if (!active) return;
         const mapped: AdminClientAccount[] = backendClients.map((client) => ({
           id: client.id,
           name: client.company_name,
@@ -94,49 +96,35 @@ export default function useAdminClientAccounts() {
           if (account.username) passwords.set(account.username.toLowerCase(), account.password);
         }
 
-        const merged: AdminClientAccount[] = mapped.map((account) => ({
+        const canonicalAccounts = mapped.map((account) => ({
           ...account,
           password: account.password
             || passwords.get(account.id)
             || (account.email ? passwords.get(account.email.toLowerCase()) : undefined)
             || (account.username ? passwords.get(account.username.toLowerCase()) : undefined)
-            || 'FinTax#2026!',
         }));
 
-        for (const account of previous) {
-          const email = (account.email || '').toLowerCase().trim();
-          const username = (account.username || '').toLowerCase().trim();
-          const exists = merged.some((candidate) => (
-            candidate.id === account.id
-            || (email && (candidate.email || '').toLowerCase().trim() === email)
-            || (username && (candidate.username || '').toLowerCase().trim() === username)
-          ));
-          if (exists) continue;
-
-          merged.push(account);
-          void createBackendClientAccount({
-            company_name: account.company || account.name,
-            username: account.username || account.name,
-            password: account.password || 'FinTax#2026!',
-            email: account.email,
-            advisor_id: account.advisorId || '7',
-            client_folder: account.client_folder || account.clientFolder,
-            country: account.country,
-            currency: account.currency,
-          }).catch(() => undefined);
-        }
-
-        clientAccountsRef.current = merged;
-        setClientAccounts(merged);
-        safeStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(merged));
-        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: merged }));
-      })
-      .catch((error: unknown) => {
+        clientAccountsRef.current = canonicalAccounts;
+        setClientAccounts(canonicalAccounts);
+        safeStorage.setItem(CLIENTS_STORAGE_KEY, JSON.stringify(canonicalAccounts));
+        window.dispatchEvent(new CustomEvent('fintax-clients-updated', { detail: canonicalAccounts }));
+      } catch (error: unknown) {
         console.warn('Backend clients load notice (offline or starting):', error);
-      });
+      }
+    };
+
+    void refreshBackendClients();
+    const interval = window.setInterval(() => void refreshBackendClients(), 30_000);
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'client_accounts_updated' || (event.type === 'client_area_updated' && event.area === 'stamm')) {
+        void refreshBackendClients();
+      }
+    });
 
     return () => {
       active = false;
+      window.clearInterval(interval);
+      unsubscribe();
     };
   }, []);
 

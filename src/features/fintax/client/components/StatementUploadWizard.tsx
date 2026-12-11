@@ -66,6 +66,17 @@ function monthBounds(ym: string): { from: string; to: string } {
   };
 }
 
+function inferSingleTransactionMonth(transactions: Array<{ date: string }>): string | null {
+  const months = new Set<string>();
+  for (const transaction of transactions) {
+    const match = transaction.date.match(/^(\d{4})-(\d{2})-\d{2}$/);
+    if (!match) continue;
+    const month = Number(match[2]);
+    if (month >= 1 && month <= 12) months.add(`${match[1]}-${match[2]}`);
+  }
+  return months.size === 1 ? Array.from(months)[0] : null;
+}
+
 export default function StatementUploadWizard({
   clientFolder,
   stmtType,
@@ -113,6 +124,8 @@ export default function StatementUploadWizard({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [duplicateInfo, setDuplicateInfo] = useState<{ id: string; filename: string; month: string; iban: string } | null>(null);
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [suggestedMonth, setSuggestedMonth] = useState<string | null>(null);
+  const [acknowledgedPeriodMismatch, setAcknowledgedPeriodMismatch] = useState<string | null>(null);
 
   // Step 3 review & confirm
   const [txRows, setTxRows] = useState<EditableTxRow[]>([]);
@@ -202,6 +215,11 @@ export default function StatementUploadWizard({
     [allCurrencies, currency]
   );
 
+  const periodMismatchKey =
+    suggestedMonth && suggestedMonth !== stmtMonth ? `${stmtMonth}:${suggestedMonth}` : null;
+  const periodMismatchNeedsAcknowledgement =
+    periodMismatchKey !== null && periodMismatchKey !== acknowledgedPeriodMismatch;
+
   const ibanCheck = useMemo(() => validateIbanCountryAware(ibanRaw, country), [ibanRaw, country]);
   const openNum = parseFlexibleDecimal(openingBalance);
   const closeNum = parseFlexibleDecimal(closingBalance);
@@ -261,6 +279,8 @@ export default function StatementUploadWizard({
     setUploadError(null);
     setDuplicateInfo(null);
     setReplaceExisting(false);
+    setSuggestedMonth(null);
+    setAcknowledgedPeriodMismatch(null);
     setExtracting(true);
     setExtractProgress(25);
 
@@ -277,6 +297,8 @@ export default function StatementUploadWizard({
       setExtractProgress(65);
       const preview = await previewStatementExtraction(form);
       setExtractProgress(100);
+      const detectedMonth = inferSingleTransactionMonth(preview.transactions);
+      setSuggestedMonth(detectedMonth && detectedMonth !== stmtMonth ? detectedMonth : null);
 
       if (preview.duplicate && !isAltCsv) {
         setDuplicateInfo(preview.duplicate);
@@ -356,6 +378,10 @@ export default function StatementUploadWizard({
 
   const handleConfirmUpload = async () => {
     if (!selectedFile) return;
+    if (periodMismatchNeedsAcknowledgement) {
+      setUploadError('The transaction dates differ from the selected statement month. Apply the detected month or confirm that the selected month is intentional.');
+      return;
+    }
     if (!liveTotals.isBalanced && !clientNote.trim()) {
       setUploadError('Because there is a balance difference, please add a short note for your advisor before confirming.');
       return;
@@ -868,7 +894,9 @@ export default function StatementUploadWizard({
               disabled={Boolean(step1DisabledReason) || extracting}
               icon={<ArrowRight className="size-4" />}
               onClick={() => {
-                if (selectedFile) {
+                if (selectedFile && txRows.length > 0) {
+                  setStep(3);
+                } else if (selectedFile) {
                   void handleFileExtract(selectedFile);
                 } else {
                   setStep(2);
@@ -877,9 +905,11 @@ export default function StatementUploadWizard({
             >
               {extracting
                 ? `Analyzing (${extractProgress}%)...`
-                : selectedFile
-                  ? 'Analyze & Review'
-                  : 'Next: Upload File'}
+                : selectedFile && txRows.length > 0
+                  ? 'Review & Confirm'
+                  : selectedFile
+                    ? 'Analyze & Review'
+                    : 'Next: Upload File'}
             </Button>
           </div>
         </div>
@@ -1022,6 +1052,41 @@ export default function StatementUploadWizard({
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-1">
               <p className="font-bold">No rows were auto-extracted from {selectedFile?.name}. You can:</p>
               <p>(a) Add transactions manually below, or (b) Import CSV/XLSX instead using our template.</p>
+            </div>
+          )}
+
+          {periodMismatchKey && (
+            <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+              <p className="font-bold">
+                The uploaded transactions are dated {suggestedMonth}, but the selected statement month is {stmtMonth}.
+                Correct the period before saving so the admin totals are grouped with the right month.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const bounds = monthBounds(suggestedMonth);
+                    setStmtMonth(suggestedMonth);
+                    setPeriodFrom(bounds.from);
+                    setPeriodTo(bounds.to);
+                    setAcknowledgedPeriodMismatch(null);
+                    setUploadError(null);
+                  }}
+                >
+                  Use detected month ({suggestedMonth})
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setAcknowledgedPeriodMismatch(periodMismatchKey);
+                    setUploadError(null);
+                  }}
+                >
+                  Keep selected month ({stmtMonth})
+                </Button>
+              </div>
             </div>
           )}
 

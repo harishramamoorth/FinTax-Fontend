@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ClientPortalAreaKey } from '../components/portal/types';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 import {
   createClientAreaRecord,
   deleteClientAreaDraft,
@@ -7,18 +9,31 @@ import {
   markClientAreaRecordPaid,
   replyToClientAreaRecord,
   updateClientAreaDraft,
+  type ClientAreaDraftUpdate,
   type ClientAreaReplyInput,
   type ClientAreaRecordInput,
-  type JsonObject,
 } from './clientAreaApi';
 
 export const clientAreaQueryKeys = {
-  records: (area: ClientPortalAreaKey) => ['client-area', area, 'records'] as const,
+  records: (area: ClientPortalAreaKey, clientScope?: string) =>
+    clientScope
+      ? ['client-area', area, 'records', clientScope] as const
+      : ['client-area', area, 'records'] as const,
 };
 
-export function useClientAreaRecords(area: ClientPortalAreaKey, enabled = true) {
+export function useClientAreaRecords(area: ClientPortalAreaKey, enabled = true, clientScope = '') {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!enabled) return;
+    return subscribeLiveEvents((event) => {
+      if (event.type === 'client_area_updated' && (!event.area || event.area === area)) {
+        void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
+      }
+    });
+  }, [area, enabled, queryClient]);
+
   return useQuery({
-    queryKey: clientAreaQueryKeys.records(area),
+    queryKey: clientAreaQueryKeys.records(area, clientScope),
     queryFn: ({ signal }) => getClientAreaRecords(area, signal),
     enabled,
     staleTime: 15_000,
@@ -40,7 +55,7 @@ export function useCreateClientAreaRecord(area: ClientPortalAreaKey) {
 export function useUpdateClientAreaDraft(area: ClientPortalAreaKey) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: JsonObject }) => updateClientAreaDraft(area, id, data),
+    mutationFn: ({ id, ...update }: { id: string } & ClientAreaDraftUpdate) => updateClientAreaDraft(area, id, update),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
     },

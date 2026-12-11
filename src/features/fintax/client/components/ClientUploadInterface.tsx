@@ -513,12 +513,14 @@ export default function ClientUploadInterface({
     }, 120);
 
     const currentSession = readDemoSession();
-    const advPrefix = String(currentSession?.advisorId || '07').replace(/^0+/, '').padStart(2, '0');
-    const targetFolder = clientFolder || currentSession?.clientFolder || (
-      currentSession?.role === 'client' && currentSession?.userName && !currentSession.userName.toLowerCase().includes('haris') && currentSession.email !== 'client@fintax.demo'
-        ? `${advPrefix}_005_${currentSession.userName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-        : '07_002_haris'
-    );
+    const targetFolder = clientFolder?.trim() || currentSession?.clientFolder?.trim() || '';
+    if (!targetFolder) {
+      clearInterval(progressTimer);
+      setUploading(false);
+      setUploadProgress(0);
+      setQueueError('Your client storage folder is missing. Sign in again or contact FinTax support; this upload was not saved.');
+      return;
+    }
 
     let completedCount = 0;
     const warningsFound: Array<{ name: string; warning: string }> = [];
@@ -558,9 +560,8 @@ export default function ClientUploadInterface({
             }
             const stmtRes = await uploadMoneyStatement(form);
             setUploadedStatementSummary(stmtRes);
-            if (stmtRes.drive_file_id) {
-              docId = stmtRes.drive_file_id;
-            }
+            if (!stmtRes.drive_file_id) throw new Error('The storage service did not confirm the uploaded statement.');
+            docId = stmtRes.drive_file_id;
             if (stmtRes.balance_status === 'mismatch') {
               const msg = `Balance mismatch: ${stmtRes.balance_diff} ${stmtRes.currency}`;
               warningNotice = msg;
@@ -578,18 +579,19 @@ export default function ClientUploadInterface({
               targetFolder,
               backendCategory,
               qf.selectedOption,
-              { year: uploadYear, month: uploadMonth }
+              { year: uploadYear, month: uploadMonth },
+              { allowLocalFallback: false, createDemoOcrRecord: false },
             );
-            if (driveResult?.id) {
-              docId = driveResult.id;
-            }
+            if (!driveResult?.id) throw new Error('The storage service did not confirm the uploaded file.');
+            docId = driveResult.id;
             if (driveResult?.warning) {
               warningNotice = driveResult.warning;
               warningsFound.push({ name: qf.name, warning: driveResult.warning });
             }
           }
         } catch (err) {
-          console.warn('Google Drive direct upload notice:', err);
+          const reason = err instanceof Error ? err.message : 'Storage service failed.';
+          throw new Error(`${qf.name} was not saved to Google Drive: ${reason}`);
         }
 
         completedCount++;
@@ -601,7 +603,7 @@ export default function ClientUploadInterface({
         return {
           id: docId,
           name: qf.name,
-          clientId: currentSession?.email || 'client@fintax.demo',
+          clientId: currentSession?.email || targetFolder,
           folder: targetFolder,
           category: optionToDemoCategory(qf.area, qf.selectedOption),
           area: qf.area,
@@ -629,19 +631,32 @@ export default function ClientUploadInterface({
         } as Partial<DemoDocument>;
       });
 
-      const generatedDocs = await Promise.all(uploadPromises);
+      const uploadResults = await Promise.allSettled(uploadPromises);
+      const generatedDocs = uploadResults.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+      const failedIndices = uploadResults.flatMap((result, index) => result.status === 'rejected' ? [index] : []);
+      if (generatedDocs.length > 0) onUploadSuccess?.(generatedDocs);
+      if (failedIndices.length > 0) {
+        setQueuedFiles(failedIndices.map((index) => queuedFiles[index]));
+        setQueueError(uploadResults
+          .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+          .map((result) => result.reason instanceof Error ? result.reason.message : 'A file could not be saved to Google Drive.')
+          .join(' '));
+        setUploadProgress(0);
+        setUploading(false);
+        setUploadComplete(false);
+        return;
+      }
 
       clearInterval(progressTimer);
       setUploadedWarnings(warningsFound);
       setUploadProgress(100);
       setUploading(false);
       setUploadComplete(true);
-      onUploadSuccess?.(generatedDocs);
     } catch (err) {
       clearInterval(progressTimer);
       setUploading(false);
       setUploadProgress(0);
-      setQueueError('Upload failed. Please try again.');
+      setQueueError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     }
   };
 
@@ -679,9 +694,9 @@ export default function ClientUploadInterface({
             {' — '}
             {t3(
               portalLang,
-              'Files will be saved locally on the server and synced to Drive when the connection is restored. Your uploads are not lost.',
-              'Dateien werden lokal auf dem Server gespeichert und mit Drive synchronisiert, sobald die Verbindung wiederhergestellt ist.',
-              'سيتم حفظ الملفات محلياً وسيتم مزامنتها مع Drive عند استعادة الاتصال. لم تُفقد ملفاتك.'
+              'Uploads require Google Drive. Reconnect and try again; files are not saved locally.',
+              'Uploads erfordern Google Drive. Stellen Sie die Verbindung wieder her und versuchen Sie es erneut; Dateien werden nicht lokal gespeichert.',
+              'يتطلب الرفع الاتصال بـ Google Drive. أعد الاتصال وحاول مرة أخرى؛ لا تُحفظ الملفات محلياً.'
             )}
           </div>
         </div>

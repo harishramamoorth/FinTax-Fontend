@@ -1,20 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
-  Clock,
   ExternalLink,
   Eye,
   FileText,
-  Mail,
-  MessageSquareWarning,
-  Play,
   Search,
-  Send,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -22,117 +15,132 @@ import {
   getAccountingDriveFiles,
   type DriveFile,
 } from '@/services/driveFiles';
-import { ensureLiveEventsConnected } from '@/services/liveEvents';
-import type { DemoDocument } from '../../../../shared/demoWorkflow';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 import {
-  markSubmissionReviewed,
-  PORTAL_SYNC_EVENT,
-  pushAdminQuery,
-  readClientSubmissions,
-  type ClientPortalSubmission,
-} from '../../../../shared/portalSync';
-import useAdminClientAccounts from '../../clients/useAdminClientAccounts';
+  fetchAdminCorrespondenceWorkspace,
+  updateAdminCorrespondenceRecord,
+  type AdminCorrespondenceClient,
+  type AdminCorrespondenceRecord,
+  type AdminCorrespondenceStatus,
+} from '@/services/correspondence';
 
 export type CorrespondenceStatus = 'neu' | 'arbeit' | 'rueck' | 'done';
 
 export interface CorrespondenceItem {
   id: string;
-  kd: number;
   clientFolder: string;
   clientName: string;
   type: 'letter';
-  receivedAt: string; // ISO
-  dueAt: string; // ISO
+  receivedAt: string;
+  dueAt?: string;
   status: CorrespondenceStatus;
   assignee: string;
   title: string;
-  requestType: 'Info only' | 'Please check' | 'Please reply' | 'Objection (Einspruch)';
+  requestType: 'Info only' | 'Please check' | 'Please reply' | 'Objection (Einspruch)' | 'Not specified';
   submittedData: { label: string; value: string }[];
-  files: { id?: string; name: string; drivePath: string }[];
+  files: { id?: string; name: string }[];
   history: { at: string; note: string }[];
   replyText?: string;
   payableAmountEur?: string;
-  submissionId?: string;
+  data: Record<string, unknown>;
 }
 
-const TEAM_MEMBERS = ['M. Niazi', 'Mustafa', 'Team Dubai'];
+function textValue(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
 
-const QUICK_REPLY_TEMPLATES = [
-  {
-    label: 'Objection filed',
-    text: 'We have reviewed the notice and filed a formal objection (Einspruch) with the authority on your behalf. No payment is required until the revised assessment arrives.',
-  },
-  {
-    label: 'Pay amount by due date',
-    text: 'We have checked the notice and confirmed the calculation is correct. Please transfer the stated amount using the reference number before the deadline.',
-  },
-  {
-    label: 'AOK / Insurer clarified',
-    text: 'We have reconciled the contribution statement with your payroll records and submitted the clarification directly to the health insurer.',
-  },
-  {
-    label: 'Info only — filed',
-    text: 'Thank you for forwarding this letter. We have archived it in your FinTax file; no further action is needed from your side.',
-  },
-];
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(textValue) : [];
+}
 
-const SEED_LETTERS: CorrespondenceItem[] = [
-  {
-    id: 'post-3',
-    kd: 750,
-    clientFolder: '07_002_haris',
-    clientName: 'Muster Gastro GmbH',
+function mapStatus(status: string): CorrespondenceStatus {
+  if (status === 'in_review') return 'arbeit';
+  if (status === 'needs_information') return 'rueck';
+  if (status === 'done' || status === 'approved') return 'done';
+  return 'neu';
+}
+
+function mapRequestType(action: string): CorrespondenceItem['requestType'] {
+  if (!action) return 'Not specified';
+  if (action === 'information') return 'Info only';
+  if (action === 'check') return 'Please check';
+  if (action === 'reply') return 'Please reply';
+  if (action === 'objection') return 'Objection (Einspruch)';
+  return 'Not specified';
+}
+
+function mapRecord(record: AdminCorrespondenceRecord): CorrespondenceItem {
+  const data = record.data || {};
+  const fileIds = stringList(data.file_ids);
+  const fileNames = stringList(data.file_names);
+  const files = fileIds.map((id, index) => ({
+    id,
+    name: fileNames[index] || `Attachment ${index + 1}`,
+  }));
+  const requestType = mapRequestType(textValue(data.requested_action));
+  const submittedData: CorrespondenceItem['submittedData'] = [];
+  const add = (label: string, value: unknown) => {
+    const text = textValue(value);
+    if (text) submittedData.push({ label, value: text });
+  };
+  add('Sender', data.sender);
+  add('Reference', data.reference);
+  add('Letter date', data.letter_date);
+  add('Received by client', data.received_date);
+  add('Client request', requestType);
+  add('Client note', data.notes || data.note);
+  add('Amount on letter', data.amount);
+  add('Payment due date', data.due_date);
+  add('Deadline', data.deadline);
+
+  const history: CorrespondenceItem['history'] = Array.isArray(data.history)
+    ? data.history.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const event = entry as Record<string, unknown>;
+        const note = textValue(event.note);
+        return note ? [{ at: textValue(event.at) || record.updated_at, note }] : [];
+      })
+    : [];
+  if (history.length === 0) {
+    history.push({ at: record.created_at, note: 'Received from client portal' });
+  }
+  if (Array.isArray(data.client_replies)) {
+    data.client_replies.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const reply = entry as Record<string, unknown>;
+      const note = textValue(reply.text);
+      if (note) history.push({ at: textValue(reply.created_at) || record.updated_at, note: `Client reply: ${note}` });
+    });
+  }
+
+  const subject = textValue(data.subject) || fileNames[0] || 'Client correspondence';
+  const dueAt = textValue(data.deadline);
+  return {
+    id: record.id,
+    clientFolder: record.client_folder,
+    clientName: record.company_name || record.client_folder,
     type: 'letter',
-    receivedAt: '2026-12-07T20:07:00Z',
-    dueAt: '2026-12-15T02:07:00Z',
-    status: 'neu',
-    assignee: 'Mustafa',
-    title: 'AOK: query about October contribution statement',
-    requestType: 'Please reply',
-    submittedData: [
-      { label: 'Sender', value: 'AOK Hessen' },
-      { label: 'Reference', value: 'BN-2026-10-4471' },
-      { label: 'Client request', value: 'Please reply' },
-      { label: 'Received by client', value: '07/12/2026' },
-    ],
-    files: [
-      {
-        name: 'aok_rueckfrage.jpg',
-        drivePath: 'clientauth/07_002_haris/Correspondence/aok_rueckfrage.jpg',
-      },
-    ],
-    history: [{ at: '07/12, 20:07', note: 'Received via client app' }],
-  },
-  {
-    id: 'post-4',
-    kd: 752,
-    clientFolder: '07_005_weber',
-    clientName: 'Bau & Fassade Weber GmbH',
-    type: 'letter',
-    receivedAt: '2026-12-08T20:07:00Z',
-    dueAt: '2027-01-05T16:07:00Z',
-    status: 'neu',
-    assignee: 'Mustafa',
-    title: 'Tax office: late surcharge VAT €48.00',
-    requestType: 'Please check',
-    submittedData: [
-      { label: 'Sender', value: 'Finanzamt Hanau' },
-      { label: 'Reference', value: '035 228 99887' },
-      { label: 'Client request', value: 'Please check' },
-      { label: 'Received by client', value: '08/12/2026' },
-    ],
-    files: [
-      {
-        name: 'saeumnis.jpg',
-        drivePath: 'clientauth/07_005_weber/Correspondence/saeumnis.jpg',
-      },
-    ],
-    history: [{ at: '08/12, 20:07', note: 'Received via client app' }],
-  },
-];
+    receivedAt: record.created_at,
+    dueAt: dueAt || undefined,
+    status: mapStatus(record.status),
+    assignee: textValue(data.assignee),
+    title: subject,
+    requestType,
+    submittedData,
+    files,
+    history,
+    replyText: textValue(data.fintax_reply || data.staff_reply) || undefined,
+    payableAmountEur: textValue(data.payable_amount_eur) || undefined,
+    data,
+  };
+}
 
-function hoursUntil(iso: string): number {
-  return Math.round((new Date(iso).getTime() - Date.now()) / 3_600_000);
+function hoursUntil(iso?: string): number {
+  if (!iso) return Number.POSITIVE_INFINITY;
+  const timestamp = new Date(iso).getTime();
+  return Number.isFinite(timestamp)
+    ? Math.round((timestamp - Date.now()) / 3_600_000)
+    : Number.POSITIVE_INFINITY;
 }
 
 function urgencyScore(item: CorrespondenceItem): number {
@@ -143,31 +151,52 @@ function urgencyScore(item: CorrespondenceItem): number {
   return 3;
 }
 
-function formatStamp(iso: string): string {
+function formatStamp(iso?: string): string {
+  if (!iso || !Number.isFinite(new Date(iso).getTime())) return 'Not provided';
   const d = new Date(iso);
   return d.toLocaleString('en-GB', {
     day: '2-digit',
     month: '2-digit',
+    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   });
 }
 
+function clientAppPreviewText(item: CorrespondenceItem): string {
+  const status = {
+    neu: 'Submitted — awaiting review.',
+    arbeit: 'In progress.',
+    rueck: 'Waiting for the client to answer a FinTax question.',
+    done: 'Completed.',
+  }[item.status];
+  const reply = item.replyText ? ` Reply: ${item.replyText}` : '';
+  const amount = item.payableAmountEur ? ` Payable amount: €${item.payableAmountEur}.` : '';
+  return `${status}${reply}${amount}`;
+}
+
 export default function AdminCorrespondencePage({
-  documents = [],
+  actorName,
   onOpenClientPage,
 }: {
-  documents?: DemoDocument[];
-  onOpenClientPage?: (kd: number) => void;
+  actorName?: string;
+  onOpenClientPage?: (clientFolder: string) => void;
 }) {
-  const { clientAccounts } = useAdminClientAccounts();
-
-  const [items, setItems] = useState<CorrespondenceItem[]>(SEED_LETTERS);
+  const [items, setItems] = useState<CorrespondenceItem[]>([]);
+  const [clients, setClients] = useState<AdminCorrespondenceClient[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [selectedClientFolder, setSelectedClientFolder] = useState('');
+  const [driveRefreshKey, setDriveRefreshKey] = useState(0);
+  const [clientFiles, setClientFiles] = useState<DriveFile[]>([]);
+  const [clientFilesLoading, setClientFilesLoading] = useState(false);
+  const [clientFilesError, setClientFilesError] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'open' | CorrespondenceStatus | 'all'>('open');
-  const [selectedId, setSelectedId] = useState<string>(SEED_LETTERS[0].id);
+  const [selectedId, setSelectedId] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [collapsedClients, setCollapsedClients] = useState<Record<number, boolean>>({});
+  const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
 
   // Process Form State
@@ -176,120 +205,88 @@ export default function AdminCorrespondencePage({
   const [askMode, setAskMode] = useState(false);
   const [askInput, setAskInput] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<{ name: string; url?: string; path: string } | null>(
-    null,
-  );
+  const [previewUrl, setPreviewUrl] = useState<{ name: string; url?: string; clientFolder: string } | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3200);
   };
 
-  // Merge live client portal correspondence submissions & uploaded correspondence documents
+  const refreshRecords = useCallback(async (): Promise<boolean> => {
+    try {
+      const workspace = await fetchAdminCorrespondenceWorkspace();
+      const liveItems = workspace.records
+        .filter((record) => record.status !== 'draft' && ['correspondence', 'letter'].includes(record.record_type))
+        .map(mapRecord);
+      setClients(workspace.clients);
+      setItems(liveItems);
+      setSelectedId((current) => current && liveItems.some((item) => item.id === current)
+        ? current
+        : liveItems[0]?.id || '');
+      setSelectedClientFolder((current) => workspace.clients.some((client) => client.client_folder === current)
+        ? current
+        : '');
+      setLoadError('');
+      return true;
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Could not load correspondence.');
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    const syncLiveItems = () => {
-      const subs = readClientSubmissions().filter((s) => s.area === 'post');
-      const corrDocs = documents.filter(
-        (d) =>
-          d.area === 'correspondence' ||
-          ['correspondence', 'other_correspondence'].includes(d.category),
-      );
-
-      setItems((prev) => {
-        const existingIds = new Set(prev.map((i) => i.id));
-        const additions: CorrespondenceItem[] = [];
-
-        subs.forEach((sub, idx) => {
-          const id = `sub-${sub.id}`;
-          if (existingIds.has(id)) return;
-          const matchedClient = clientAccounts.find(
-            (c) =>
-              (c.client_folder || c.clientFolder || '').toLowerCase() ===
-              sub.clientKey.toLowerCase(),
-          );
-          additions.push({
-            id,
-            kd: 760 + idx,
-            clientFolder: sub.clientKey,
-            clientName: sub.companyName || matchedClient?.company || sub.clientKey,
-            type: 'letter',
-            receivedAt: sub.createdAt,
-            dueAt: new Date(new Date(sub.createdAt).getTime() + 5 * 86400_000).toISOString(),
-            status: sub.status === 'reviewed' ? 'done' : 'neu',
-            assignee: 'Mustafa',
-            title: sub.title,
-            requestType: 'Please reply',
-            submittedData: [
-              { label: 'Client message', value: sub.detail },
-              { label: 'Submitted via', value: 'Client Web / Mobile Portal' },
-            ],
-            files: (sub.files || []).map((f) => ({
-              id: f.id,
-              name: f.name,
-              drivePath: `clientauth/${sub.clientKey}/Correspondence/${f.name}`,
-            })),
-            history: [{ at: formatStamp(sub.createdAt), note: 'Submitted from client portal' }],
-            submissionId: sub.id,
-          });
-        });
-
-        corrDocs.forEach((doc, idx) => {
-          const id = `doc-${doc.id}`;
-          if (existingIds.has(id)) return;
-          additions.push({
-            id,
-            kd: 770 + idx,
-            clientFolder: doc.clientId || '07_002_haris',
-            clientName: (doc as any).company || doc.clientId || 'Client',
-            type: 'letter',
-            receivedAt: doc.createdAt || new Date().toISOString(),
-            dueAt: new Date(Date.now() + 4 * 86400_000).toISOString(),
-            status: doc.status === 'approved' ? 'done' : 'neu',
-            assignee: 'M. Niazi',
-            title: doc.name,
-            requestType: 'Please check',
-            submittedData: [
-              { label: 'Document type', value: doc.documentType || 'Authority letter' },
-              { label: 'Note', value: doc.note || 'Uploaded by client' },
-            ],
-            files: [
-              {
-                id: doc.id,
-                name: doc.name,
-                drivePath: `clientauth/${doc.clientId || 'vault'}/Correspondence/${doc.name}`,
-              },
-            ],
-            history: [
-              {
-                at: formatStamp(doc.createdAt || new Date().toISOString()),
-                note: 'Uploaded via client portal',
-              },
-            ],
-          });
-        });
-
-        return additions.length > 0 ? [...additions, ...prev] : prev;
+    if (!selectedClientFolder) {
+      setClientFiles([]);
+      setClientFilesError('');
+      setClientFilesLoading(false);
+      return;
+    }
+    let active = true;
+    setClientFilesLoading(true);
+    setClientFilesError('');
+    getAccountingDriveFiles(selectedClientFolder, 'Correspondence', { allowLocalFallback: false })
+      .then((files) => {
+        if (active) setClientFiles(files.filter((file) => !file.is_deleted && !file.is_csv));
+      })
+      .catch((error) => {
+        if (active) {
+          setClientFilesError(error instanceof Error ? error.message : 'Could not load client correspondence files.');
+        }
+      })
+      .finally(() => {
+        if (active) setClientFilesLoading(false);
       });
-    };
-
-    ensureLiveEventsConnected();
-    syncLiveItems();
-    window.addEventListener(PORTAL_SYNC_EVENT, syncLiveItems);
-    window.addEventListener('storage', syncLiveItems);
     return () => {
-      window.removeEventListener(PORTAL_SYNC_EVENT, syncLiveItems);
-      window.removeEventListener('storage', syncLiveItems);
+      active = false;
     };
-  }, [documents, clientAccounts]);
+  }, [selectedClientFolder, driveRefreshKey]);
+
+  useEffect(() => {
+    void refreshRecords();
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'client_area_updated' && (!event.area || event.area === 'post')) {
+        void refreshRecords();
+      }
+      if (event.type === 'files_updated' && event.client_folder === selectedClientFolder) {
+        setDriveRefreshKey((current) => current + 1);
+      }
+    });
+    const poll = window.setInterval(() => void refreshRecords(), 30_000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(poll);
+    };
+  }, [refreshRecords, selectedClientFolder]);
 
   // KPI Counters
   const kpis = useMemo(() => {
     const open = items.filter((i) => i.status !== 'done');
-    const urgent = open.filter((i) => hoursUntil(i.dueAt) <= 72).length;
     const inProgress = open.filter((i) => i.status === 'arbeit').length;
     const waitingClient = open.filter((i) => i.status === 'rueck').length;
     const done = items.filter((i) => i.status === 'done').length;
-    return { openTotal: open.length, urgent, inProgress, waitingClient, done };
+    return { openTotal: open.length, inProgress, waitingClient, done };
   }, [items]);
 
   // Filter & Sort by urgency then deadline
@@ -303,28 +300,30 @@ export default function AdminCorrespondencePage({
         }
         if (!q) return true;
         return (
-          String(item.kd).startsWith(q) ||
+          item.clientFolder.toLowerCase().includes(q) ||
           item.clientName.toLowerCase().includes(q) ||
-          item.title.toLowerCase().includes(q)
+          item.title.toLowerCase().includes(q) ||
+          item.submittedData.some((row) => row.value.toLowerCase().includes(q))
         );
       })
       .sort(
         (a, b) =>
           urgencyScore(a) - urgencyScore(b) ||
-          new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime(),
+          (a.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY) -
+            (b.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY),
       );
   }, [items, search, statusFilter]);
 
   // Group items by client when a client has >1 letter
   const groupedByClient = useMemo(() => {
-    const order = Array.from(new Set(filteredItems.map((i) => i.kd)));
-    return order.map((kd) => {
+    const order = Array.from(new Set(filteredItems.map((i) => i.clientFolder)));
+    return order.map((clientFolder) => {
       const clientItems = filteredItems
-        .filter((i) => i.kd === kd)
+        .filter((i) => i.clientFolder === clientFolder)
         .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime());
       const mostUrgent = [...clientItems].sort((a, b) => urgencyScore(a) - urgencyScore(b))[0];
       return {
-        kd,
+        clientFolder,
         clientName: clientItems[0].clientName,
         items: clientItems,
         mostUrgent,
@@ -338,6 +337,7 @@ export default function AdminCorrespondencePage({
   );
 
   const selectItem = (item: CorrespondenceItem) => {
+    setSelectedClientFolder('');
     setSelectedId(item.id);
     setReplyInput(item.replyText || '');
     setPayInput(item.payableAmountEur || '');
@@ -347,8 +347,32 @@ export default function AdminCorrespondencePage({
     setMobileDetailOpen(true);
   };
 
+  const matchingClients = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return clients
+      .filter((client) => !query || [
+        client.company_name,
+        client.client_folder,
+        client.username,
+        client.email,
+      ].some((value) => value.toLowerCase().includes(query)))
+      .sort((left, right) => left.company_name.localeCompare(right.company_name));
+  }, [clients, search]);
+
+  const selectedClient = clients.find((client) => client.client_folder === selectedClientFolder) || null;
+  const selectedClientItems = selectedClient
+    ? items.filter((item) => item.clientFolder === selectedClient.client_folder)
+    : [];
+
   const renderDeadlineBadge = (item: CorrespondenceItem) => {
     if (item.status === 'done') return null;
+    if (!item.dueAt || !Number.isFinite(new Date(item.dueAt).getTime())) {
+      return (
+        <span className="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+          No deadline
+        </span>
+      );
+    }
     const h = hoursUntil(item.dueAt);
     if (h < 0) {
       return (
@@ -392,47 +416,48 @@ export default function AdminCorrespondencePage({
     );
   };
 
-  const clientAppPreviewText = (item: CorrespondenceItem): string => {
-    const base =
-      item.status === 'done'
-        ? `Letter “Done” with your reply${item.payableAmountEur ? ` (Amount to pay: €${item.payableAmountEur})` : ''}.`
-        : item.status === 'arbeit'
-          ? 'Letter “In progress”.'
-          : 'Letter “New”.';
-    return item.status === 'rueck' ? `Query from FinTax (push). ${base}` : base;
+  const saveUpdate = async (
+    status: AdminCorrespondenceStatus,
+    updates: Record<string, unknown>,
+    successMessage: string,
+  ): Promise<boolean> => {
+    if (!activeItem) return false;
+    setSaving(true);
+    setLoadError('');
+    try {
+      await updateAdminCorrespondenceRecord(activeItem.id, status, updates);
+      const refreshed = await refreshRecords();
+      notify(refreshed
+        ? successMessage
+        : 'Changes were saved, but the latest records could not be reloaded. Use Refresh to try again.');
+      return true;
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Could not update correspondence.');
+      return false;
+    } finally {
+      setSaving(false);
+    }
   };
+
+  const historyWith = (note: string) => [
+    ...(Array.isArray(activeItem?.data.history) ? activeItem.data.history : []),
+    { at: new Date().toISOString(), note },
+  ];
 
   const handleAssigneeChange = (newAssignee: string) => {
     if (!activeItem) return;
-    const nowLabel = formatStamp(new Date().toISOString());
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === activeItem.id
-          ? {
-              ...it,
-              assignee: newAssignee,
-              history: [...it.history, { at: nowLabel, note: `Assigned to ${newAssignee}` }],
-            }
-          : it,
-      ),
+    const history = historyWith(newAssignee ? `Assigned to ${newAssignee}` : 'Assignment cleared');
+    void saveUpdate(
+      activeItem.status === 'neu' ? 'submitted' : activeItem.status === 'arbeit' ? 'in_review' :
+        activeItem.status === 'rueck' ? 'needs_information' : 'done',
+      { data: { assignee: newAssignee, history } },
+      'Assignment saved.',
     );
   };
 
   const handleStartWorking = () => {
     if (!activeItem) return;
-    const nowLabel = formatStamp(new Date().toISOString());
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === activeItem.id
-          ? {
-              ...it,
-              status: 'arbeit',
-              history: [...it.history, { at: nowLabel, note: 'Started working' }],
-            }
-          : it,
-      ),
-    );
-    notify('Status updated to In progress.');
+    void saveUpdate('in_review', { data: { history: historyWith('Started working') } }, 'Status updated to In progress.');
   };
 
   const handleDone = () => {
@@ -442,65 +467,61 @@ export default function AdminCorrespondencePage({
       return;
     }
     setValidationError(null);
-    const nowLabel = formatStamp(new Date().toISOString());
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === activeItem.id
-          ? {
-              ...it,
-              status: 'done',
-              replyText: replyInput.trim(),
-              payableAmountEur: payInput.trim() || undefined,
-              history: [
-                ...it.history,
-                {
-                  at: nowLabel,
-                  note: `Done — reply sent to client app${payInput.trim() ? ` (€${payInput.trim()} payable)` : ''}`,
-                },
-              ],
-            }
-          : it,
-      ),
-    );
-    if (activeItem.submissionId) {
-      markSubmissionReviewed(activeItem.submissionId);
+    const amount = payInput.trim();
+    if (amount && (!Number.isFinite(Number(amount)) || Number(amount) < 0)) {
+      setValidationError('Enter a valid non-negative amount using a decimal point.');
+      return;
     }
-    notify('Done. The client sees your reply and updated status in the app.');
+    const note = `Completed — reply sent to client${amount ? `; payable amount ${amount} EUR` : ''}`;
+    void saveUpdate('done', {
+      fintax_reply: replyInput.trim(),
+      data: {
+        history: historyWith(note),
+        ...(amount ? { payable_amount_eur: amount } : {}),
+      },
+    }, 'Completed. The client can see the reply and updated status.');
   };
 
-  const handleSendQuery = () => {
+  const handleSendQuery = async () => {
     if (!activeItem) return;
     if (!askInput.trim()) {
       setValidationError('Please enter your question for the client.');
       return;
     }
     setValidationError(null);
-    const nowLabel = formatStamp(new Date().toISOString());
-    pushAdminQuery({
-      clientKey: activeItem.clientFolder,
-      area: 'post',
-      refLabel: activeItem.title,
-      from: activeItem.assignee || 'FinTax',
-      text: askInput.trim(),
-    });
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === activeItem.id
-          ? {
-              ...it,
-              status: 'rueck',
-              history: [...it.history, { at: nowLabel, note: `Query sent to client: ${askInput.trim()}` }],
-            }
-          : it,
-      ),
-    );
-    setAskMode(false);
-    setAskInput('');
-    notify('Query pushed directly to the client portal.');
+    const saved = await saveUpdate('needs_information', {
+      query_text: askInput.trim(),
+      data: { history: historyWith(`Question sent to client: ${askInput.trim()}`) },
+    }, 'Question sent to the client portal.');
+    if (saved) {
+      setAskMode(false);
+      setAskInput('');
+    }
   };
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+        <div>
+          <h1 className="m-0 text-sm font-bold text-slate-900">Client correspondence</h1>
+          <p className="m-0 mt-1 text-xs text-slate-600">Live submissions from client accounts</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void refreshRecords()}
+          disabled={loading || saving}
+          className="min-h-9 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-bold text-emerald-900 disabled:opacity-50"
+        >
+          Refresh
+        </button>
+      </div>
+
+      {loadError && (
+        <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          {loadError}
+        </div>
+      )}
+
       {toast && (
         <div
           role="status"
@@ -511,7 +532,7 @@ export default function AdminCorrespondencePage({
         </div>
       )}
 
-      {/* TOP KPI & FILTER STRIP (Matches Light Kanzlei Admin Workspace) */}
+      {/* Live record counts and status filters */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <button
           type="button"
@@ -597,7 +618,7 @@ export default function AdminCorrespondencePage({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search client: name or no."
+                placeholder="Search client name or folder"
                 className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#13332B] focus:outline-none"
               />
             </label>
@@ -619,7 +640,9 @@ export default function AdminCorrespondencePage({
 
           {groupedByClient.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              No letters match this filter.
+              {loading ? 'Loading client submissions…' : items.length === 0
+                ? 'No correspondence has been submitted by clients yet.'
+                : 'No letters match this filter.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
@@ -643,14 +666,14 @@ export default function AdminCorrespondencePage({
                       <div className="min-w-0 flex-1">
                         {!indented && (
                           <div className="text-xs font-medium text-slate-500 truncate">
-                            {item.clientName} · KdNr {item.kd}
+                            {item.clientName} · {item.clientFolder}
                           </div>
                         )}
                         <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug mt-0.5">
                           {item.title}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-1">
-                          Received {formatStamp(item.receivedAt)} · {item.assignee}
+                          Received {formatStamp(item.receivedAt)} · {item.assignee || 'Unassigned'}
                         </div>
                       </div>
                       <div className="shrink-0 flex flex-col items-end justify-between gap-1.5">
@@ -665,18 +688,21 @@ export default function AdminCorrespondencePage({
                   return renderRow(group.items[0], false);
                 }
 
-                const isOpen = !collapsedClients[group.kd];
+                const isOpen = !collapsedClients[group.clientFolder];
                 return (
-                  <div key={group.kd}>
+                  <div key={group.clientFolder}>
                     <button
                       type="button"
                       onClick={() =>
-                        setCollapsedClients((prev) => ({ ...prev, [group.kd]: !prev[group.kd] }))
+                        setCollapsedClients((prev) => ({
+                          ...prev,
+                          [group.clientFolder]: !prev[group.clientFolder],
+                        }))
                       }
                       className="w-full flex items-center justify-between gap-2 bg-slate-100/80 px-3.5 py-2.5 text-left text-xs font-bold text-slate-900"
                     >
                       <span>
-                        {group.kd} · {group.clientName} ({group.items.length} letters)
+                        {group.clientName} · {group.clientFolder} ({group.items.length} letters)
                       </span>
                       <div className="flex items-center gap-2">
                         {renderDeadlineBadge(group.mostUrgent)}
@@ -693,6 +719,40 @@ export default function AdminCorrespondencePage({
               })}
             </div>
           )}
+
+          <section className="border-t border-slate-100 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="m-0 text-xs font-bold text-slate-800">Client directory</h3>
+              <span className="text-[10px] text-slate-500">{matchingClients.length} of {clients.length}</span>
+            </div>
+            {matchingClients.length === 0 ? (
+              <p className="m-0 py-3 text-center text-[11px] text-slate-500">
+                {loading ? 'Loading registered clients…' : 'No registered clients match this search.'}
+              </p>
+            ) : (
+              <div className="max-h-56 space-y-1 overflow-y-auto">
+                {matchingClients.map((client) => {
+                  const submissionCount = items.filter((item) => item.clientFolder === client.client_folder).length;
+                  const selected = selectedClientFolder === client.client_folder;
+                  return (
+                    <button
+                      key={client.id}
+                      type="button"
+                      onClick={() => setSelectedClientFolder(client.client_folder)}
+                      aria-current={selected ? 'true' : undefined}
+                      className={`w-full rounded-lg border px-3 py-2 text-left transition ${selected ? 'border-emerald-200 bg-emerald-50' : 'border-transparent hover:border-slate-200 hover:bg-slate-50'}`}
+                    >
+                      <span className="block truncate text-xs font-semibold text-slate-800">{client.company_name}</span>
+                      <span className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+                        <span>{client.client_folder}</span>
+                        <span>{submissionCount ? `${submissionCount} submission${submissionCount === 1 ? '' : 's'}` : 'No submission yet'}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </aside>
 
         {/* RIGHT 7 COLUMNS: LETTER DETAIL & PROCESSING CHECKLIST */}
@@ -701,9 +761,86 @@ export default function AdminCorrespondencePage({
             mobileDetailOpen ? 'block' : 'hidden lg:block'
           } lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs space-y-5`}
         >
-          {!activeItem ? (
+          {selectedClient ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <p className="m-0 text-[11px] font-bold uppercase tracking-wide text-slate-500">Registered client account</p>
+                  <h2 className="m-0 mt-1 text-lg font-bold text-slate-900">{selectedClient.company_name}</h2>
+                  <p className="m-0 mt-1 text-xs text-slate-500">{selectedClient.client_folder}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenClientPage?.(selectedClient.client_folder)}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800"
+                  >
+                    {selectedClient.company_name} · Client workspace <ExternalLink className="size-3" />
+                  </button>
+                  {selectedClient.is_active
+                    ? <span className="inline-flex min-h-9 items-center rounded-full bg-emerald-50 px-3 text-[10px] font-bold text-emerald-800">Active account</span>
+                    : <span className="inline-flex min-h-9 items-center rounded-full bg-slate-100 px-3 text-[10px] font-bold text-slate-600">Inactive account</span>}
+                </div>
+              </div>
+              <p className="m-0 text-xs text-slate-600">
+                {selectedClientItems.length
+                  ? `${selectedClientItems.length} saved correspondence submission${selectedClientItems.length === 1 ? '' : 's'} for this client.`
+                  : 'No correspondence submission is saved yet. Files uploaded to the client’s Correspondence folder are listed below.'}
+              </p>
+              {clientFilesError && <p role="alert" className="m-0 rounded-lg bg-rose-50 p-3 text-xs text-rose-800">{clientFilesError}</p>}
+              <section className="overflow-hidden rounded-xl border border-slate-200">
+                <div className="border-b border-slate-100 px-3 py-2">
+                  <h3 className="m-0 text-xs font-bold text-slate-800">Files in the client’s Correspondence folder</h3>
+                </div>
+                {clientFilesLoading ? (
+                  <p className="m-0 px-3 py-5 text-center text-xs text-slate-500">Loading client uploads…</p>
+                ) : clientFiles.length ? (
+                  <div className="divide-y divide-slate-100">
+                    {clientFiles.map((file) => (
+                      <a
+                        key={file.id}
+                        href={driveFileContentUrl(file.id, false)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex min-h-12 items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-slate-50"
+                      >
+                        <span className="flex min-w-0 items-center gap-2 font-semibold text-slate-800">
+                          <FileText className="size-4 shrink-0 text-emerald-700" />
+                          <span className="truncate">{file.filename}</span>
+                        </span>
+                        <span className="shrink-0 text-[10px] text-slate-500">{formatStamp(file.uploaded_at)}</span>
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="m-0 px-3 py-5 text-center text-xs text-slate-500">
+                    No files are currently stored in this client folder.
+                  </p>
+                )}
+              </section>
+              {selectedClientItems.length > 0 && (
+                <section className="space-y-2">
+                  <h3 className="m-0 text-xs font-bold text-slate-800">Submissions</h3>
+                  {selectedClientItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectItem(item)}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 text-left hover:bg-slate-50"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-slate-800">{item.title}</span>
+                        <span className="mt-0.5 block text-[10px] text-slate-500">{formatStamp(item.receivedAt)}</span>
+                      </span>
+                      {renderStatusBadge(item.status)}
+                    </button>
+                  ))}
+                </section>
+              )}
+            </div>
+          ) : !activeItem ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              Choose an item on the left to inspect and reply.
+              Select a client account or correspondence submission on the left.
             </div>
           ) : (
             <>
@@ -724,11 +861,11 @@ export default function AdminCorrespondencePage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => onOpenClientPage?.(activeItem.kd)}
+                    onClick={() => onOpenClientPage?.(activeItem.clientFolder)}
                     className="inline-flex items-center gap-1 text-xs font-bold text-[#1E7A4F] hover:underline cursor-pointer"
                   >
                     <span>
-                      {activeItem.clientName} · KdNr {activeItem.kd}
+                      {activeItem.clientName} · {activeItem.clientFolder}
                     </span>
                     <ExternalLink className="size-3" />
                   </button>
@@ -754,9 +891,11 @@ export default function AdminCorrespondencePage({
                     <select
                       value={activeItem.assignee}
                       onChange={(e) => handleAssigneeChange(e.target.value)}
+                      disabled={saving}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-900"
                     >
-                      {TEAM_MEMBERS.map((m) => (
+                      <option value="">Unassigned</option>
+                      {Array.from(new Set([actorName || '', ...items.map((item) => item.assignee)].filter(Boolean))).map((m) => (
                         <option key={m} value={m}>
                           {m}
                         </option>
@@ -769,20 +908,33 @@ export default function AdminCorrespondencePage({
               {/* Submitted Data */}
               <div className="space-y-2">
                 <h3 className="m-0 text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Submitted data
+                  Client-submitted details
                 </h3>
-                <div className="rounded-xl border border-slate-200 bg-slate-50/50 divide-y divide-slate-200/70 px-4">
-                  {activeItem.submittedData.map((row, idx) => (
-                    <div
-                      key={idx}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 py-2.5 text-xs"
-                    >
-                      <span className="text-slate-500 font-medium">{row.label}</span>
-                      <span className="font-bold text-slate-900 sm:text-right">{row.value}</span>
-                    </div>
-                  ))}
-                </div>
+                {activeItem.submittedData.length ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 divide-y divide-slate-200/70 px-4">
+                    {activeItem.submittedData.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 py-2.5 text-xs"
+                      >
+                        <span className="text-slate-500 font-medium">{row.label}</span>
+                        <span className="font-bold text-slate-900 sm:text-right">{row.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="m-0 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500">
+                    The client did not provide additional details.
+                  </p>
+                )}
               </div>
+
+              {textValue(activeItem.data.query_text) && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
+                  <strong>FinTax question to the client:</strong>{' '}
+                  {textValue(activeItem.data.query_text)}
+                </div>
+              )}
 
               {/* Documents (Drive Links) */}
               {activeItem.files.length > 0 && (
@@ -799,9 +951,10 @@ export default function AdminCorrespondencePage({
                           setPreviewUrl({
                             name: f.name,
                             url: f.id ? driveFileContentUrl(f.id, false) : undefined,
-                            path: f.drivePath,
+                            clientFolder: activeItem.clientFolder,
                           })
                         }
+                        disabled={!f.id}
                         className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white hover:border-[#1E7A4F] hover:bg-emerald-50/40 px-3 py-2 text-xs font-semibold text-slate-800 shadow-2xs transition cursor-pointer"
                       >
                         <FileText className="size-3.5 text-[#1E7A4F]" />
@@ -819,20 +972,6 @@ export default function AdminCorrespondencePage({
                   <h3 className="m-0 text-xs font-bold uppercase tracking-wider text-slate-400">
                     Process
                   </h3>
-                  {activeItem.status !== 'done' && (
-                    <div className="flex flex-wrap gap-1">
-                      {QUICK_REPLY_TEMPLATES.map((tpl) => (
-                        <button
-                          key={tpl.label}
-                          type="button"
-                          onClick={() => setReplyInput(tpl.text)}
-                          className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 px-2 py-1 text-[11px] font-semibold text-slate-700 transition cursor-pointer"
-                        >
-                          + {tpl.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
                 {validationError && (
@@ -860,7 +999,8 @@ export default function AdminCorrespondencePage({
                         rows={4}
                         value={replyInput}
                         onChange={(e) => setReplyInput(e.target.value)}
-                        placeholder="Write the office response or pick a quick template above..."
+                        disabled={saving}
+                        placeholder="Write the response that will appear in the client's Correspondence page."
                         className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#13332B] focus:outline-none"
                       />
                     </div>
@@ -870,10 +1010,13 @@ export default function AdminCorrespondencePage({
                         Amount for the client to pay (optional)
                       </label>
                       <input
-                        type="text"
+                        type="number"
                         value={payInput}
                         onChange={(e) => setPayInput(e.target.value)}
-                        placeholder="0,00"
+                        disabled={saving}
+                        min="0"
+                        step="0.01"
+                        placeholder="0.00"
                         className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-3 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#13332B] focus:outline-none"
                       />
                     </div>
@@ -883,6 +1026,7 @@ export default function AdminCorrespondencePage({
                         <button
                           type="button"
                           onClick={handleStartWorking}
+                          disabled={saving}
                           className="min-h-[40px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 text-xs font-bold text-slate-800 cursor-pointer"
                         >
                           Start working
@@ -891,6 +1035,7 @@ export default function AdminCorrespondencePage({
                       <button
                         type="button"
                         onClick={handleDone}
+                        disabled={saving}
                         className="min-h-[40px] rounded-xl bg-[#1E7A4F] hover:bg-[#17633f] px-4 text-xs font-extrabold text-white shadow-xs cursor-pointer"
                       >
                         Done
@@ -899,6 +1044,7 @@ export default function AdminCorrespondencePage({
                         <button
                           type="button"
                           onClick={() => setAskMode(true)}
+                          disabled={saving}
                           className="min-h-[40px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 text-xs font-bold text-slate-800 cursor-pointer"
                         >
                           Ask client
@@ -915,6 +1061,7 @@ export default function AdminCorrespondencePage({
                           rows={2}
                           value={askInput}
                           onChange={(e) => setAskInput(e.target.value)}
+                          disabled={saving}
                           placeholder="Your question to the client..."
                           className="w-full rounded-xl border border-amber-300 bg-white p-2.5 text-xs text-slate-900"
                         />
@@ -922,6 +1069,7 @@ export default function AdminCorrespondencePage({
                           <button
                             type="button"
                             onClick={handleSendQuery}
+                            disabled={saving}
                             className="min-h-[36px] rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 text-xs font-bold text-white"
                           >
                             Send query
@@ -939,9 +1087,9 @@ export default function AdminCorrespondencePage({
                   </>
                 )}
 
-                {/* Consistent Client App Status Preview Box */}
+                {/* Preview of the persisted client-facing state */}
                 <div className="rounded-xl border border-violet-200 bg-violet-50/80 px-3.5 py-2.5 text-xs text-violet-950">
-                  <strong>The client sees in the app:</strong> {clientAppPreviewText(activeItem)}
+                  <strong>Client portal:</strong> {clientAppPreviewText(activeItem)}
                 </div>
               </div>
 
@@ -954,7 +1102,7 @@ export default function AdminCorrespondencePage({
                   {activeItem.history.map((h, idx) => (
                     <div key={idx} className="relative text-xs">
                       <span className="absolute -left-[21px] top-1 size-2.5 rounded-full bg-[#1E7A4F]" />
-                      <span className="text-slate-400 mr-2">{h.at}</span>
+                      <span className="text-slate-400 mr-2">{formatStamp(h.at)}</span>
                       <span className="text-slate-800 font-medium">{h.note}</span>
                     </div>
                   ))}
@@ -978,7 +1126,7 @@ export default function AdminCorrespondencePage({
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="m-0 text-sm font-bold text-slate-900">{previewUrl.name}</h3>
-                <p className="m-0 text-[11px] font-mono text-slate-400">{previewUrl.path}</p>
+                <p className="m-0 text-[11px] text-slate-500">Client folder: {previewUrl.clientFolder}</p>
               </div>
               <button
                 type="button"
@@ -999,9 +1147,11 @@ export default function AdminCorrespondencePage({
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center space-y-2">
                 <FileText className="mx-auto size-10 text-slate-400" />
                 <p className="m-0 text-xs font-bold text-slate-800">
-                  Google Drive Archive File: {previewUrl.name}
+                  A file link is not available for this attachment.
                 </p>
-                <p className="m-0 text-[11px] font-mono text-slate-500">{previewUrl.path}</p>
+                <p className="m-0 text-[11px] text-slate-500">
+                  Ask the client to upload the file again if it is needed.
+                </p>
               </div>
             )}
 

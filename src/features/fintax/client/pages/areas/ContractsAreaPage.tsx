@@ -23,6 +23,8 @@ import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { useClientAreaRecords, useCreateClientAreaRecord } from '../../api/clientAreaQueries';
+import type { ClientAreaRecord, JsonObject, JsonValue } from '../../api/clientAreaApi';
 
 type ScreenMode = 'list' | 'upVert' | 'check';
 type BillingCycle = 'monthly' | 'quarterly' | 'yearly';
@@ -38,58 +40,68 @@ interface BusinessContract {
   endDate?: string;
   cancelByDate?: string; // YYYY-MM-DD
   status: 'active' | 'ended';
+  workflowStatus: ClientAreaRecord['status'];
+  queryText?: string;
+  replyText?: string;
 }
 
-const INITIAL_CONTRACTS: BusinessContract[] = [
-  {
-    id: 'c-1',
-    partner: 'Hausverwaltung Main GmbH',
-    category: 'rent',
-    amountEur: 1650.0,
-    cycle: 'monthly',
-    startDate: '2024-01-01',
-    status: 'active',
-  },
-  {
-    id: 'c-2',
-    partner: 'Küchentechnik Leasing AG',
-    category: 'leasing',
-    amountEur: 389.0,
-    cycle: 'monthly',
-    startDate: '2025-03-01',
-    endDate: '2028-02-28',
-    status: 'active',
-  },
-  {
-    id: 'c-3',
-    partner: 'Gastro Versicherung AG',
-    category: 'insurance',
-    amountEur: 1104.0,
-    cycle: 'yearly',
-    startDate: '2025-02-01',
-    cancelByDate: '2027-01-14',
-    status: 'active',
-  },
-  {
-    id: 'c-4',
-    partner: 'Telekom',
-    category: 'telecom',
-    amountEur: 59.9,
-    cycle: 'monthly',
-    startDate: '2024-06-01',
-    status: 'active',
-  },
-  {
-    id: 'c-5',
-    partner: 'Kassensystem Cloud',
-    category: 'software',
-    amountEur: 49.0,
-    cycle: 'monthly',
-    startDate: '2023-05-01',
-    endDate: '2026-10-31',
-    status: 'ended',
-  },
-];
+const CATEGORIES: ContractCategory[] = ['rent', 'leasing', 'insurance', 'telecom', 'software', 'loan', 'service'];
+const BILLING_CYCLES: BillingCycle[] = ['monthly', 'quarterly', 'yearly'];
+
+function textValue(value: JsonValue | undefined): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+
+function contractFromRecords(records: ClientAreaRecord[]): BusinessContract[] {
+  const contracts = new Map<string, BusinessContract>();
+  const orderedRecords = records
+    .filter((record) => record.record_type === 'contract_submission')
+    .slice()
+    .sort((left, right) => left.created_at.localeCompare(right.created_at));
+
+  for (const record of orderedRecords) {
+    const data = record.data;
+    const updateType = textValue(data.update_type);
+    if (updateType === 'contract_change' || updateType === 'contract_end') {
+      const contract = contracts.get(textValue(data.contract_id));
+      if (!contract) continue;
+      contract.workflowStatus = record.status;
+      contract.queryText = textValue(data.query_text) || undefined;
+      contract.replyText = textValue(data.fintax_reply) || undefined;
+      if (updateType === 'contract_change') {
+        const amount = Number(data.amount_eur);
+        const cycle = BILLING_CYCLES.find((candidate) => candidate === textValue(data.billing_cycle));
+        contract.amountEur = Number.isFinite(amount) ? amount : contract.amountEur;
+        if (cycle) contract.cycle = cycle;
+        const category = CATEGORIES.find((candidate) => candidate === textValue(data.category));
+        if (category) contract.category = category;
+      } else {
+        contract.status = 'ended';
+        contract.endDate = textValue(data.end_date) || contract.endDate;
+      }
+      continue;
+    }
+
+    const amount = Number(data.amount_eur);
+    const category = CATEGORIES.find((candidate) => candidate === textValue(data.category));
+    const cycle = BILLING_CYCLES.find((candidate) => candidate === textValue(data.billing_cycle));
+    contracts.set(record.id, {
+      id: record.id,
+      partner: textValue(data.partner) || 'Contract',
+      category: category || 'service',
+      amountEur: Number.isFinite(amount) ? amount : 0,
+      cycle: cycle || 'monthly',
+      startDate: textValue(data.start_date),
+      endDate: textValue(data.end_date) || undefined,
+      cancelByDate: textValue(data.cancel_by_date) || undefined,
+      status: 'active',
+      workflowStatus: record.status,
+      queryText: textValue(data.query_text) || undefined,
+      replyText: textValue(data.fintax_reply) || undefined,
+    });
+  }
+  return [...contracts.values()];
+}
 
 function monthlyEquivalent(amount: number, cycle: BillingCycle): number {
   if (cycle === 'quarterly') return amount / 3;
@@ -108,10 +120,15 @@ function daysUntil(dateIso?: string): number | null {
 
 export default function ContractsAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
+  const recordsQuery = useClientAreaRecords('vert');
+  const createContractRecord = useCreateClientAreaRecord('vert');
 
-  const [contracts, setContracts] = useState<BusinessContract[]>(INITIAL_CONTRACTS);
+  const contracts = useMemo(
+    () => contractFromRecords(recordsQuery.data || []),
+    [recordsQuery.data],
+  );
   const [screen, setScreen] = useState<ScreenMode>('list');
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_CONTRACTS[0].id);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [editMode, setEditMode] = useState<'none' | 'change' | 'end'>('none');
   const [showDocs, setShowDocs] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -192,6 +209,14 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
     return t3(lang, 'monthly', 'monatlich', 'شهرياً');
   };
 
+  const workflowStatusLabel = (status: ClientAreaRecord['status']) => {
+    if (status === 'in_review') return t3(lang, 'Under review', 'In Prüfung', 'قيد المراجعة');
+    if (status === 'needs_information' || status === 'rejected') return t3(lang, 'Action needed', 'Rückfrage', 'مطلوب إجراء');
+    if (status === 'approved' || status === 'done') return t3(lang, 'Completed', 'Erledigt', 'مكتمل');
+    if (status === 'draft') return t3(lang, 'Draft', 'Entwurf', 'مسودة');
+    return t3(lang, 'Sent to FinTax', 'An FinTax gesendet', 'تم الإرسال إلى FinTax');
+  };
+
   const handleReadContract = () => {
     const firstName = files[0]?.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') || 'Contract';
     setDraft({
@@ -227,11 +252,12 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
     setSavingContract(true);
     setSaveError(null);
     let uploadedCount = 0;
+    const uploadedFiles: Array<{ id: string; name: string }> = [];
     try {
       if (clientFolder) {
         const period = resolveClientUploadPeriod(props.activePeriod);
         for (const file of files) {
-          await uploadAccountingDriveFile(
+          const uploaded = await uploadAccountingDriveFile(
             file,
             clientFolder,
             'Contracts',
@@ -239,6 +265,7 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
             period,
             { allowLocalFallback: false, createDemoOcrRecord: false },
           );
+          uploadedFiles.push({ id: uploaded.id, name: uploaded.filename });
           uploadedCount += 1;
         }
       }
@@ -258,54 +285,91 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
       return;
     }
 
-    const created: BusinessContract = {
-      id: `c-${Date.now()}`,
-      partner: draft.partner.trim(),
-      category: draft.category,
-      amountEur: amount,
-      cycle: draft.cycle,
-      startDate: draft.startDate,
-      endDate: draft.endDate || undefined,
-      cancelByDate: draft.cancelByDate || undefined,
-      status: 'active',
-    };
+    try {
+      const savedRecord = await createContractRecord.mutateAsync({
+        record_type: 'contract_submission',
+        status: 'submitted',
+        data: {
+          update_type: 'new_contract',
+          partner: draft.partner.trim(),
+          category: draft.category,
+          amount_eur: amount,
+          billing_cycle: draft.cycle,
+          start_date: draft.startDate,
+          end_date: draft.endDate || '',
+          cancel_by_date: draft.cancelByDate || '',
+          files: uploadedFiles,
+        } as JsonObject,
+      });
+      await recordsQuery.refetch();
+      setSelectedId(savedRecord.id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Could not save the contract submission.';
+      setSaveError(t3(lang, reason, reason, reason));
+      setSavingContract(false);
+      return;
+    }
 
-    setContracts((prev) => [created, ...prev]);
-    setSelectedId(created.id);
     setFiles([]);
     setScreen('list');
     notify(
       t3(
         lang,
-        'Contract file uploaded to FinTax; the entered details are shown in this view.',
-        'Vertragsdatei an FinTax übermittelt; die eingegebenen Angaben werden in dieser Ansicht angezeigt.',
+        'Contract details and the uploaded file are saved in your account and shared with FinTax.',
+        'Vertragsdaten und Datei wurden in Ihrem Konto gespeichert und mit FinTax geteilt.',
         'تم رفع ملف العقد إلى FinTax؛ وتظهر التفاصيل المدخلة في هذه الصفحة.',
       ),
     );
     setSavingContract(false);
   };
 
-  const handleReportChange = () => {
+  const handleReportChange = async () => {
     if (!selectedContract) return;
     const updatedAmount = Number(changeAmount) || selectedContract.amountEur;
-    setContracts((prev) =>
-      prev.map((c) =>
-        c.id === selectedContract.id ? { ...c, amountEur: updatedAmount, cycle: changeCycle } : c,
-      ),
-    );
+    try {
+      await createContractRecord.mutateAsync({
+        record_type: 'contract_submission',
+        status: 'submitted',
+        data: {
+          update_type: 'contract_change',
+          contract_id: selectedContract.id,
+          partner: selectedContract.partner,
+          category: selectedContract.category,
+          amount_eur: updatedAmount,
+          billing_cycle: changeCycle,
+        } as JsonObject,
+      });
+      await recordsQuery.refetch();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Could not save the contract change.';
+      notify(t3(lang, reason, reason, reason));
+      return;
+    }
     setEditMode('none');
     notify(
       t3(lang, 'Contract change reported to FinTax.', 'Vertragsänderung an FinTax gemeldet.', 'تم إبلاغ FinTax بالتعديل.'),
     );
   };
 
-  const handleEndContract = () => {
+  const handleEndContract = async () => {
     if (!selectedContract || !endDateInput) return;
-    setContracts((prev) =>
-      prev.map((c) =>
-        c.id === selectedContract.id ? { ...c, status: 'ended', endDate: endDateInput } : c,
-      ),
-    );
+    try {
+      await createContractRecord.mutateAsync({
+        record_type: 'contract_submission',
+        status: 'submitted',
+        data: {
+          update_type: 'contract_end',
+          contract_id: selectedContract.id,
+          partner: selectedContract.partner,
+          end_date: endDateInput,
+        } as JsonObject,
+      });
+      await recordsQuery.refetch();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Could not save the contract ending.';
+      notify(t3(lang, reason, reason, reason));
+      return;
+    }
     setEditMode('none');
     notify(
       t3(lang, 'Contract moved to Ended contracts.', 'Vertrag unter Beendete Verträge verschoben.', 'تم نقل العقد إلى العقود المنتهية.'),
@@ -319,6 +383,16 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
           <Check className="size-4 text-emerald-400 shrink-0" />
           <span>{toast}</span>
         </div>
+      )}
+      {recordsQuery.isPending && screen === 'list' && (
+        <p role="status" className="mx-auto max-w-6xl px-4 pt-4 text-xs text-slate-500">
+          {t3(lang, 'Loading saved contracts…', 'Gespeicherte Verträge werden geladen…', 'جارٍ تحميل العقود المحفوظة…')}
+        </p>
+      )}
+      {recordsQuery.isError && (
+        <p role="alert" className="mx-auto max-w-6xl px-4 pt-4 text-xs font-semibold text-rose-700">
+          {recordsQuery.error instanceof Error ? recordsQuery.error.message : t3(lang, 'Could not load saved contracts.', 'Gespeicherte Verträge konnten nicht geladen werden.', 'تعذر تحميل العقود المحفوظة.')}
+        </p>
       )}
 
       <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-6">
@@ -624,6 +698,11 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
 
               {/* Active Contracts List */}
               <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-2xs overflow-hidden">
+                {activeContracts.length === 0 && !recordsQuery.isPending && (
+                  <p className="m-0 px-4 py-8 text-center text-sm text-slate-500">
+                    {t3(lang, 'No active contracts have been submitted yet. Add a contract to share it with FinTax.', 'Es wurden noch keine aktiven Verträge übermittelt. Fügen Sie einen Vertrag hinzu, um ihn mit FinTax zu teilen.', 'لم يتم إرسال عقود نشطة بعد. أضف عقداً لمشاركته مع FinTax.')}
+                  </p>
+                )}
                 {activeContracts.map((c) => {
                   const days = daysUntil(c.cancelByDate);
                   const soon = days !== null && days <= 60;
@@ -651,6 +730,9 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
                           <div className="text-xs text-slate-500 mt-0.5">
                             {categoryLabel(c.category)} · {formatEur(c.amountEur)} {cycleLabel(c.cycle)}
                           </div>
+                          <span className="mt-1 inline-flex rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
+                            {workflowStatusLabel(c.workflowStatus)}
+                          </span>
                           {c.cancelByDate && (
                             <div
                               className={`text-xs font-bold mt-1 ${
@@ -753,6 +835,18 @@ export default function ContractsAreaPage(props: ClientAreaPageProps) {
                       </dd>
                     </div>
                   </dl>
+                  {selectedContract.queryText && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                      <strong>{t3(lang, 'Question from FinTax', 'Rückfrage von FinTax', 'سؤال من FinTax')}:</strong>{' '}
+                      {selectedContract.queryText}
+                    </div>
+                  )}
+                  {selectedContract.replyText && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+                      <strong>{t3(lang, 'Reply from FinTax', 'Antwort von FinTax', 'رد FinTax')}:</strong>{' '}
+                      {selectedContract.replyText}
+                    </div>
+                  )}
 
                   {/* Non-destructive actions: Report change or Contract ended */}
                   {selectedContract.status === 'active' && (

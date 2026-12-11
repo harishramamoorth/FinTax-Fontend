@@ -47,6 +47,7 @@ export interface MoneyStatementItem {
   client_note: string;
   filename: string;
   drive_file_id: string;
+  drive_sync_status?: 'synced' | 'failed';
   status: 'Received' | 'Needs attention' | 'Verified';
   transactions_count?: number | null;
   created_at: string;
@@ -70,6 +71,7 @@ export interface MoneyTransactionItem {
   statement_id: string;
   statement_file_url: string;
   statement_filename: string;
+  iban_mismatch?: boolean;
   date: string;
   description: string;
   counterparty: string;
@@ -131,9 +133,18 @@ export interface AdminMoneyClientSummary {
   company_name: string;
   health: ClientHealthStatus;
   accounts_count: number;
+  bank_accounts_count: number;
+  cash_accounts_count: number;
   expected_statements: number;
   statements_count: number;
+  bank_statements_count: number;
+  cash_statements_count: number;
+  bookkeeping_submissions_count: number;
   transactions_count: number;
+  excluded_iban_mismatch_statements_count: number;
+  excluded_iban_mismatch_transactions_count: number;
+  excluded_iban_mismatch_total_in: string;
+  excluded_iban_mismatch_total_out: string;
   open_alerts: number;
   total_in: string;
   total_out: string;
@@ -142,6 +153,7 @@ export interface AdminMoneyClientSummary {
   unexplained: string;
   currency: string;
   last_upload_at: string;
+  latest_bookkeeping_update_at: string;
 }
 
 export interface AdminClientMoneyDetail {
@@ -154,6 +166,12 @@ export interface AdminClientMoneyDetail {
     documented: string;
     unexplained: string;
     progress_pct: number;
+  };
+  excluded_iban_mismatch: {
+    statements_count: number;
+    transactions_count: number;
+    total_in: string;
+    total_out: string;
   };
   accounts: SavedBankAccount[];
   statements: MoneyStatementItem[];
@@ -183,13 +201,16 @@ export interface AdminClientBookkeepingRecord {
     document_group?: string;
     drive_path?: string;
     file_id?: string;
+    file_hash?: string;
     file_name?: string;
     label?: string;
     last4?: string;
+    money_account_id?: string;
     notes?: string;
     period?: string;
   };
   created_at: string;
+  updated_at?: string;
 }
 
 export interface ClientMoneySummary {
@@ -281,7 +302,11 @@ export async function uploadMoneyStatement(form: FormData): Promise<MoneyStateme
     throw new Error(err.detail || 'Statement upload failed.');
   }
   const data = await res.json();
-  return data.statement as MoneyStatementItem;
+  const statement = data.statement as MoneyStatementItem | undefined;
+  if (!statement?.drive_file_id || statement.drive_sync_status !== 'synced') {
+    throw new Error('The statement was not confirmed in Google Drive. Please retry the upload.');
+  }
+  return statement;
 }
 
 export async function fetchClientMoneySummary(clientId: string, month?: string): Promise<ClientMoneySummary | null> {
@@ -328,7 +353,7 @@ export async function fetchAdminClientMoneyDetail(
 export async function fetchAdminClientBookkeepingRecords(
   clientId: string,
 ): Promise<AdminClientBookkeepingRecord[]> {
-  const query = new URLSearchParams({ client_folder: clientId });
+  const query = new URLSearchParams({ client_folder: clientId, limit: '500' });
   const res = await fetchWithBackendFallback(
     `/api/client/areas/staff/fibu/records?${query.toString()}`,
     {
@@ -341,6 +366,42 @@ export async function fetchAdminClientBookkeepingRecords(
   }
   const data = await res.json() as { records?: AdminClientBookkeepingRecord[] };
   return Array.isArray(data.records) ? data.records : [];
+}
+
+export async function updateAdminClientBookkeepingRecord(
+  recordId: string,
+  updates: {
+    status: 'submitted' | 'in_review' | 'needs_information' | 'approved' | 'rejected' | 'done';
+    query_text?: string;
+  },
+): Promise<AdminClientBookkeepingRecord> {
+  const res = await fetchWithBackendFallback(
+    `/api/client/areas/staff/fibu/records/${encodeURIComponent(recordId)}`,
+    {
+      method: 'PATCH',
+      headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
+      body: JSON.stringify(updates),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not update the client bookkeeping record.' }));
+    throw new Error(error.detail || 'Could not update the client bookkeeping record.');
+  }
+  return (await res.json()) as AdminClientBookkeepingRecord;
+}
+
+export async function deleteAdminClientBookkeepingRecord(recordId: string): Promise<void> {
+  const res = await fetchWithBackendFallback(
+    `/api/client/areas/staff/fibu/records/${encodeURIComponent(recordId)}`,
+    {
+      method: 'DELETE',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not remove the client bookkeeping record.' }));
+    throw new Error(error.detail || 'Could not remove the client bookkeeping record.');
+  }
 }
 
 export async function fetchAdminClientBookkeepingFile(fileId: string): Promise<Blob> {

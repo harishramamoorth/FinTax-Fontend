@@ -243,22 +243,25 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         receipts: number;
         latestStmt: MoneyStatementItem | null;
         periodStmt: MoneyStatementItem | null;
+        periodStmts: MoneyStatementItem[];
       }
     > = {};
     const moneyStatements = moneySummary?.statements ?? [];
     for (const acc of bankAccounts) {
       const matchingStmts = moneyStatements.filter((s) => {
-        if (s.type !== 'bank') return false;
+        if (s.type !== 'bank' || s.iban_mismatch) return false;
         const sIban = cleanIban(s.iban || '');
         return (sIban && sIban === acc.ibanClean) || (acc.moneyAccountId && s.account_id === acc.moneyAccountId);
       });
-      const periodStmt = matchingStmts.find((s) => s.month === periodKey) || null;
+      const periodStmts = matchingStmts.filter((s) => s.month === periodKey);
+      const periodStmt = periodStmts[0] || null;
       const latestStmt = periodStmt || matchingStmts[0] || null;
       stats[acc.id] = {
         hasStatement: Boolean(periodStmt),
         receipts: 0,
         latestStmt,
         periodStmt,
+        periodStmts,
       };
     }
 
@@ -266,7 +269,13 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       const d = r.data as Record<string, JsonValue>;
       const accId = strVal(d.account_id);
       if (!accId || !stats[accId]) continue;
-      if (strVal(d.document_group) === 'bank_statement') stats[accId].hasStatement = true;
+      const fileName = strVal(d.file_name);
+      const isMismatchedStatement = moneyStatements.some(
+        (s) => s.iban_mismatch && s.filename === fileName && s.month === periodKey,
+      );
+      if (strVal(d.document_group) === 'bank_statement' && !isMismatchedStatement) {
+        stats[accId].hasStatement = true;
+      }
       if (strVal(d.document_group) === 'receipt') {
         stats[accId].receipts += Number(strVal(d.count)) || 1;
       }
@@ -991,8 +1000,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         </div>
                         <div className="min-w-0">
                           <div className="text-base font-extrabold text-slate-900 truncate">
-                            {selectedBankAccount.bankName} ···· {selectedBankAccount.last4}
-                            {selectedBankAccount.label ? ` (${selectedBankAccount.label})` : ''}
+                            {selectedBankAccount.label
+                              ? `${selectedBankAccount.label} · ${selectedBankAccount.bankName} (···· ${selectedBankAccount.last4})`
+                              : `${selectedBankAccount.bankName} ···· ${selectedBankAccount.last4}`}
                           </div>
                           <div className="text-xs font-mono text-slate-500 truncate">
                             {selectedBankAccount.ibanClean}
@@ -1018,8 +1028,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         receipts: 0,
                         latestStmt: null,
                         periodStmt: null,
+                        periodStmts: [],
                       };
                       const activeStmt = st.periodStmt || st.latestStmt;
+                      const activeStmts = st.periodStmts.length
+                        ? st.periodStmts
+                        : activeStmt
+                          ? [activeStmt]
+                          : [];
+                      const displayedTotalIn = activeStmts.reduce(
+                        (sum, stmt) => sum + (Number.parseFloat(stmt.total_in || '0') || 0),
+                        0,
+                      );
+                      const displayedTotalOut = activeStmts.reduce(
+                        (sum, stmt) => sum + (Number.parseFloat(stmt.total_out || '0') || 0),
+                        0,
+                      );
                       const accountMoneyStmts = (moneySummary?.statements ?? []).filter((s) => {
                         if (s.type !== 'bank') return false;
                         const sIban = cleanIban(s.iban || '');
@@ -1043,7 +1067,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3.5 space-y-2">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                 <span className="font-bold text-slate-600">
-                                  {t3(lang, 'Latest Statement Value', 'Aktueller Kontostand', 'قيمة الكشف الأخيرة')} · {activeStmt.month}
+                                  {st.periodStmts.length > 1
+                                    ? t3(lang, `Monthly totals · ${st.periodStmts.length} statements`, `Monatssummen · ${st.periodStmts.length} Auszüge`, `إجمالي الشهر · ${st.periodStmts.length} كشوف`)
+                                    : t3(lang, 'Latest Statement Value', 'Aktueller Kontostand', 'قيمة الكشف الأخيرة')} · {activeStmt.month}
                                 </span>
                                 <span
                                   className={`rounded-full px-2 py-0.5 font-bold ${
@@ -1067,7 +1093,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                     {t3(lang, 'Money In', 'Eingänge', 'الوارد')}
                                   </div>
                                   <div className="text-sm sm:text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
-                                    +{formatMoneyLocale(Number.parseFloat(activeStmt.total_in || '0') || 0, activeStmt.currency || 'EUR')}
+                                    +{formatMoneyLocale(displayedTotalIn, activeStmt.currency || 'EUR')}
                                   </div>
                                 </div>
                                 <div>
@@ -1075,12 +1101,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                     {t3(lang, 'Money Out', 'Ausgänge', 'الصادر')}
                                   </div>
                                   <div className="text-sm sm:text-base font-extrabold text-rose-700 tabular-nums mt-0.5">
-                                    −{formatMoneyLocale(Number.parseFloat(activeStmt.total_out || '0') || 0, activeStmt.currency || 'EUR')}
+                                    −{formatMoneyLocale(displayedTotalOut, activeStmt.currency || 'EUR')}
                                   </div>
                                 </div>
                                 <div className="text-right">
                                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                    {t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
+                                    {st.periodStmts.length > 1
+                                      ? t3(lang, 'Latest Closing', 'Letzter Endsaldo', 'آخر رصيد إغلاق')
+                                      : t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
                                   </div>
                                   <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
                                     {formatMoneyLocale(Number.parseFloat(activeStmt.closing_balance || '0') || 0, activeStmt.currency || 'EUR')}
@@ -1219,18 +1247,35 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                   </div>
                                   <span
                                     className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                                      stmt.balance_status === 'verified'
+                                      stmt.iban_mismatch
+                                        ? 'bg-rose-50 border border-rose-200 text-rose-800'
+                                        : stmt.balance_status === 'verified'
                                         ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
                                         : stmt.balance_status === 'mismatch'
                                           ? 'bg-amber-50 border border-amber-200 text-amber-800'
                                           : 'bg-slate-100 text-slate-700'
                                     }`}
                                   >
-                                    {stmt.status}
+                                    {stmt.iban_mismatch
+                                      ? t3(lang, 'IBAN mismatch · excluded from totals', 'IBAN-Abweichung · nicht eingerechnet', 'اختلاف IBAN · مستبعد من الإجمالي')
+                                      : stmt.status}
                                   </span>
                                 </div>
                               ))}
-                              {accRecords.map((rec) => {
+                              {accRecords
+                                .filter((rec, idx, arr) => {
+                                  const d = rec.data as Record<string, JsonValue>;
+                                  const group = strVal(d.document_group);
+                                  const fileName = strVal(d.file_name);
+                                  if (group === 'bank_statement' && accountMoneyStmts.some((s) => s.filename === fileName || s.month === strVal(d.period))) {
+                                    return false;
+                                  }
+                                  if (fileName && arr.findIndex((r) => strVal((r.data as Record<string, JsonValue>).file_name) === fileName) !== idx) {
+                                    return false;
+                                  }
+                                  return true;
+                                })
+                                .map((rec) => {
                                 const d = rec.data as Record<string, JsonValue>;
                                 const group = strVal(d.document_group);
                                 const isStatement = group === 'bank_statement';
@@ -1259,7 +1304,13 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                   </div>
                                 );
                               })}
-                              {matchingBankDocs.map((doc) => (
+                              {matchingBankDocs
+                                .filter((doc, idx, arr) => {
+                                  if (accountMoneyStmts.some((s) => s.filename === doc.name)) return false;
+                                  if (accRecords.some((r) => strVal((r.data as Record<string, JsonValue>).file_name) === doc.name)) return false;
+                                  return arr.findIndex((d) => d.name === doc.name) === idx;
+                                })
+                                .map((doc) => (
                                 <div key={doc.id} className="p-3.5 flex items-center justify-between gap-3 bg-white">
                                   <div className="flex items-center gap-3 min-w-0">
                                     <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
@@ -1339,8 +1390,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           receipts: 0,
                           latestStmt: null,
                           periodStmt: null,
+                          periodStmts: [],
                         };
                         const rowStmt = st.periodStmt || st.latestStmt;
+                        const rowStmts = st.periodStmts.length
+                          ? st.periodStmts
+                          : rowStmt
+                            ? [rowStmt]
+                            : [];
+                        const rowTotalIn = rowStmts.reduce(
+                          (sum, stmt) => sum + (Number.parseFloat(stmt.total_in || '0') || 0),
+                          0,
+                        );
+                        const rowTotalOut = rowStmts.reduce(
+                          (sum, stmt) => sum + (Number.parseFloat(stmt.total_out || '0') || 0),
+                          0,
+                        );
                         return (
                           <div
                             key={acc.id}
@@ -1361,8 +1426,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               </div>
                               <div className="min-w-0">
                                 <div className="text-sm font-bold text-slate-900 truncate">
-                                  {acc.bankName} ···· {acc.last4}
-                                  {acc.label ? ` (${acc.label})` : ''}
+                                  {acc.label
+                                    ? `${acc.label} · ${acc.bankName} (···· ${acc.last4})`
+                                    : `${acc.bankName} ···· ${acc.last4}`}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2 mt-1">
                                   {st.hasStatement ? (
@@ -1382,8 +1448,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                   )}
                                   {rowStmt && (
                                     <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                      (+{formatMoneyLocale(Number.parseFloat(rowStmt.total_in || '0') || 0, rowStmt.currency || 'EUR')} / −
-                                      {formatMoneyLocale(Number.parseFloat(rowStmt.total_out || '0') || 0, rowStmt.currency || 'EUR')})
+                                      (+{formatMoneyLocale(rowTotalIn, rowStmt.currency || 'EUR')} / −
+                                      {formatMoneyLocale(rowTotalOut, rowStmt.currency || 'EUR')})
                                     </span>
                                   )}
                                   <span className="text-xs text-slate-500">
@@ -1940,52 +2006,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               initialBankName={statementUpload.bankName}
               initialFile={statementUpload.file}
               uploadedBy={props.clientKey?.trim() || ''}
-              onCompleted={async (stmt) => {
-                const activeAccId = targetAccountId || selectedBankAccountId;
-                if (statementUpload.type === 'bank' && activeAccId) {
-                  try {
-                    await createRecord.mutateAsync({
-                      record_type: 'bookkeeping_submission',
-                      status: 'submitted',
-                      data: {
-                        period: periodKey,
-                        account_id: activeAccId,
-                        money_account_id: stmt.account_id,
-                        document_group: 'bank_statement',
-                        file_id: stmt.drive_file_id || stmt.id,
-                        file_name: stmt.filename,
-                        iban: stmt.iban,
-                        drive_path: `FiBu/Bank/${periodKey}/`,
-                      },
-                    });
-                  } catch {
-                    // Statement is already saved in Money Tracking
-                  }
-                } else if (statementUpload.type === 'cash') {
-                  try {
-                    await createRecord.mutateAsync({
-                      record_type: 'bookkeeping_submission',
-                      status: 'submitted',
-                      data: {
-                        period: periodKey,
-                        money_account_id: stmt.account_id,
-                        document_group: 'cash_statement',
-                        file_id: stmt.drive_file_id || stmt.id,
-                        file_name: stmt.filename,
-                        closing_balance: stmt.closing_balance,
-                        drive_path: `FiBu/Kasse/${periodKey}/`,
-                      },
-                    });
-                  } catch {
-                    // Statement is already saved in Money Tracking
-                  }
-                }
+              onCompleted={(stmt) => {
                 setStatementUpload(null);
                 void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
                 if (clientFolderKey) {
                   fetchClientMoneySummary(clientFolderKey).then((res) => { if (res) setMoneySummary(res); }).catch(() => {});
                 }
-                notify(t3(lang, 'Statement saved and sent to FinTax.', 'Bericht gespeichert und zur Abstimmung gesendet.', 'تم حفظ الكشف وإرساله للمطابقة.'));
+                notify(
+                  stmt.drive_sync_status === 'failed'
+                    ? t3(
+                        lang,
+                        'Statement saved in FinTax, but Google Drive sync failed. Please contact your tax office.',
+                        'Kontoauszug in FinTax gespeichert, aber die Google-Drive-Synchronisierung ist fehlgeschlagen. Bitte wenden Sie sich an Ihre Kanzlei.',
+                        'تم حفظ الكشف في FinTax، لكن فشل مزامنة Google Drive. يرجى التواصل مع مكتب الضرائب.',
+                      )
+                    : t3(lang, 'Statement saved to Google Drive and sent to FinTax.', 'Kontoauszug in Google Drive gespeichert und zur Abstimmung gesendet.', 'تم حفظ الكشف في Google Drive وإرساله للمطابقة.'),
+                );
               }}
             />
           </div>
@@ -2122,7 +2158,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {t3(lang, 'Label (optional)', 'Bezeichnung (optional)', 'تسمية (اختياري)')}
+                  {t3(lang, 'Account name (optional)', 'Kontoname (optional)', 'اسم الحساب (اختياري)')}
                 </label>
                 <input
                   type="text"

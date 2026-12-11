@@ -38,6 +38,8 @@ import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { useCreateClientAreaRecord } from '../../api/clientAreaQueries';
+import type { JsonObject } from '../../api/clientAreaApi';
 
 // --- Domain Types ---
 
@@ -277,6 +279,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('emp-1');
   const [toastBanner, setToastBanner] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<{ id: string; message: string; time: string }[]>([]);
+  const createPayrollRecord = useCreateClientAreaRecord('lohn');
 
   // Employee Detail Actions State (Sick note, Pay change, Leaving)
   const [activeSubAction, setActiveSubAction] = useState<'none' | 'sick' | 'pay' | 'leave'>('none');
@@ -436,6 +439,25 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
     setTimeout(() => setToastBanner(null), 3800);
   };
 
+  const submitPayrollRecord = async (
+    recordType: string,
+    status: 'draft' | 'submitted',
+    data: JsonObject,
+  ): Promise<boolean> => {
+    if (!props.clientKey?.trim()) {
+      notify(t3(lang, 'Your client folder is unavailable. Sign in again and retry.', 'Ihr Mandantenordner ist nicht verfügbar. Bitte erneut anmelden.', 'مجلد العميل غير متاح. يرجى تسجيل الدخول مجدداً.'));
+      return false;
+    }
+    try {
+      await createPayrollRecord.mutateAsync({ record_type: recordType, status, data });
+      return true;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Could not save your payroll submission.';
+      notify(t3(lang, `Payroll submission was not saved: ${reason}`, `Lohnmeldung wurde nicht gespeichert: ${reason}`, `لم يتم حفظ طلب الرواتب: ${reason}`));
+      return false;
+    }
+  };
+
   const openNewEmployeeFlow = () => {
     setEditingDraftId(null);
     setOcrPrefilledKeys(new Set());
@@ -489,7 +511,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
     setScreen('flow');
   };
 
-  const handleSubmitImmediateNotification = (e: React.FormEvent) => {
+  const handleSubmitImmediateNotification = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!immFirstName.trim() || !immLastName.trim() || !immStartDate || !immSsn.trim()) {
       setImmError(
@@ -528,6 +550,16 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
       status: 'data_missing',
       savedStepIndex: 0,
     };
+
+    const saved = await submitPayrollRecord('payroll_sofortmeldung', 'submitted', {
+      employee_id: newEmp.id,
+      employee_name: `${newEmp.firstName} ${newEmp.lastName}`,
+      first_name: newEmp.firstName,
+      last_name: newEmp.lastName,
+      start_date: newEmp.startDate,
+      social_security_number: newEmp.ssn,
+    });
+    if (!saved) return;
 
     setEmployees((prev) => [newEmp, ...prev]);
     setImmFirstName('');
@@ -641,7 +673,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
     );
   };
 
-  const handleWizardSubmitFinal = () => {
+  const handleWizardSubmitFinal = async () => {
     const gross = Number(wizForm.monthlyGrossEur) || 0;
     const completedRecord: EmployeeRecord = {
       id: editingDraftId || `emp-${Date.now()}`,
@@ -669,6 +701,12 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
       status: 'in_review',
       isTransitionRange: isTransitionRangePay(gross),
     };
+
+    const saved = await submitPayrollRecord('payroll_employee', 'submitted', {
+      ...completedRecord,
+      employee_name: `${completedRecord.firstName} ${completedRecord.lastName}`,
+    });
+    if (!saved) return;
 
     setEmployees((prev) => {
       const exists = prev.some((e) => e.id === completedRecord.id);
@@ -704,6 +742,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
       return;
     }
 
+    let uploadedFile: { id: string; filename: string } | null = null;
     if (tsFile) {
       const clientFolder = props.clientKey?.trim();
       if (!clientFolder) {
@@ -721,7 +760,7 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
       const [year, month] = tsMonth.split('-').map(Number);
       setTsUploading(true);
       try {
-        await uploadAccountingDriveFile(
+        uploadedFile = await uploadAccountingDriveFile(
           tsFile,
           clientFolder,
           'Payroll',
@@ -738,6 +777,27 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
         return;
       }
       setTsUploading(false);
+    }
+
+    const hours = Object.entries(tsHoursMap)
+      .filter(([, value]) => Number(value) > 0)
+      .map(([employeeId, value]) => {
+        const employee = employees.find((candidate) => candidate.id === employeeId);
+        return {
+          employee_id: employeeId,
+          employee_name: employee ? `${employee.firstName} ${employee.lastName}` : employeeId,
+          hours: Number(value),
+        };
+      });
+    const submissionData: JsonObject = { period: tsMonth, hours };
+    if (uploadedFile) {
+      submissionData.file_id = uploadedFile.id;
+      submissionData.file_name = uploadedFile.filename;
+    }
+    const saved = await submitPayrollRecord('payroll_timesheet', 'submitted', submissionData);
+    if (!saved) {
+      setTsError(t3(lang, 'The file was uploaded, but its submission record could not be saved. Please contact FinTax before sending it again.', 'Die Datei wurde hochgeladen, aber der Eintrag konnte nicht gespeichert werden. Bitte kontaktieren Sie FinTax, bevor Sie erneut senden.', 'تم رفع الملف ولكن تعذر حفظ سجل الإرسال. يرجى التواصل مع FinTax قبل إعادة الإرسال.'));
+      return;
     }
 
     setTsError(null);
@@ -2457,7 +2517,15 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
+                        const saved = await submitPayrollRecord('payroll_employee_update', 'submitted', {
+                          update_type: 'sick_leave',
+                          employee_id: selectedEmployee.id,
+                          employee_name: `${selectedEmployee.firstName} ${selectedEmployee.lastName}`,
+                          from_date: sickFromDate,
+                          to_date: sickToDate,
+                        });
+                        if (!saved) return;
                         setActiveSubAction('none');
                         notify(
                           t3(
@@ -2489,8 +2557,15 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                     />
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const updatedGross = Number(newGrossPay) || selectedEmployee.monthlyGrossEur;
+                        const saved = await submitPayrollRecord('payroll_employee_update', 'submitted', {
+                          update_type: 'pay_change',
+                          employee_id: selectedEmployee.id,
+                          employee_name: `${selectedEmployee.firstName} ${selectedEmployee.lastName}`,
+                          monthly_gross_eur: updatedGross,
+                        });
+                        if (!saved) return;
                         setEmployees((prev) =>
                           prev.map((e) =>
                             e.id === selectedEmployee.id
@@ -2539,7 +2614,14 @@ export default function PayrollAreaPage(props: ClientAreaPageProps) {
                     <button
                       type="button"
                       disabled={!leavingDateInput}
-                      onClick={() => {
+                      onClick={async () => {
+                        const saved = await submitPayrollRecord('payroll_employee_update', 'submitted', {
+                          update_type: 'exit',
+                          employee_id: selectedEmployee.id,
+                          employee_name: `${selectedEmployee.firstName} ${selectedEmployee.lastName}`,
+                          last_working_day: leavingDateInput,
+                        });
+                        if (!saved) return;
                         setEmployees((prev) =>
                           prev.map((e) =>
                             e.id === selectedEmployee.id

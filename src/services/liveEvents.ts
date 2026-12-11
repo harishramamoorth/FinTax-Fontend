@@ -3,6 +3,7 @@ import { getBackendBaseUrl } from './driveFiles';
 export interface LiveEventMessage {
   type: 'files_updated' | 'pipeline_updated' | 'booking_updated' | string;
   client_folder?: string;
+  area?: string;
   stage?: string;
   action?: string;
 }

@@ -112,7 +112,7 @@ function valueAsStringArray(value: JsonValue | undefined): string[] {
 
 function asLetter(record: ClientAreaRecord): LetterEntry {
   const data = record.data as Record<string, JsonValue>;
-  const amountValue = valueAsText(data.amount);
+  const amountValue = valueAsText(data.payable_amount_eur) || valueAsText(data.amount);
   const amount = Number(amountValue);
   return {
     record,

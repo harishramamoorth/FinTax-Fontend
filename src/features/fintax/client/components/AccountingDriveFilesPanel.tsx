@@ -421,7 +421,7 @@ export default function AccountingDriveFilesPanel({
         activeAreaDef.backendCategory,
         docTypeToUpload,
         undefined,
-        { allowLocalFallback: false, createDemoOcrRecord: isAdmin },
+        { allowLocalFallback: false, createDemoOcrRecord: false },
       );
 
       if (res.warning) {
@@ -491,7 +491,7 @@ export default function AccountingDriveFilesPanel({
         activeAreaDef.backendCategory,
         docTypeToUse,
         { year: reuploadTargetFile.year, month: reuploadTargetFile.month ?? undefined },
-        { allowLocalFallback: false, createDemoOcrRecord: isAdmin }
+        { allowLocalFallback: false, createDemoOcrRecord: false }
       );
 
       // 2. Delete the old wrong file from Drive
@@ -795,7 +795,7 @@ export default function AccountingDriveFilesPanel({
           <div className="min-w-0 flex-1 leading-relaxed">
             <p className="font-bold">Google Drive sync paused (OAuth token expired or revoked)</p>
             <p className="mt-0.5 text-amber-800">
-              Your uploaded PDFs and generated DATEV CSVs are safely stored locally ({driveStatus.pending_local_count} pending sync). Refresh <code className="font-mono">GOOGLE_REFRESH_TOKEN</code> via <code className="font-mono">backend/app/get_refresh_token.py</code> to push them to Google Drive.
+              New uploads cannot complete until Google Drive access is restored. {driveStatus.pending_local_count} existing file(s) are awaiting sync. Refresh <code className="font-mono">GOOGLE_REFRESH_TOKEN</code> via <code className="font-mono">backend/app/get_refresh_token.py</code> to sync those files.
             </p>
           </div>
         </div>

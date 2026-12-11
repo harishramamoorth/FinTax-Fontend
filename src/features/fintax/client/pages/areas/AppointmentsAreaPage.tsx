@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Building2,
   CalendarPlus,
@@ -14,13 +14,20 @@ import {
   X,
 } from 'lucide-react';
 import { t3 } from '../../clientPageUtils';
-import ClientAreaRecordsPanel from '../../components/area/ClientAreaRecordsPanel';
 import type { ClientAreaPageProps } from './types';
+import { getDateKey, type CalendarAppointment } from '../../../admin/pages/calendar/calendarData';
+import {
+  createClientCalendarAppointment,
+  fetchClientCalendarAppointments,
+  fetchClientCalendarAvailability,
+  updateClientCalendarAppointment,
+} from '@/services/calendar';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 
 type TimeZoneId = 'Europe/Berlin' | 'Asia/Dubai';
 type MeetingMode = 'office' | 'video' | 'phone';
 type TopicId = 'payroll' | 'bookkeeping' | 'tax' | 'formation' | 'other';
-type AptStatus = 'confirmed' | 'requested' | 'reschedule_requested' | 'cancellation_requested';
+type AptStatus = 'confirmed' | 'requested' | 'reschedule_requested' | 'cancellation_requested' | 'proposal_pending' | 'cancelled';
 type DrawerMode = 'detail' | 'book' | 'move';
 
 interface Appointment {
@@ -32,64 +39,27 @@ interface Appointment {
   endUtc: string;
   advisor: string;
   where: string;
-  meetUrl?: string;
   bring?: string;
-  past?: boolean;
+  proposedStartUtc?: string;
 }
 
-const SEED_APPOINTMENTS: Appointment[] = [
-  {
-    id: 'apt-1',
-    title: 'Annual review',
-    mode: 'office',
-    status: 'confirmed',
-    startUtc: '2026-12-08T09:00:00Z',
-    endUtc: '2026-12-08T10:00:00Z',
-    advisor: 'M. Niazi',
-    where: 'Maria-Montessori-Allee 10, 63457 Hanau',
-    bring: 'Plans for second location, cash book October',
-  },
-  {
-    id: 'apt-2',
-    title: 'Discuss tax assessment',
-    mode: 'phone',
-    status: 'confirmed',
-    startUtc: '2026-12-15T15:00:00Z',
-    endUtc: '2026-12-15T15:30:00Z',
-    advisor: 'M. Niazi',
-    where: 'FinTax calls you',
-  },
-  {
-    id: 'apt-3',
-    title: 'Payroll: questions on new employee',
-    mode: 'video',
-    status: 'requested',
-    startUtc: '2026-12-17T10:00:00Z',
-    endUtc: '2026-12-17T10:30:00Z',
-    advisor: 'Mustafa',
-    where: 'Google Meet',
-    meetUrl: 'https://meet.google.com/fintax-client-room',
-  },
-  {
-    id: 'apt-0',
-    title: 'Q3 VAT check-in',
-    mode: 'video',
-    status: 'confirmed',
-    startUtc: '2026-10-14T12:00:00Z',
-    endUtc: '2026-10-14T12:30:00Z',
-    advisor: 'M. Niazi',
-    where: 'Google Meet',
-    past: true,
-  },
-];
-
-const FREE_SLOTS_UTC: Record<string, string[]> = {
-  '2026-12-09': ['2026-12-09T08:30:00Z', '2026-12-09T10:00:00Z', '2026-12-09T14:30:00Z'],
-  '2026-12-10': ['2026-12-10T08:30:00Z', '2026-12-10T13:00:00Z', '2026-12-10T14:30:00Z'],
-  '2026-12-11': ['2026-12-11T10:00:00Z', '2026-12-11T13:00:00Z'],
-  '2026-12-14': ['2026-12-14T10:00:00Z', '2026-12-14T13:00:00Z'],
-  '2026-12-15': ['2026-12-15T08:30:00Z', '2026-12-15T10:00:00Z'],
-};
+function fromCalendarAppointment(item: CalendarAppointment): Appointment {
+  const mode: MeetingMode = ['office', 'video', 'phone'].includes(item.type)
+    ? item.type as MeetingMode
+    : 'office';
+  return {
+    id: item.id,
+    title: item.title,
+    mode,
+    status: item.status,
+    startUtc: item.startUtc,
+    endUtc: item.endUtc,
+    advisor: item.people[0] || 'FinTax appointment team',
+    where: item.location,
+    bring: item.note || undefined,
+    proposedStartUtc: item.proposedStartUtc,
+  };
+}
 
 function fmtDateTime(iso: string, tz: TimeZoneId, lang: ClientAreaPageProps['lang'], full = false) {
   const d = new Date(iso);
@@ -119,7 +89,7 @@ function downloadIcs(apt: Appointment) {
     `DTSTART:${stamp(apt.startUtc)}`,
     `DTEND:${stamp(apt.endUtc)}`,
     `SUMMARY:FinTax: ${apt.title}`,
-    `LOCATION:${apt.meetUrl || apt.where}`,
+    `LOCATION:${apt.where}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ].join('\r\n');
@@ -131,12 +101,12 @@ function downloadIcs(apt: Appointment) {
 
 export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
   const [tz, setTz] = useState<TimeZoneId>('Europe/Berlin');
-  const [items, setItems] = useState<Appointment[]>(SEED_APPOINTMENTS);
-  const [selectedId, setSelectedId] = useState<string>('apt-1');
+  const [items, setItems] = useState<Appointment[]>([]);
+  const [availability, setAvailability] = useState<string[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [drawer, setDrawer] = useState<DrawerMode>('detail');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showPast, setShowPast] = useState(false);
-  const [showLog, setShowLog] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Booking & Reschedule State
@@ -144,15 +114,56 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
   const [mode, setMode] = useState<MeetingMode>('video');
   const [pickedSlot, setPickedSlot] = useState<string>('');
   const [note, setNote] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [appointmentError, setAppointmentError] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+
+  const reload = useCallback(async () => {
+    try {
+      const [appointments, slots] = await Promise.all([
+        fetchClientCalendarAppointments(),
+        fetchClientCalendarAvailability(),
+      ]);
+      const mapped = appointments.map(fromCalendarAppointment);
+      setItems(mapped);
+      setAvailability(slots);
+      setSelectedId((current) => current && mapped.some((item) => item.id === current)
+        ? current
+        : mapped.find((item) => item.status !== 'cancelled')?.id || '');
+      setAppointmentError('');
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Could not load appointment data.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'calendar_updated') void reload();
+    });
+    const refreshTimer = window.setInterval(() => void reload(), 30_000);
+    const clockTimer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(refreshTimer);
+      window.clearInterval(clockTimer);
+    };
+  }, [reload]);
 
   const upcoming = useMemo(
     () =>
       items
-        .filter((a) => !a.past)
+        .filter((a) => a.status !== 'cancelled' && Date.parse(a.endUtc) >= now)
         .sort((a, b) => a.startUtc.localeCompare(b.startUtc)),
-    [items],
+    [items, now],
   );
-  const past = useMemo(() => items.filter((a) => a.past), [items]);
+  const past = useMemo(
+    () => items.filter((a) => a.status === 'cancelled' || Date.parse(a.endUtc) < now),
+    [items, now],
+  );
   const nextApt = upcoming[0] || null;
   const activeApt = useMemo(
     () => items.find((a) => a.id === selectedId) || nextApt,
@@ -162,9 +173,18 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
   // 36h reminder banner check
   const reminderApt = useMemo(() => {
     if (!nextApt || nextApt.status !== 'confirmed' || !nextApt.bring) return null;
-    const hrs = (new Date(nextApt.startUtc).getTime() - Date.now()) / 3_600_000;
-    return hrs <= 36 ? nextApt : null;
-  }, [nextApt]);
+    const hrs = (new Date(nextApt.startUtc).getTime() - now) / 3_600_000;
+    return hrs >= 0 && hrs <= 36 ? nextApt : null;
+  }, [nextApt, now]);
+
+  const slotsByDay = useMemo(() => {
+    const grouped = new Map<string, string[]>();
+    availability.forEach((slot) => {
+      const day = getDateKey(new Date(slot), tz);
+      grouped.set(day, [...(grouped.get(day) || []), slot]);
+    });
+    return [...grouped.entries()];
+  }, [availability, tz]);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -205,6 +225,14 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
         cls: 'bg-rose-50 text-rose-700 border-rose-200',
         text: t3(lang, 'Cancellation requested', 'Stornierung angefragt', 'طلب إلغاء'),
       },
+      proposal_pending: {
+        cls: 'bg-violet-50 text-violet-700 border-violet-200',
+        text: t3(lang, 'New time proposed', 'Neuer Termin vorgeschlagen', 'تم اقتراح موعد جديد'),
+      },
+      cancelled: {
+        cls: 'bg-slate-50 text-slate-600 border-slate-200',
+        text: t3(lang, 'Cancelled', 'Abgesagt', 'ملغى'),
+      },
     };
     return (
       <span className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${map[s].cls}`}>
@@ -213,7 +241,7 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
     );
   };
 
-  const handleBook = (e: React.FormEvent) => {
+  const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pickedSlot) return;
     const titles: Record<TopicId, string> = {
@@ -224,54 +252,86 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
       other: t3(lang, 'General consultation', 'Allgemeine Beratung', 'استشارة عامة'),
     };
     const endUtc = new Date(new Date(pickedSlot).getTime() + 1_800_000).toISOString();
-    const created: Appointment = {
-      id: `apt-${Date.now()}`,
-      title: titles[topic],
-      mode,
-      status: 'requested',
-      startUtc: pickedSlot,
-      endUtc,
-      advisor: 'M. Niazi',
-      where:
-        mode === 'office'
-          ? 'Maria-Montessori-Allee 10, 63457 Hanau'
-          : mode === 'video'
-            ? 'Google Meet'
-            : t3(lang, 'FinTax calls you', 'FinTax ruft Sie an', 'سيتصل بك FinTax'),
-      meetUrl: mode === 'video' ? 'https://meet.google.com/fintax-client-room' : undefined,
-      bring: note.trim() || undefined,
-    };
-    setItems((prev) => [...prev, created]);
-    setSelectedId(created.id);
-    setDrawer('detail');
-    setPickedSlot('');
-    setNote('');
-    notify(t3(lang, 'Request sent — FinTax will confirm shortly.', 'Anfrage gesendet.', 'تم إرسال الطلب.'));
+    try {
+      setSaving(true);
+      setAppointmentError('');
+      const created = fromCalendarAppointment(await createClientCalendarAppointment({
+        title: titles[topic],
+        startUtc: pickedSlot,
+        endUtc,
+        type: mode,
+        note: note.trim(),
+      }));
+      setItems((prev) => [...prev, created]);
+      setAvailability((previous) => previous.filter((slot) => slot !== pickedSlot));
+      setSelectedId(created.id);
+      setDrawer('detail');
+      setPickedSlot('');
+      setNote('');
+      notify(t3(lang, 'Request sent — FinTax will confirm shortly.', 'Anfrage gesendet.', 'تم إرسال الطلب.'));
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Could not send your appointment request.');
+      void reload();
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleMove = () => {
+  const handleMove = async () => {
     if (!activeApt || !pickedSlot) return;
-    const dur = new Date(activeApt.endUtc).getTime() - new Date(activeApt.startUtc).getTime();
-    setItems((prev) =>
-      prev.map((a) =>
-        a.id === activeApt.id
-          ? {
-              ...a,
-              startUtc: pickedSlot,
-              endUtc: new Date(new Date(pickedSlot).getTime() + dur).toISOString(),
-              status: 'reschedule_requested',
-            }
-          : a,
-      ),
-    );
-    setDrawer('detail');
-    setPickedSlot('');
-    notify(t3(lang, 'Reschedule requested.', 'Verschiebung angefragt.', 'تم طلب تغيير الموعد.'));
+    try {
+      setSaving(true);
+      setAppointmentError('');
+      const updated = fromCalendarAppointment(
+        await updateClientCalendarAppointment(activeApt.id, 'reschedule', pickedSlot),
+      );
+      setItems((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+      setDrawer('detail');
+      setPickedSlot('');
+      notify(t3(lang, 'Reschedule requested.', 'Verschiebung angefragt.', 'تم طلب تغيير الموعد.'));
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Could not request a new appointment time.');
+      void reload();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCancel = async (appointment: Appointment) => {
+    try {
+      setSaving(true);
+      setAppointmentError('');
+      const updated = fromCalendarAppointment(
+        await updateClientCalendarAppointment(appointment.id, 'cancel'),
+      );
+      setItems((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+      notify(t3(lang, 'Cancellation requested.', 'Stornierung angefragt.', 'تم طلب الإلغاء.'));
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Could not cancel this appointment.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const acceptProposal = async (appointment: Appointment) => {
+    try {
+      setSaving(true);
+      setAppointmentError('');
+      const updated = fromCalendarAppointment(
+        await updateClientCalendarAppointment(appointment.id, 'accept_proposal'),
+      );
+      setItems((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+      notify(t3(lang, 'New time accepted.', 'Neuer Termin bestätigt.', 'تم قبول الموعد الجديد.'));
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Could not accept the proposed time.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const SlotPicker = () => (
     <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
-      {Object.entries(FREE_SLOTS_UTC).map(([day, slots]) => (
+      {slotsByDay.map(([day, slots]) => (
         <div key={day} className="space-y-1.5">
           <div className="text-xs font-bold text-slate-500">
             {new Date(slots[0]).toLocaleDateString(
@@ -304,6 +364,11 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
           </div>
         </div>
       ))}
+      {slotsByDay.length === 0 && (
+        <p className="rounded-lg bg-slate-50 px-3 py-4 text-xs text-slate-600">
+          {t3(lang, 'No available times are currently listed. Refresh later or contact FinTax.', 'Derzeit sind keine freien Zeiten verfügbar. Bitte später erneut versuchen oder FinTax kontaktieren.', 'لا توجد أوقات متاحة حالياً. يرجى المحاولة لاحقاً أو التواصل مع FinTax.')}
+        </p>
+      )}
     </div>
   );
 
@@ -376,6 +441,9 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
             <span className="text-xs font-bold text-slate-700">
               {t3(lang, 'Free slots *', 'Freie Zeiten *', 'الأوقات المتاحة *')}
             </span>
+            <p className="text-[11px] text-slate-500">
+              {t3(lang, 'Live FinTax calendar availability · times shown in your selected timezone. Google Calendar is not connected.', 'Live-Verfügbarkeit im FinTax-Kalender · Zeiten in der ausgewählten Zeitzone. Google Kalender ist nicht verbunden.', 'الأوقات المتاحة مباشرة من تقويم FinTax · تظهر حسب المنطقة الزمنية المختارة. تقويم Google غير متصل.')}
+            </p>
             <SlotPicker />
           </div>
 
@@ -389,7 +457,7 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
 
           <button
             type="submit"
-            disabled={!pickedSlot}
+            disabled={!pickedSlot || saving}
             className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 py-3 text-xs font-extrabold text-white"
           >
             {t3(lang, 'Send request', 'Anfrage senden', 'إرسال الطلب')}
@@ -419,8 +487,8 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
           <SlotPicker />
           <button
             type="button"
-            disabled={!pickedSlot}
-            onClick={handleMove}
+            disabled={!pickedSlot || saving}
+            onClick={() => void handleMove()}
             className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 py-3 text-xs font-extrabold text-white"
           >
             {t3(lang, 'Request new time', 'Neue Zeit anfragen', 'طلب الوقت الجديد')}
@@ -429,7 +497,13 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
       );
     }
 
-    if (!activeApt) return null;
+    if (!activeApt) {
+      return (
+        <div className="rounded-xl bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+          {t3(lang, 'Your live appointments will appear here.', 'Ihre aktuellen Termine werden hier angezeigt.', 'ستظهر مواعيدك المباشرة هنا.')}
+        </div>
+      );
+    }
 
     return (
       <div className="space-y-4">
@@ -451,6 +525,18 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
               {fmtDateTime(activeApt.startUtc, tz, lang, true)}
             </dd>
           </div>
+          {activeApt.proposedStartUtc && (
+            <div className="py-2.5 flex justify-between gap-3">
+              <dt className="text-violet-700">
+                {activeApt.status === 'reschedule_requested'
+                  ? t3(lang, 'Requested new time', 'Angefragte neue Zeit', 'الوقت الجديد المطلوب')
+                  : t3(lang, 'Proposed time', 'Vorgeschlagene Zeit', 'الوقت المقترح')}
+              </dt>
+              <dd className="font-bold text-violet-900 text-right">
+                {fmtDateTime(activeApt.proposedStartUtc, tz, lang, true)}
+              </dd>
+            </div>
+          )}
           <div className="py-2.5 flex justify-between gap-3">
             <dt className="text-slate-400">{t3(lang, 'With', 'Mit', 'مع')}</dt>
             <dd className="font-bold text-slate-900">{activeApt.advisor}</dd>
@@ -469,16 +555,10 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
           )}
         </dl>
 
-        {activeApt.mode === 'video' && activeApt.meetUrl && (
-          <a
-            href={activeApt.meetUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 py-2.5 text-xs font-bold text-white"
-          >
-            <Video className="size-4" />
-            <span>{t3(lang, 'Join video call', 'Videogespräch beitreten', 'انضم للمكالمة')}</span>
-          </a>
+        {activeApt.mode === 'video' && (
+          <p className="rounded-xl bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+            {t3(lang, 'FinTax will share the video link after confirming the appointment.', 'FinTax sendet den Videolink nach der Terminbestätigung.', 'سترسل FinTax رابط الفيديو بعد تأكيد الموعد.')}
+          </p>
         )}
 
         <button
@@ -493,29 +573,39 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
           <span>{t3(lang, 'Add to my calendar', 'In meinen Kalender', 'إضافة إلى تقويمي')}</span>
         </button>
 
-        {!activeApt.past && (
+        {activeApt.status === 'proposal_pending' && activeApt.proposedStartUtc && (
+          <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50 p-3">
+            <p className="text-xs text-violet-900">
+              {t3(lang, 'FinTax proposed:', 'FinTax schlägt vor:', 'اقترحت FinTax:')} {fmtDateTime(activeApt.proposedStartUtc, tz, lang, true)}
+            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void acceptProposal(activeApt)}
+              className="w-full rounded-xl bg-violet-700 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+            >
+              {t3(lang, 'Accept proposed time', 'Vorgeschlagenen Termin annehmen', 'قبول الموعد المقترح')}
+            </button>
+          </div>
+        )}
+        {Date.parse(activeApt.endUtc) >= now && ['confirmed', 'requested'].includes(activeApt.status) && (
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
+              disabled={saving || activeApt.status !== 'confirmed'}
               onClick={() => {
                 setPickedSlot('');
                 setDrawer('move');
               }}
-              className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-2.5 text-xs font-bold text-slate-800"
+              className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-2.5 text-xs font-bold text-slate-800 disabled:opacity-50"
             >
               {t3(lang, 'Reschedule', 'Verschieben', 'تغيير الموعد')}
             </button>
             <button
               type="button"
-              onClick={() => {
-                setItems((prev) =>
-                  prev.map((a) =>
-                    a.id === activeApt.id ? { ...a, status: 'cancellation_requested' } : a,
-                  ),
-                );
-                notify(t3(lang, 'Cancellation requested.', 'Stornierung angefragt.', 'تم طلب الإلغاء.'));
-              }}
-              className="rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 py-2.5 text-xs font-bold text-rose-700"
+              disabled={saving}
+              onClick={() => void handleCancel(activeApt)}
+              className="rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 py-2.5 text-xs font-bold text-rose-700 disabled:opacity-50"
             >
               {t3(lang, 'Cancel', 'Absagen', 'إلغاء')}
             </button>
@@ -535,6 +625,16 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
       )}
 
       <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
+        {appointmentError && (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+            {appointmentError}
+          </div>
+        )}
+        {loading && (
+          <div role="status" className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+            {t3(lang, 'Loading your live appointments…', 'Live-Termine werden geladen…', 'جارٍ تحميل مواعيدك المباشرة…')}
+          </div>
+        )}
         {/* Header Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
@@ -544,9 +644,9 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
             <p className="text-xs text-slate-500">
               {t3(
                 lang,
-                'Synced with FinTax Team Google Calendar',
-                'Synchronisiert mit dem FinTax-Teamkalender',
-                'متزامن مع تقويم فريق FinTax',
+                'Shared with the FinTax team · Google Calendar is not connected',
+                'Mit dem FinTax-Team geteilt · Google Kalender ist nicht verbunden',
+                'مشاركة مع فريق FinTax · تقويم Google غير متصل',
               )}
             </p>
           </div>
@@ -565,13 +665,6 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowLog((v) => !v)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              {t3(lang, 'CRM Log', 'Verlauf', 'السجل')}
-            </button>
           </div>
         </header>
 
@@ -653,6 +746,11 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
 
             {/* Upcoming Appointments List */}
             <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-2xs overflow-hidden">
+              {upcoming.length === 0 && (
+                <p className="px-4 py-8 text-center text-xs text-slate-500">
+                  {t3(lang, 'No upcoming appointments. Book a time to send a request to FinTax.', 'Keine bevorstehenden Termine. Buchen Sie eine Zeit, um eine Anfrage an FinTax zu senden.', 'لا توجد مواعيد قادمة. احجز وقتاً لإرسال طلب إلى FinTax.')}
+                </p>
+              )}
               {upcoming.map((apt) => {
                 const selected = activeApt?.id === apt.id && drawer !== 'book';
                 return (
@@ -727,12 +825,6 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
           </aside>
         </div>
 
-        {/* Optional CRM Sync Log */}
-        {showLog && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-5">
-            <ClientAreaRecordsPanel area="term" lang={lang} />
-          </div>
-        )}
       </div>
 
       {/* Mobile Bottom Sheet for Detail / Booking / Reschedule */}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -35,11 +35,17 @@ import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { replyToClientAreaRecord, type ClientAreaRecord, type JsonObject } from '../../api/clientAreaApi';
+import {
+  useClientAreaRecords,
+  useCreateClientAreaRecord,
+  useUpdateClientAreaDraft,
+} from '../../api/clientAreaQueries';
 
 // --- Domain Types ---
 
 type LegalForm = 'sole_proprietorship' | 'gmbh_ug';
-type BusinessSituation = 'new' | 'existing_no_adviser' | 'switching_adviser';
+type BusinessSituation = 'new' | 'existing_no_adviser' | 'switching_adviser' | '';
 type DataSourceTag = 'by_you' | 'from_document' | 'by_fintax';
 type WorkflowStage = 'setup' | 'contacts' | 'documents' | 'sign';
 
@@ -68,12 +74,13 @@ interface FinTaxOfficeQuery {
   resolved: boolean;
   replyText?: string;
   replyFile?: string;
+  replyFileId?: string;
 }
 
 interface ChecklistContext {
-  legalForm: LegalForm;
+  legalForm: LegalForm | '';
   situation: BusinessSituation;
-  hasEmployees: boolean;
+  hasEmployees: boolean | null;
 }
 
 interface ChecklistRequirement {
@@ -95,7 +102,20 @@ interface ItemAnswer {
   summary?: string;
   source?: DataSourceTag;
   fileName?: string;
+  fileId?: string;
   typedValue?: string;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return isObject(value) ? value : {};
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : '';
 }
 
 // --- Adaptive Checklist Matrix (ITEMS[].show / req) ---
@@ -124,7 +144,7 @@ const DOCUMENT_REQUIREMENTS: ChecklistRequirement[] = [
     hintAr: 'شهادة التسجيل التجاري الرسمية',
     supportsUpload: true,
     supportsTypeIn: false,
-    show: (c) => c.legalForm === 'sole_proprietorship' || c.situation !== 'new',
+    show: (c) => c.legalForm === 'sole_proprietorship' || c.situation === 'existing_no_adviser' || c.situation === 'switching_adviser',
     req: (c) => c.legalForm === 'sole_proprietorship' || c.situation === 'switching_adviser',
   },
   {
@@ -176,7 +196,7 @@ const DOCUMENT_REQUIREMENTS: ChecklistRequirement[] = [
     hintAr: 'يظهر في آخر إشعار ضريبي أو رسالة من مكتب الضرائب',
     supportsUpload: true,
     supportsTypeIn: true,
-    show: (c) => c.situation !== 'new',
+    show: (c) => c.situation === 'existing_no_adviser' || c.situation === 'switching_adviser',
     req: (c) => c.situation === 'switching_adviser',
   },
   {
@@ -202,10 +222,18 @@ const DOCUMENT_REQUIREMENTS: ChecklistRequirement[] = [
     hintAr: 'اختياري — إذا كنت تدير كشوف الرواتب بالفعل',
     supportsUpload: true,
     supportsTypeIn: true,
-    show: (c) => c.hasEmployees && c.situation !== 'new',
+    show: (c) => c.hasEmployees === true && (c.situation === 'existing_no_adviser' || c.situation === 'switching_adviser'),
     req: () => false,
   },
 ];
+
+function emptyAnswers(): Record<string, ItemAnswer> {
+  const answers: Record<string, ItemAnswer> = {};
+  DOCUMENT_REQUIREMENTS.forEach(({ id }) => {
+    answers[id] = { done: false };
+  });
+  return answers;
+}
 
 const IMMEDIATE_NOTIFICATION_SECTORS = [
   'Restaurant / hotel',
@@ -246,6 +274,9 @@ const FINTAX_MANAGED_TASKS = [
 
 export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
+  const recordsQuery = useClientAreaRecords('stamm', true, props.clientKey || '');
+  const createRecord = useCreateClientAreaRecord('stamm');
+  const updateRecord = useUpdateClientAreaDraft('stamm');
 
   // Guided Workflow Navigation
   const [stage, setStage] = useState<WorkflowStage>('setup');
@@ -254,9 +285,9 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
   const [showArchivePanel, setShowArchivePanel] = useState<boolean>(false);
 
   // Core 3 Adaptive Questions
-  const [legalForm, setLegalForm] = useState<LegalForm>('gmbh_ug');
-  const [situation, setSituation] = useState<BusinessSituation>('new');
-  const [hasEmployees, setHasEmployees] = useState<boolean>(true);
+  const [legalForm, setLegalForm] = useState<LegalForm | ''>('');
+  const [situation, setSituation] = useState<BusinessSituation>('');
+  const [hasEmployees, setHasEmployees] = useState<boolean | null>(null);
 
   // Master Data Fields with Provenance Tags
   const [companyMeta, setCompanyMeta] = useState<{
@@ -265,24 +296,14 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     industry: TaggedValue;
     vatId: TaggedValue;
   }>({
-    name: { value: 'Muster Gastro GmbH', source: 'by_you' },
-    address: { value: 'Hauptstraße 1, 63450 Hanau', source: 'by_you' },
-    industry: { value: 'Restaurant / hotel', source: 'by_you' },
-    vatId: { value: 'Assigned after Finanzamt registration', source: 'by_fintax' },
+    name: { value: props.companyName || '', source: 'by_you' },
+    address: { value: '', source: 'by_you' },
+    industry: { value: '', source: 'by_you' },
+    vatId: { value: '', source: 'by_fintax' },
   });
 
   // Contact Persons (Required: >= 1 with name + phone or email, explicit WhatsApp consent + date)
-  const [contacts, setContacts] = useState<ContactPerson[]>([
-    {
-      id: 'contact-1',
-      name: 'Ahmet Yıldız',
-      role: 'Managing director',
-      phone: '+49 151 1111111',
-      email: 'a.yildiz@muster-gastro.de',
-      whatsappConsent: true,
-      whatsappConsentDate: '2026-11-28',
-    },
-  ]);
+  const [contacts, setContacts] = useState<ContactPerson[]>([]);
 
   // Previous Adviser Handover Details
   const [adviserHandover, setAdviserHandover] = useState({
@@ -292,16 +313,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
   });
 
   // Document Checklist Submissions
-  const [answers, setAnswers] = useState<Record<string, ItemAnswer>>({
-    directors_id: { done: false },
-    trade_registration: { done: false },
-    notary_documents: { done: false },
-    business_bank: { done: false },
-    previous_adviser: { done: false },
-    tax_number: { done: false },
-    shareholders_tax_ids: { done: false },
-    company_bg_number: { done: false },
-  });
+  const [answers, setAnswers] = useState<Record<string, ItemAnswer>>(emptyAnswers);
 
   // Inline Type-In State
   const [typingItemId, setTypingItemId] = useState<string | null>(null);
@@ -309,7 +321,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
 
   // Digital Power of Attorney Signature State
   const [poaSigned, setPoaSigned] = useState<boolean>(false);
-  const [poaSignerName, setPoaSignerName] = useState<string>('Ahmet Yıldız');
+  const [poaSignerName, setPoaSignerName] = useState<string>('');
   const [poaSignedDate, setPoaSignedDate] = useState<string | null>(null);
 
   // Draft & Submission Status
@@ -319,19 +331,14 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     message: string;
   } | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [savingRecord, setSavingRecord] = useState(false);
+  const [activeRecordId, setActiveRecordId] = useState('');
+  const [activeRecordStatus, setActiveRecordStatus] = useState<'draft' | 'submitted' | 'in_review' | 'needs_information' | 'approved' | 'rejected' | 'done'>('draft');
+  const [hydratedRecordId, setHydratedRecordId] = useState('');
+  const [hydratedClientKey, setHydratedClientKey] = useState('');
 
   // Office Queries ("Query from FinTax")
-  const [queries, setQueries] = useState<FinTaxOfficeQuery[]>([
-    {
-      id: 'q-id-blur',
-      itemId: 'directors_id',
-      stage: 'documents',
-      author: 'M. Niazi',
-      date: '29/11/2026',
-      message: 'The back of Mr Yıldız’s ID is blurred. Please take the photo again.',
-      resolved: false,
-    },
-  ]);
+  const [queries, setQueries] = useState<FinTaxOfficeQuery[]>([]);
   const [replyTextMap, setReplyTextMap] = useState<Record<string, string>>({});
   const [replyFileMap, setReplyFileMap] = useState<Record<string, File>>({});
 
@@ -356,6 +363,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     companyMeta.name.value.trim().length > 0 &&
     companyMeta.address.value.trim().length > 0 &&
     companyMeta.industry.value.trim().length > 0;
+  const profileValid = Boolean(legalForm && situation && hasEmployees !== null);
 
   const contactsValid = useMemo(
     () =>
@@ -365,21 +373,206 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     [contacts],
   );
 
-  // Total required items = Company info (1) + Contacts (1) + Required Docs (N) + Power of Attorney (1)
-  const totalRequiredCount = 3 + requiredDocItems.length;
+  // Required items include the business profile, company details, contact, documents, and signature.
+  const totalRequiredCount = 4 + requiredDocItems.length;
   const completedRequiredCount = useMemo(() => {
     const docsCompleted = requiredDocItems.filter((item) => answers[item.id]?.done).length;
     return (
+      (profileValid ? 1 : 0) +
       (companyInfoValid ? 1 : 0) +
       (contactsValid ? 1 : 0) +
       docsCompleted +
       (poaSigned ? 1 : 0)
     );
-  }, [requiredDocItems, answers, companyInfoValid, contactsValid, poaSigned]);
+  }, [requiredDocItems, answers, profileValid, companyInfoValid, contactsValid, poaSigned]);
 
   const progressPercent = Math.round((completedRequiredCount / totalRequiredCount) * 100);
 
   const openQueries = useMemo(() => queries.filter((q) => !q.resolved), [queries]);
+
+  const latestRecord = recordsQuery.data?.find(
+    (record) => record.record_type === 'company_details' && record.status === 'needs_information',
+  ) ?? recordsQuery.data?.find((record) => record.record_type === 'company_details');
+
+  useEffect(() => {
+    if (!recordsQuery.isSuccess) return;
+    const clientKey = props.clientKey || '';
+    if (hydratedClientKey !== clientKey) {
+      setCompanyMeta({
+        name: { value: props.companyName || '', source: 'by_you' },
+        address: { value: '', source: 'by_you' },
+        industry: { value: '', source: 'by_you' },
+        vatId: { value: '', source: 'by_fintax' },
+      });
+      setLegalForm('');
+      setSituation('');
+      setHasEmployees(null);
+      setContacts([]);
+      setAdviserHandover({ firmName: '', contact: '', consent: false });
+      setAnswers(emptyAnswers());
+      setPoaSigned(false);
+      setPoaSignerName('');
+      setPoaSignedDate(null);
+      setStage('setup');
+      setActiveRecordId('');
+      setActiveRecordStatus('draft');
+      setIsDraft(false);
+      setQueries([]);
+      setReplyTextMap({});
+      setReplyFileMap({});
+      setHydratedRecordId('');
+      setHydratedClientKey(clientKey);
+      return;
+    }
+    if (!latestRecord) {
+      if (hydratedRecordId !== 'none') {
+        setCompanyMeta((current) => ({
+          ...current,
+          name: { ...current.name, value: props.companyName || '' },
+        }));
+        setLegalForm('');
+        setSituation('');
+        setHasEmployees(null);
+        setContacts([]);
+        setAdviserHandover({ firmName: '', contact: '', consent: false });
+        setAnswers(emptyAnswers());
+        setPoaSigned(false);
+        setPoaSignerName('');
+        setPoaSignedDate(null);
+        setStage('setup');
+        setActiveRecordId('');
+        setActiveRecordStatus('draft');
+        setIsDraft(false);
+        setQueries([]);
+        setReplyTextMap({});
+        setReplyFileMap({});
+        setHydratedRecordId('none');
+      }
+      return;
+    }
+
+    setActiveRecordId(latestRecord.id);
+    setActiveRecordStatus(latestRecord.status);
+    setIsDraft(latestRecord.status === 'draft');
+    const queryText = stringValue(latestRecord.data.query_text);
+    setQueries(queryText ? [{
+      id: latestRecord.id,
+      itemId: 'company_details',
+      stage: 'documents',
+      author: stringValue(latestRecord.data.query_author) || 'FinTax',
+      date: latestRecord.updated_at ? new Date(latestRecord.updated_at).toLocaleDateString() : '',
+      message: queryText,
+      resolved: latestRecord.status !== 'needs_information',
+    }] : []);
+
+    if (hydratedRecordId === latestRecord.id) return;
+    const data = latestRecord.data;
+    setCompanyMeta({
+      name: { value: stringValue(data.company_name) || props.companyName || '', source: 'by_you' },
+      address: { value: stringValue(data.address), source: 'by_you' },
+      industry: { value: stringValue(data.industry), source: 'by_you' },
+      vatId: { value: stringValue(data.vat_id), source: 'by_fintax' },
+    });
+    setLegalForm(data.legal_form === 'sole_proprietorship' || data.legal_form === 'gmbh_ug' ? data.legal_form : '');
+    setSituation(data.situation === 'new' || data.situation === 'existing_no_adviser' || data.situation === 'switching_adviser'
+      ? data.situation
+      : '');
+    setHasEmployees(typeof data.has_employees === 'boolean' ? data.has_employees : null);
+    setStage(data.workflow_stage === 'contacts' || data.workflow_stage === 'documents' || data.workflow_stage === 'sign'
+      ? data.workflow_stage
+      : 'setup');
+    const savedContacts = Array.isArray(data.contacts) ? data.contacts.map(objectValue) : [];
+    setContacts(savedContacts.filter((contact) => Object.keys(contact).length > 0).map((contact, index) => ({
+      id: stringValue(contact.id) || `contact-${index + 1}`,
+      name: stringValue(contact.name),
+      role: stringValue(contact.role),
+      phone: stringValue(contact.phone),
+      email: stringValue(contact.email),
+      whatsappConsent: contact.whatsappConsent === true,
+      whatsappConsentDate: stringValue(contact.whatsappConsentDate) || undefined,
+    })));
+    const savedAnswers = objectValue(data.answers);
+    const restoredAnswers: Record<string, ItemAnswer> = {};
+    for (const requirement of DOCUMENT_REQUIREMENTS) {
+      const answer = objectValue(savedAnswers[requirement.id]);
+      const source = answer.source === 'from_document' || answer.source === 'by_fintax' || answer.source === 'by_you'
+        ? answer.source
+        : undefined;
+      restoredAnswers[requirement.id] = {
+        done: answer.done === true,
+        summary: stringValue(answer.summary) || undefined,
+        source,
+        fileName: stringValue(answer.fileName) || undefined,
+        fileId: stringValue(answer.fileId) || undefined,
+        typedValue: stringValue(answer.typedValue) || undefined,
+      };
+    }
+    setAnswers(restoredAnswers);
+    const handover = isObject(data.adviser_handover) ? data.adviser_handover : {};
+    setAdviserHandover({
+      firmName: stringValue(handover.firmName),
+      contact: stringValue(handover.contact),
+      consent: handover.consent === true,
+    });
+    setPoaSigned(data.poa_signed === true);
+    setPoaSignerName(stringValue(data.poa_signer_name));
+    setPoaSignedDate(stringValue(data.poa_signed_date) || null);
+    setHydratedRecordId(latestRecord.id);
+  }, [hydratedClientKey, hydratedRecordId, latestRecord, props.clientKey, props.companyName, recordsQuery.isSuccess]);
+
+  const recordDataForSave = (): JsonObject => {
+    const savedAnswers: JsonObject = {};
+    Object.entries(answers).forEach(([id, answer]) => {
+      const entry: JsonObject = { done: answer.done };
+      if (answer.summary) entry.summary = answer.summary;
+      if (answer.source) entry.source = answer.source;
+      if (answer.fileName) entry.fileName = answer.fileName;
+      if (answer.fileId) entry.fileId = answer.fileId;
+      if (answer.typedValue) entry.typedValue = answer.typedValue;
+      savedAnswers[id] = entry;
+    });
+    const fileIds = [...new Set(Object.values(answers).map((answer) => answer.fileId).filter((id): id is string => Boolean(id)))];
+    return {
+      company_name: companyMeta.name.value,
+      address: companyMeta.address.value,
+      industry: companyMeta.industry.value,
+      vat_id: companyMeta.vatId.value,
+      workflow_stage: stage,
+      legal_form: legalForm,
+      situation,
+      has_employees: hasEmployees,
+      contacts: contacts.map((contact) => ({
+        id: contact.id,
+        name: contact.name,
+        role: contact.role,
+        phone: contact.phone,
+        email: contact.email,
+        whatsappConsent: contact.whatsappConsent,
+        whatsappConsentDate: contact.whatsappConsentDate || null,
+      })),
+      adviser_handover: {
+        firmName: adviserHandover.firmName,
+        contact: adviserHandover.contact,
+        consent: adviserHandover.consent,
+      },
+      answers: savedAnswers,
+      file_ids: fileIds,
+      poa_signed: poaSigned,
+      poa_signer_name: poaSignerName,
+      poa_signed_date: poaSignedDate,
+    };
+  };
+
+  const persistCompanyDetails = async (status: 'draft' | 'submitted') => {
+    const data = recordDataForSave();
+    const saved = activeRecordId && activeRecordStatus === 'draft'
+      ? await updateRecord.mutateAsync({ id: activeRecordId, data, status })
+      : await createRecord.mutateAsync({ record_type: 'company_details', status, data });
+    setActiveRecordId(saved.id);
+    setActiveRecordStatus(saved.status);
+    setHydratedRecordId(saved.id);
+    return saved;
+  };
 
   // Action Needed Queue: Open Queries first, then missing required items
   const actionNeededList = useMemo(() => {
@@ -391,6 +584,15 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         stage: q.stage,
         label: `${t3(lang, 'FinTax Query', 'FinTax-Rückfrage', 'استفسار FinTax')}: ${q.message}`,
         isQuery: true,
+      });
+    }
+
+    if (!profileValid) {
+      queue.push({
+        id: 'missing-profile',
+        stage: 'setup',
+        label: t3(lang, 'Choose legal form, business situation, and employee status', 'Rechtsform, Situation und Mitarbeiterstatus auswählen', 'حدد الشكل القانوني ووضع الشركة والموظفين'),
+        isQuery: false,
       });
     }
 
@@ -438,7 +640,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     }
 
     return queue;
-  }, [openQueries, companyInfoValid, contactsValid, requiredDocItems, answers, poaSigned, lang]);
+  }, [openQueries, profileValid, companyInfoValid, contactsValid, requiredDocItems, answers, poaSigned, lang]);
 
   const isImmediateNotificationSector = IMMEDIATE_NOTIFICATION_SECTORS.includes(
     companyMeta.industry.value,
@@ -486,8 +688,9 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
 
     setUploadingFile(true);
     setFeedbackBanner(null);
+    let uploadedFileId = '';
     try {
-      await uploadAccountingDriveFile(
+      const uploaded = await uploadAccountingDriveFile(
         file,
         clientFolder,
         'Formation',
@@ -495,6 +698,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         resolveClientUploadPeriod(props.activePeriod),
         { allowLocalFallback: false, createDemoOcrRecord: false },
       );
+      uploadedFileId = uploaded.id;
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
       setFeedbackBanner({
@@ -513,6 +717,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         summary: file.name,
         source: 'from_document',
         fileName: file.name,
+        fileId: uploadedFileId,
       },
     }));
     setFeedbackBanner({
@@ -546,6 +751,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     const text = (replyTextMap[q.id] || '').trim();
     const file = replyFileMap[q.id];
     if (!text && !file) return;
+    let replyFileId = '';
 
     if (file) {
       const clientFolder = props.clientKey?.trim();
@@ -564,7 +770,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
 
       setUploadingFile(true);
       try {
-        await uploadAccountingDriveFile(
+        const uploaded = await uploadAccountingDriveFile(
           file,
           clientFolder,
           'Formation',
@@ -572,6 +778,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
           resolveClientUploadPeriod(props.activePeriod),
           { allowLocalFallback: false, createDemoOcrRecord: false },
         );
+        replyFileId = uploaded.id;
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'Upload failed.';
         setFeedbackBanner({
@@ -584,9 +791,23 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       setUploadingFile(false);
     }
 
+    try {
+      await replyToClientAreaRecord('stamm', q.id, {
+        text,
+        file_ids: replyFileId ? [replyFileId] : [],
+      });
+      await recordsQuery.refetch();
+    } catch (error) {
+      setFeedbackBanner({
+        tone: 'error',
+        message: error instanceof Error ? error.message : t3(lang, 'Could not send your reply.', 'Ihre Antwort konnte nicht gesendet werden.', 'تعذر إرسال ردك.'),
+      });
+      return;
+    }
+
     setQueries((prev) =>
       prev.map((item) =>
-        item.id === q.id ? { ...item, resolved: true, replyText: text, replyFile: file?.name } : item,
+        item.id === q.id ? { ...item, resolved: true, replyText: text, replyFile: file?.name, replyFileId } : item,
       ),
     );
 
@@ -598,6 +819,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
           summary: `Updated upload: ${file.name}`,
           source: 'from_document',
           fileName: file.name,
+          fileId: replyFileId,
         },
       }));
     }
@@ -632,20 +854,31 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     );
   };
 
-  const handleSaveDraft = () => {
-    setIsDraft(true);
-    setFeedbackBanner({
-      tone: 'success',
-      message: t3(
-        lang,
-        'Draft saved. Your progress is stored and marked as Draft until submitted.',
-        'Entwurf gespeichert. Ihr Stand bleibt bis zum Absenden als Entwurf markiert.',
-        'تم حفظ المسودة. سيتم الاحتفاظ بتقدمك كمسودة حتى الإرسال النهائي.',
-      ),
-    });
+  const handleSaveDraft = async () => {
+    setSavingRecord(true);
+    try {
+      await persistCompanyDetails('draft');
+      setIsDraft(true);
+      setFeedbackBanner({
+        tone: 'success',
+        message: t3(
+          lang,
+          'Draft saved to your FinTax account.',
+          'Entwurf in Ihrem FinTax-Konto gespeichert.',
+          'تم حفظ المسودة في حساب FinTax الخاص بك.',
+        ),
+      });
+    } catch (error) {
+      setFeedbackBanner({
+        tone: 'error',
+        message: error instanceof Error ? error.message : t3(lang, 'Could not save your draft.', 'Entwurf konnte nicht gespeichert werden.', 'تعذر حفظ المسودة.'),
+      });
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
-  const handleFinalSubmit = () => {
+  const handleFinalSubmit = async () => {
     if (actionNeededList.length > 0) {
       setFeedbackBanner({
         tone: 'error',
@@ -660,16 +893,27 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       return;
     }
 
-    setIsDraft(false);
-    setFeedbackBanner({
-      tone: 'success',
-      message: t3(
-        lang,
-        'All master data & signed Power of Attorney sent to FinTax for Agenda setup!',
-        'Alle Stammdaten und die unterschriebene Vollmacht wurden für die Agenda-Einrichtung an FinTax gesendet!',
-        'تم إرسال جميع البيانات الأساسية والتوكيل الموقع إلى FinTax!',
-      ),
-    });
+    setSavingRecord(true);
+    try {
+      await persistCompanyDetails('submitted');
+      setIsDraft(false);
+      setFeedbackBanner({
+        tone: 'success',
+        message: t3(
+          lang,
+          'Your company details were sent to FinTax and are now visible to your adviser.',
+          'Ihre Unternehmensdaten wurden an FinTax gesendet und sind jetzt für Ihre Beratung sichtbar.',
+          'تم إرسال بيانات شركتك إلى FinTax وأصبحت مرئية لمستشارك.',
+        ),
+      });
+    } catch (error) {
+      setFeedbackBanner({
+        tone: 'error',
+        message: error instanceof Error ? error.message : t3(lang, 'Could not submit your company details.', 'Unternehmensdaten konnten nicht gesendet werden.', 'تعذر إرسال بيانات الشركة.'),
+      });
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const stagesMeta: { key: WorkflowStage; step: number; label: string }[] = [
@@ -680,6 +924,25 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
   ];
 
   const currentStageIndex = stagesMeta.findIndex((s) => s.key === stage);
+
+  if (recordsQuery.isPending) {
+    return (
+      <div role="status" aria-live="polite" className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">
+        {t3(lang, 'Loading your saved company details…', 'Gespeicherte Unternehmensdaten werden geladen…', 'جارٍ تحميل بيانات شركتك المحفوظة…')}
+      </div>
+    );
+  }
+
+  if (recordsQuery.isError) {
+    return (
+      <section role="alert" className="mx-auto max-w-3xl space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-900">
+        <p className="m-0 font-semibold">{recordsQuery.error instanceof Error ? recordsQuery.error.message : t3(lang, 'Could not load your saved company details.', 'Gespeicherte Unternehmensdaten konnten nicht geladen werden.', 'تعذر تحميل بيانات شركتك المحفوظة.')}</p>
+        <button type="button" onClick={() => void recordsQuery.refetch()} className="min-h-10 rounded-xl border border-rose-300 bg-white px-4 font-semibold">
+          {t3(lang, 'Try again', 'Erneut versuchen', 'حاول مرة أخرى')}
+        </button>
+      </section>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f4f5f7] text-slate-900 antialiased">
@@ -700,12 +963,23 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
                     {t3(lang, 'Draft', 'Entwurf', 'مسودة')}
                   </span>
                 )}
+                {activeRecordId && !isDraft && (
+                  <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                    {activeRecordStatus === 'needs_information' || activeRecordStatus === 'rejected'
+                      ? t3(lang, 'Needs your attention', 'Ihre Rückmeldung erforderlich', 'يتطلب انتباهك')
+                      : activeRecordStatus === 'in_review'
+                        ? t3(lang, 'In review', 'In Prüfung', 'قيد المراجعة')
+                        : activeRecordStatus === 'approved' || activeRecordStatus === 'done'
+                          ? t3(lang, 'Completed', 'Abgeschlossen', 'مكتمل')
+                          : t3(lang, 'Sent to FinTax', 'An FinTax gesendet', 'تم الإرسال إلى FinTax')}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
                 {t3(
                   lang,
-                  'Guided master-data onboarding · Synced with FinTax Agenda',
-                  'Geführte Stammdaten-Erfassung · Synchronisiert mit FinTax Agenda',
+                  'Guided master-data onboarding · Shared with your FinTax adviser',
+                  'Geführte Stammdaten-Erfassung · Für Ihre FinTax-Beratung verfügbar',
                   'إعداد البيانات الأساسية للشركة · متزامن مع FinTax',
                 )}
               </p>
@@ -1016,12 +1290,19 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
                             'Planen Sie Mitarbeiter einzustellen?',
                             'هل تخطط لتوظيف موظفين؟',
                           )
-                        : t3(
-                            lang,
-                            'Do you employ staff?',
-                            'Beschäftigen Sie Mitarbeiter?',
-                            'هل لديك موظفون؟',
-                          )}
+                        : situation
+                          ? t3(
+                              lang,
+                              'Do you employ staff?',
+                              'Beschäftigen Sie Mitarbeiter?',
+                              'هل لديك موظفون؟',
+                            )
+                          : t3(
+                              lang,
+                              'Do you have or plan to hire employees?',
+                              'Beschäftigen Sie Mitarbeiter oder planen Sie Einstellungen?',
+                              'هل لديك موظفون أو تخطط لتوظيفهم؟',
+                            )}
                     </h2>
                     <div className="flex gap-2.5">
                       {[
@@ -1656,10 +1937,11 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
                 <button
                   type="button"
                   onClick={handleSaveDraft}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-800"
+                  disabled={savingRecord || uploadingFile}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Save className="size-3.5 text-slate-500" />
-                  <span>{t3(lang, 'Save draft', 'Entwurf speichern', 'حفظ المسودة')}</span>
+                  <span>{savingRecord ? t3(lang, 'Saving…', 'Wird gespeichert…', 'جارٍ الحفظ…') : t3(lang, 'Save draft', 'Entwurf speichern', 'حفظ المسودة')}</span>
                 </button>
               </div>
 
@@ -1676,10 +1958,11 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
                 <button
                   type="button"
                   onClick={handleFinalSubmit}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2.5 text-xs font-extrabold text-white shadow-xs"
+                  disabled={savingRecord || uploadingFile}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-5 py-2.5 text-xs font-extrabold text-white shadow-xs disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Send className="size-3.5" />
-                  <span>{t3(lang, 'Send to FinTax', 'An FinTax senden', 'إرسال إلى FinTax')}</span>
+                  <span>{savingRecord ? t3(lang, 'Sending…', 'Wird gesendet…', 'جارٍ الإرسال…') : t3(lang, 'Send to FinTax', 'An FinTax senden', 'إرسال إلى FinTax')}</span>
                 </button>
               )}
             </div>

@@ -21,6 +21,11 @@ export interface ClientAreaRecordInput {
   data: JsonObject;
 }
 
+export interface ClientAreaDraftUpdate {
+  data: JsonObject;
+  status?: 'draft' | 'submitted';
+}
+
 export interface ClientAreaReplyInput {
   text: string;
   file_ids?: string[];
@@ -72,11 +77,11 @@ export function createClientAreaRecord(
 export function updateClientAreaDraft(
   area: ClientPortalAreaKey,
   recordId: string,
-  data: JsonObject,
+  update: ClientAreaDraftUpdate,
 ): Promise<ClientAreaRecord> {
   return request<ClientAreaRecord>(`${area}/records/${encodeURIComponent(recordId)}`, {
     method: 'PATCH',
-    body: JSON.stringify({ data }),
+    body: JSON.stringify(update),
   });
 }
 

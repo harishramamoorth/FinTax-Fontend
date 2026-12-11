@@ -217,6 +217,8 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
       account.id === initialClientId
       || account.clientNumber === initialClientId
       || account.client_number === initialClientId
+      || account.client_folder === initialClientId
+      || account.clientFolder === initialClientId
     ));
     if (client) setCrmClientId(client.id);
   }, [clientAccounts, initialClientId]);
@@ -311,7 +313,7 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
         if (!folder) return;
 
         try {
-          const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true });
+          const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true, allowLocalFallback: false });
           if (!active || !files) return;
           setClientFileCounts((previous) => ({
             ...previous,
@@ -355,7 +357,7 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
   const handleViewClientDocuments = async (client: AdminClientAccount, folder: string) => {
     setLoadingClientDocs(true);
     try {
-      const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true });
+      const files = await getAccountingDriveFiles(folder, 'all', { includeClientDeleted: true, allowLocalFallback: false });
       const matchedDocuments = documents.filter((document) => {
         const owner = document.clientId || '';
         return (

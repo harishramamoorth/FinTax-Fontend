@@ -1,6 +1,3 @@
-'use client';
-
-import safeStorage from '@/lib/safeStorage';
 import type { DemoRoleAssignment } from '@/stores/demoDocumentsStore';
 
 export type TodoRhythm = 'm' | 'q' | 'j';
@@ -11,17 +8,20 @@ export type TodoSectionId = 'sec_lohn' | 'sec_lfa' | 'sec_fibu' | 'sec_jahr';
 
 export interface ClientTodoConfig {
   lohn: boolean;
+  fibu_enabled: boolean;
   lfa: TodoRhythm;
   fibu: TodoRhythm;
+  annual_enabled: boolean;
   rf: TodoLegalForm;
   start: string; // YYYY-MM
 }
 
 export interface TodoClientInfo {
   key: string;
-  kd: number;
+  kd: string;
   name: string;
   status: 'aktiv' | 'archiv';
+  configured: boolean;
   cfg: ClientTodoConfig;
 }
 
@@ -46,7 +46,7 @@ export interface TodoSectionDef {
 
 export interface OpenTodoItem {
   clientKey: string;
-  kd: number;
+  kd: string;
   clientName: string;
   sec: TodoSectionId;
   secTitle: string;
@@ -58,20 +58,23 @@ export interface OpenTodoItem {
   status: TodoStatus;
 }
 
-const CFG_STORAGE_KEY = 'fintax-kanzlei-todo-cfg-v1';
-const STATUS_STORAGE_KEY = 'fintax-kanzlei-todo-status-v1';
-
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const DEFAULT_CONFIG: ClientTodoConfig = {
-  lohn: true,
-  lfa: 'm',
-  fibu: 'm',
-  rf: 'kg',
-  start: '2026-08',
-};
+function emptyConfig(now: Date = new Date()): ClientTodoConfig {
+  return {
+    lohn: false,
+    fibu_enabled: false,
+    lfa: 'm',
+    fibu: 'm',
+    annual_enabled: false,
+    rf: 'eu',
+    start: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+  };
+}
 
 const listeners = new Set<() => void>();
+let currentConfigMap: Record<string, ClientTodoConfig> = {};
+let currentStatusMap: Record<string, Record<string, Record<string, TodoStatus>>> = {};
 
 export function subscribeTodosStore(listener: () => void): () => void {
   listeners.add(listener);
@@ -91,40 +94,20 @@ function notifyTodosStore() {
 }
 
 export function loadTodoConfigMap(): Record<string, ClientTodoConfig> {
-  try {
-    const raw = safeStorage.getItem(CFG_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {
-    // ignore
-  }
-  return {};
+  return currentConfigMap;
 }
 
 export function saveTodoConfigMap(map: Record<string, ClientTodoConfig>) {
-  try {
-    safeStorage.setItem(CFG_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
+  currentConfigMap = map;
   notifyTodosStore();
 }
 
 export function loadTodoStatusMap(): Record<string, Record<string, Record<string, TodoStatus>>> {
-  try {
-    const raw = safeStorage.getItem(STATUS_STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {
-    // ignore
-  }
-  return {};
+  return currentStatusMap;
 }
 
 export function saveTodoStatusMap(map: Record<string, Record<string, Record<string, TodoStatus>>>) {
-  try {
-    safeStorage.setItem(STATUS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
+  currentStatusMap = map;
   notifyTodosStore();
 }
 
@@ -132,56 +115,24 @@ export function buildTodoClients(
   roleAssignments: DemoRoleAssignment[],
   cfgMap: Record<string, ClientTodoConfig>,
 ): TodoClientInfo[] {
-  const realClients = roleAssignments.filter((a) => a.role === 'client');
-  const baseList: Array<{ key: string; kd: number; name: string; status: 'aktiv' | 'archiv'; defaultCfg: ClientTodoConfig }> =
-    realClients.length > 0
-      ? realClients.map((c, idx) => {
-          const anyC = c as any;
-          const folder = String(anyC.client_folder || anyC.clientFolder || c.id || idx);
-          return {
-            key: folder,
-            kd: 750 + idx,
-            name: c.name,
-            status: 'aktiv',
-            defaultCfg: {
-              ...DEFAULT_CONFIG,
-              lohn: idx % 3 !== 2,
-              rf: idx % 2 === 0 ? 'kg' : 'eu',
-              start: '2026-08',
-            },
-          };
-        })
-      : [
-          {
-            key: 'demo-750',
-            kd: 750,
-            name: 'Muster GmbH',
-            status: 'aktiv',
-            defaultCfg: { lohn: true, lfa: 'm', fibu: 'm', rf: 'kg', start: '2026-08' },
-          },
-          {
-            key: 'demo-751',
-            kd: 751,
-            name: 'Alps Tech Solutions GmbH',
-            status: 'aktiv',
-            defaultCfg: { lohn: true, lfa: 'm', fibu: 'm', rf: 'kg', start: '2026-09' },
-          },
-          {
-            key: 'demo-752',
-            kd: 752,
-            name: 'Rhein-Main Logistik UG',
-            status: 'aktiv',
-            defaultCfg: { lohn: false, lfa: 'q', fibu: 'q', rf: 'eu', start: '2026-07' },
-          },
-        ];
-
-  return baseList.map((item) => ({
-    key: item.key,
-    kd: item.kd,
-    name: item.name,
-    status: item.status,
-    cfg: cfgMap[item.key] ? { ...DEFAULT_CONFIG, ...cfgMap[item.key] } : item.defaultCfg,
-  }));
+  return roleAssignments
+    .filter((client) => client.role === 'client' && client.active !== false)
+    .map((client) => {
+      const clientFolder = String(
+        (client as DemoRoleAssignment & { client_folder?: string; clientFolder?: string }).client_folder
+          || (client as DemoRoleAssignment & { clientFolder?: string }).clientFolder
+          || client.id,
+      );
+      const configuration = cfgMap[clientFolder];
+      return {
+        key: clientFolder,
+        kd: clientFolder,
+        name: client.name,
+        status: 'aktiv' as const,
+        configured: Boolean(configuration),
+        cfg: configuration ? { ...configuration } : emptyConfig(),
+      };
+    });
 }
 
 export function periodEnd(pid: string): Date {
@@ -218,7 +169,7 @@ export function deadlineOf(sec: TodoSectionId, pid: string): Date {
 
 export function genPerioden(start: string, rhythm: TodoRhythm, now: Date = new Date()): TodoPeriod[] {
   const out: TodoPeriod[] = [];
-  const [rawSy, rawSm] = (start || '2026-08').split('-').map(Number);
+  const [rawSy, rawSm] = (start || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`).split('-').map(Number);
   const sy = Number.isFinite(rawSy) && rawSy > 2000 ? rawSy : now.getFullYear();
   const sm = Number.isFinite(rawSm) && rawSm >= 1 && rawSm <= 12 ? rawSm : 1;
   const Y = now.getFullYear();
@@ -298,63 +249,53 @@ export function todoSections(cfg: ClientTodoConfig, now: Date = new Date()): Tod
     });
   }
 
-  out.push({
-    id: 'sec_fibu',
-    title: 'Bookkeeping',
-    color: '#2B5FA8',
-    periods: genPerioden(cfg.start, cfg.fibu, now),
-    tasks: [
-      { id: 'f1', label: 'Post bookkeeping' },
-      { id: 'f2', label: 'Send VAT return' },
-    ],
-  });
+  if (cfg.fibu_enabled) {
+    out.push({
+      id: 'sec_fibu',
+      title: 'Bookkeeping',
+      color: '#2B5FA8',
+      periods: genPerioden(cfg.start, cfg.fibu, now),
+      tasks: [
+        { id: 'f1', label: 'Post bookkeeping' },
+        { id: 'f2', label: 'Send VAT return' },
+      ],
+    });
+  }
 
-  const annualTasks: TodoTaskDef[] =
-    cfg.rf === 'kg'
-      ? [
-          { id: 'j0', label: 'Annual accounts' },
-          { id: 'j1', label: 'VAT return' },
-          { id: 'j2', label: 'Trade tax return' },
-          { id: 'j3', label: 'Corporate tax return' },
-        ]
-      : [
-          { id: 'j1', label: 'VAT return' },
-          { id: 'j2', label: 'Trade tax return' },
-          { id: 'j4', label: 'Income tax return' },
-        ];
+  if (cfg.annual_enabled) {
+    const annualTasks: TodoTaskDef[] =
+      cfg.rf === 'kg'
+        ? [
+            { id: 'j0', label: 'Annual accounts' },
+            { id: 'j1', label: 'VAT return' },
+            { id: 'j2', label: 'Trade tax return' },
+            { id: 'j3', label: 'Corporate tax return' },
+          ]
+        : [
+            { id: 'j1', label: 'VAT return' },
+            { id: 'j2', label: 'Trade tax return' },
+            { id: 'j4', label: 'Income tax return' },
+          ];
 
-  out.push({
-    id: 'sec_jahr',
-    title: 'Annual Returns',
-    color: '#B45309',
-    periods: genPerioden(cfg.start, 'j', now),
-    tasks: annualTasks,
-  });
+    out.push({
+      id: 'sec_jahr',
+      title: 'Annual Returns',
+      color: '#B45309',
+      periods: genPerioden(cfg.start, 'j', now),
+      tasks: annualTasks,
+    });
+  }
 
   return out;
 }
 
-export function getSeededTodoStatus(
+export function getTodoStatus(
   statusMap: Record<string, Record<string, Record<string, TodoStatus>>>,
   clientKey: string,
-  kd: number,
   pid: string,
   taskId: string,
-  periodOverdue: boolean,
 ): TodoStatus {
-  const saved = statusMap[clientKey]?.[pid]?.[taskId];
-  if (saved) return saved;
-  // Seed realistic defaults for older periods so only recent/meaningful items remain open
-  if (periodOverdue) {
-    if (kd % 2 === 0 && (taskId === 'l4' || taskId === 'f2')) {
-      return 'b';
-    }
-    if (kd % 2 === 1 && (taskId === 'l1' || taskId === 'f1' || taskId === 'lfa')) {
-      return 'o';
-    }
-    return 'e';
-  }
-  return 'o';
+  return statusMap[clientKey]?.[pid]?.[taskId] || 'o';
 }
 
 export function computeOpenTodos(
@@ -364,12 +305,12 @@ export function computeOpenTodos(
 ): OpenTodoItem[] {
   const out: OpenTodoItem[] = [];
   clients
-    .filter((c) => c.status === 'aktiv')
+    .filter((c) => c.status === 'aktiv' && c.configured)
     .forEach((c) => {
       todoSections(c.cfg, now).forEach((sec) => {
         sec.periods.forEach((p) => {
           sec.tasks.forEach((t) => {
-            const st = getSeededTodoStatus(statusMap, c.key, c.kd, p.id, t.id, p.ov);
+            const st = getTodoStatus(statusMap, c.key, p.id, t.id);
             if (st !== 'e') {
               out.push({
                 clientKey: c.key,
@@ -399,9 +340,7 @@ export function daysUntilDeadline(due: Date, now: Date = new Date()): number {
 }
 
 export function computeOverdueTodoCount(roleAssignments: DemoRoleAssignment[], now: Date = new Date()): number {
-  const cfgMap = loadTodoConfigMap();
-  const statusMap = loadTodoStatusMap();
-  const clients = buildTodoClients(roleAssignments, cfgMap);
-  const all = computeOpenTodos(clients, statusMap, now);
+  const clients = buildTodoClients(roleAssignments, currentConfigMap);
+  const all = computeOpenTodos(clients, currentStatusMap, now);
   return all.filter((item) => daysUntilDeadline(item.due, now) < 0).length;
 }

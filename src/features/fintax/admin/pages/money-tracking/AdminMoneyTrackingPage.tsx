@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -43,6 +43,97 @@ import {
   type MoneyTransactionItem,
 } from '@/services/moneyTracking';
 import { getBackendBaseUrl } from '@/services/driveFiles';
+import { subscribeLiveEvents } from '@/services/liveEvents';
+
+const STATEMENT_ALERT_TYPES = new Set(['balance_mismatch', 'balance_continuity', 'iban_mismatch']);
+const ALERT_SEVERITY_ORDER = { red: 0, yellow: 1, info: 2 } as const;
+const ALERT_TYPE_LABELS: Record<string, string> = {
+  balance_mismatch: 'Statement balance mismatch',
+  balance_continuity: 'Balance does not carry over',
+  currency_mismatch: 'Currency mismatch',
+  duplicate_transactions: 'Possible duplicate transactions',
+  iban_mismatch: 'Bank account mismatch',
+  missing_receipts: 'Receipts needed',
+  missing_statement: 'Bank statement missing',
+  near_miss: 'Receipt amount does not match',
+  orphan_document: 'Receipt not matched',
+  round_amount_outlier: 'Large round-number payment',
+  withdrawal_not_in_cash: 'Cash withdrawal not recorded',
+};
+
+function alertTypeLabel(type: string) {
+  return ALERT_TYPE_LABELS[type] ?? type.replace(/_/g, ' ').replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+function alertSeverityLabel(severity: 'red' | 'yellow' | 'info') {
+  if (severity === 'red') return 'High priority';
+  if (severity === 'yellow') return 'Needs attention';
+  return 'Information';
+}
+
+function alertSeverityClasses(severity: 'red' | 'yellow' | 'info') {
+  if (severity === 'red') return 'border-rose-200 bg-rose-50 text-rose-800';
+  if (severity === 'yellow') return 'border-amber-200 bg-amber-50 text-amber-800';
+  return 'border-sky-200 bg-sky-50 text-sky-800';
+}
+
+function alertActionLabel(type: string) {
+  if (STATEMENT_ALERT_TYPES.has(type)) return 'Request corrected statement';
+  if (type === 'missing_receipts') return 'Request receipts';
+  return 'Review details';
+}
+
+function alertReviewTab(type: string): 'statements' | 'transactions' | 'documents' | 'alerts' {
+  if (STATEMENT_ALERT_TYPES.has(type) || type === 'missing_statement') return 'statements';
+  if (['currency_mismatch', 'near_miss', 'orphan_document'].includes(type)) return 'documents';
+  if (['duplicate_transactions', 'round_amount_outlier', 'withdrawal_not_in_cash'].includes(type)) {
+    return 'transactions';
+  }
+  return 'transactions';
+}
+
+function alertDescription(alert: AdminClientMoneyDetail['alerts'][number], detail: AdminClientMoneyDetail) {
+  const statement = alert.statement_id
+    ? detail.statements.find((item) => item.id === alert.statement_id)
+    : undefined;
+  const transaction = alert.transaction_id
+    ? detail.transactions.find((item) => item.id === alert.transaction_id)
+    : undefined;
+  const account = statement?.account_id
+    ? detail.accounts.find((item) => item.id === statement.account_id)
+    : undefined;
+  const period = statement?.period_from && statement.period_to
+    ? `${statement.period_from} to ${statement.period_to}`
+    : statement?.month;
+
+  if (alert.type === 'iban_mismatch' && statement) {
+    const accountDetails = account
+      ? `saved ${account.bank_name || 'bank'} account ${maskIban(account.iban)}`
+      : `IBAN entered on upload ${maskIban(statement.iban)}`;
+    return `File "${statement.filename || 'Bank statement'}" (${period || 'period unavailable'}) contains IBAN ${maskIban(statement.file_iban)}, but the ${accountDetails}. It is excluded from account totals and reconciliation.`;
+  }
+  if (alert.type === 'balance_mismatch' && statement) {
+    const opening = Number(statement.opening_balance) || 0;
+    const totalIn = Number(statement.total_in) || 0;
+    const totalOut = Number(statement.total_out) || 0;
+    const expectedClosing = opening + totalIn - totalOut;
+    const difference = Number(statement.balance_diff) || 0;
+    const direction = difference > 0 ? 'higher' : 'lower';
+    return `File "${statement.filename || 'Bank statement'}" (${period || 'period unavailable'}): opening balance ${formatMoneyLocale(opening, statement.currency)} + money in ${formatMoneyLocale(totalIn, statement.currency)} - money out ${formatMoneyLocale(totalOut, statement.currency)} = expected closing ${formatMoneyLocale(expectedClosing, statement.currency)}. The statement reports ${formatMoneyLocale(statement.closing_balance, statement.currency)}, a difference of ${formatMoneyLocale(Math.abs(difference), statement.currency)} (${direction} than expected).`;
+  }
+  if (alert.type === 'balance_continuity' && statement) {
+    const accountIban = account?.iban || statement.iban;
+    const safeMessage = accountIban && alert.message.includes(accountIban)
+      ? alert.message.split(accountIban).join(maskIban(accountIban))
+      : alert.message;
+    return `File "${statement.filename || 'Bank statement'}" (${period || 'period unavailable'}). ${safeMessage}`;
+  }
+  const context = [
+    statement?.filename ? `Statement: ${statement.filename}${period ? ` (${period})` : ''}` : '',
+    transaction ? `${transaction.date} · ${transaction.description}` : '',
+  ].filter(Boolean);
+  return context.length > 0 ? `${context.join(' · ')} — ${alert.message}` : alert.message;
+}
 
 function healthBadge(health: ClientHealthStatus) {
   switch (health) {
@@ -80,25 +171,82 @@ function healthBadge(health: ClientHealthStatus) {
   }
 }
 
-function txStatusBadge(status: MoneyTransactionItem['status']) {
-  if (status === 'matched') {
+type TransactionEvidenceCategory =
+  | 'excluded'
+  | 'income'
+  | 'receipt_matched'
+  | 'partial'
+  | 'missing'
+  | 'manually_explained'
+  | 'pending'
+  | 'other';
+
+function linkedEvidenceAmount(tx: MoneyTransactionItem) {
+  return tx.linked_documents.reduce((sum, document) => sum + Number(document.matched_amount || 0), 0);
+}
+
+function canRequestTransactionEvidence(tx: MoneyTransactionItem) {
+  return !tx.iban_mismatch && Number(tx.amount_out) > 0 && Number(tx.difference) > 0;
+}
+
+function transactionEvidenceCategory(tx: MoneyTransactionItem): TransactionEvidenceCategory {
+  if (tx.iban_mismatch) return 'excluded';
+  const amountIn = Number(tx.amount_in || 0);
+  const amountOut = Number(tx.amount_out || 0);
+  const linkedAmount = linkedEvidenceAmount(tx);
+  const explainedAmount = Number(tx.matched_amount || 0);
+  const difference = Number(tx.difference || 0);
+
+  if (amountOut <= 0 && amountIn > 0) return 'income';
+  if (amountOut > 0 && linkedAmount >= amountOut) return 'receipt_matched';
+  if (amountOut > 0 && linkedAmount > 0 && difference > 0) return 'partial';
+  if (amountOut > 0 && explainedAmount > 0 && difference <= 0) return 'manually_explained';
+  if (amountOut > 0 && difference > 0) return 'missing';
+  if (tx.status === 'pending') return 'pending';
+  return 'other';
+}
+
+function txStatusBadge(tx: MoneyTransactionItem) {
+  const category = transactionEvidenceCategory(tx);
+  if (category === 'income') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[10px] font-bold text-sky-700">
+        Income · no receipt needed
+      </span>
+    );
+  }
+  if (category === 'excluded') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[10px] font-bold text-rose-700">
+        Excluded · review only
+      </span>
+    );
+  }
+  if (category === 'receipt_matched') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-        ✓ Matched
+        ✓ Evidence linked
       </span>
     );
   }
-  if (status === 'partial') {
+  if (category === 'partial') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10px] font-bold text-amber-700">
-        ◑ Partial
+        ◑ Partially covered
       </span>
     );
   }
-  if (status === 'pending') {
+  if (category === 'manually_explained') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[10px] font-bold text-blue-700">
+        Explained · admin note
+      </span>
+    );
+  }
+  if (category === 'pending') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
-        ○ Pending
+        ○ Pending review
       </span>
     );
   }
@@ -107,6 +255,11 @@ function txStatusBadge(status: MoneyTransactionItem['status']) {
       ! Needs Receipt
     </span>
   );
+}
+
+interface GroupedClientBookkeepingRecord {
+  record: AdminClientBookkeepingRecord;
+  uploadCount: number;
 }
 
 export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminName?: string }) {
@@ -128,6 +281,10 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const [detailTab, setDetailTab] = useState<
     'overview' | 'statements' | 'transactions' | 'documents' | 'client_bookkeeping' | 'alerts'
   >('overview');
+  const [statementNavigation, setStatementNavigation] = useState<{ id: string | null; request: number }>({
+    id: null,
+    request: 0,
+  });
   const [filterMonth, setFilterMonth] = useState<string>('all');
   const [filterIban, setFilterIban] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
@@ -158,7 +315,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const [clientBookkeepingError, setClientBookkeepingError] = useState<string | null>(null);
   const [downloadingClientFileId, setDownloadingClientFileId] = useState<string | null>(null);
 
-  const loadClients = async () => {
+  const loadClients = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -169,9 +326,9 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     } finally {
       setLoading(false);
     }
-  };
+  }, [masterMonth]);
 
-  const loadClientDetail = async (cid: string) => {
+  const loadClientDetail = useCallback(async (cid: string) => {
     setDetailLoading(true);
     setError(null);
     try {
@@ -179,7 +336,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
         month: filterMonth,
         iban: filterIban,
         type: filterType,
-        status: filterStatus,
+        status: 'all',
       });
       setDetail(data);
     } catch (err: any) {
@@ -187,9 +344,9 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     } finally {
       setDetailLoading(false);
     }
-  };
+  }, [filterMonth, filterIban, filterType]);
 
-  const loadClientBookkeeping = async (cid: string) => {
+  const loadClientBookkeeping = useCallback(async (cid: string) => {
     setClientBookkeepingLoading(true);
     setClientBookkeepingError(null);
     try {
@@ -201,7 +358,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     } finally {
       setClientBookkeepingLoading(false);
     }
-  };
+  }, []);
 
   const downloadClientBookkeepingFile = async (fileId: string, fileName?: string) => {
     setDownloadingClientFileId(fileId);
@@ -236,11 +393,36 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
   useEffect(() => {
     if (selectedClientId) void loadClientDetail(selectedClientId);
-  }, [selectedClientId, filterMonth, filterIban, filterType, filterStatus]);
+  }, [selectedClientId, filterMonth, filterIban, filterType]);
 
   useEffect(() => {
     if (selectedClientId) void loadClientBookkeeping(selectedClientId);
-  }, [selectedClientId]);
+  }, [selectedClientId, loadClientBookkeeping]);
+
+  useEffect(() => subscribeLiveEvents((event) => {
+    if (event.type !== 'money_tracking_updated') return;
+    void loadClients();
+    if (!selectedClientId || (event.client_folder && event.client_folder !== selectedClientId)) return;
+    if (selectedClientId) {
+      void loadClientDetail(selectedClientId);
+      void loadClientBookkeeping(selectedClientId);
+    }
+  }), [loadClients, loadClientBookkeeping, loadClientDetail, selectedClientId]);
+
+  useEffect(() => {
+    if (detailTab !== 'statements' || !statementNavigation.id) return;
+    document
+      .getElementById(`money-statement-${statementNavigation.id}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [detailTab, statementNavigation]);
+
+  const navigateToStatement = (statementId?: string | null) => {
+    setStatementNavigation((previous) => ({
+      id: statementId || null,
+      request: previous.request + 1,
+    }));
+    setDetailTab('statements');
+  };
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
@@ -261,12 +443,35 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const filteredTransactions = useMemo(() => {
     const q = txSearch.trim().toLowerCase();
     return (detail?.transactions || []).filter((t) => {
-      if (q && !t.description.toLowerCase().includes(q) && !t.counterparty.toLowerCase().includes(q) && !t.date.includes(q)) {
+      if (
+        q &&
+        !t.description.toLowerCase().includes(q) &&
+        !t.counterparty.toLowerCase().includes(q) &&
+        !t.date.includes(q) &&
+        !t.statement_filename.toLowerCase().includes(q)
+      ) {
         return false;
       }
+      const category = transactionEvidenceCategory(t);
+      if (filterStatus === 'income' && category !== 'income') return false;
+      if (filterStatus === 'receipt_matched' && category !== 'receipt_matched') return false;
+      if (filterStatus === 'partial' && category !== 'partial') return false;
+      if (filterStatus === 'needs_proof' && category !== 'missing' && category !== 'partial') return false;
+      if (filterStatus === 'missing' && category !== 'missing') return false;
+      if (filterStatus === 'manually_explained' && category !== 'manually_explained') return false;
+      if (filterStatus === 'excluded' && category !== 'excluded') return false;
+      if (filterStatus === 'pending' && category !== 'pending') return false;
       return true;
     });
-  }, [detail, txSearch]);
+  }, [detail, filterStatus, txSearch]);
+  const requestableTransactions = useMemo(
+    () => filteredTransactions.filter(canRequestTransactionEvidence),
+    [filteredTransactions],
+  );
+  const filteredDocuments = useMemo(
+    () => (detail?.documents || []).filter((document) => !unlinkedDocsOnly || !document.is_linked),
+    [detail, unlinkedDocsOnly],
+  );
 
   const filteredClientBookkeeping = useMemo(
     () =>
@@ -275,6 +480,47 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       ),
     [clientBookkeeping, filterMonth],
   );
+
+  const clientBookkeepingView = useMemo(() => {
+    const files = new Map<string, GroupedClientBookkeepingRecord>();
+    const otherEntries: GroupedClientBookkeepingRecord[] = [];
+    const accountRecords: AdminClientBookkeepingRecord[] = [];
+    let fileUploadEvents = 0;
+
+    for (const record of filteredClientBookkeeping) {
+      if (record.record_type === 'bank_account') {
+        accountRecords.push(record);
+        continue;
+      }
+
+      const fileId = record.data.file_id;
+      if (!fileId) {
+        otherEntries.push({ record, uploadCount: 1 });
+        continue;
+      }
+
+      fileUploadEvents += 1;
+      const identity = record.data.file_hash
+        ? `hash:${record.data.file_hash}`
+        : `file:${fileId}`;
+      const existing = files.get(identity);
+      if (existing) {
+        existing.uploadCount += 1;
+      } else {
+        files.set(identity, { record, uploadCount: 1 });
+      }
+    }
+
+    const items = [...files.values(), ...otherEntries].sort((a, b) =>
+      b.record.created_at.localeCompare(a.record.created_at),
+    );
+    return {
+      items,
+      accountRecords,
+      uniqueFileCount: files.size,
+      fileUploadEvents,
+    };
+  }, [filteredClientBookkeeping]);
 
   const activeTx = useMemo(
     () => (detail?.transactions || []).find((t) => t.id === activeTxId) || null,
@@ -302,6 +548,14 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const handleAlertAction = (alert: AdminClientMoneyDetail['alerts'][number]) => {
+    if (STATEMENT_ALERT_TYPES.has(alert.type) || alert.type === 'missing_receipts') {
+      void handleRequestMissingDoc(alert.id);
+      return;
+    }
+    setDetailTab(alertReviewTab(alert.type));
   };
 
   const handleEditTxSubmit = async () => {
@@ -363,7 +617,11 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     setActionBusy(true);
     try {
       const res = await requestMissingDocumentForAlert(alertId, '', adminName);
-      setNotice(`Missing document request sent to client: ${res.message_sent}`);
+      const alert = detail?.alerts.find((item) => item.id === alertId);
+      const requestName = alert && STATEMENT_ALERT_TYPES.has(alert.type)
+        ? 'Corrected statement request'
+        : 'Receipt request';
+      setNotice(`${requestName} sent to client: ${res.message_sent}`);
       if (selectedClientId) await loadClientDetail(selectedClientId);
     } catch (err: any) {
       setError(err?.message || 'Failed to send missing document request.');
@@ -374,10 +632,17 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
   const handleBulkRequest = async () => {
     if (!selectedClientId || selectedTxIds.length === 0) return;
+    const requestableIds = selectedTxIds.filter((id) =>
+      detail?.transactions.some((tx) => tx.id === id && canRequestTransactionEvidence(tx)),
+    );
+    if (requestableIds.length === 0) {
+      setError('Select an account expense that still needs a receipt or explanation.');
+      return;
+    }
     setActionBusy(true);
     try {
-      const res = await bulkRequestMissingDocuments(selectedClientId, selectedTxIds, '', adminName);
-      setNotice(`Sent missing document request for ${res.count} transaction(s).`);
+      const res = await bulkRequestMissingDocuments(selectedClientId, requestableIds, '', adminName);
+      setNotice(`Sent receipt request for ${res.count} account expense(s).`);
       setSelectedTxIds([]);
       await loadClientDetail(selectedClientId);
     } catch (err: any) {
@@ -388,6 +653,16 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   };
 
   const backendBase = getBackendBaseUrl();
+  const statementIssueAlerts = (detail?.alerts ?? []).filter(
+    (alert) =>
+      !alert.resolved &&
+      ['balance_mismatch', 'balance_continuity', 'iban_mismatch'].includes(alert.type),
+  );
+  const statementIssueLabels = [
+    statementIssueAlerts.some((alert) => alert.type === 'balance_mismatch') ? 'balance mismatch' : '',
+    statementIssueAlerts.some((alert) => alert.type === 'balance_continuity') ? 'continuity mismatch' : '',
+    statementIssueAlerts.some((alert) => alert.type === 'iban_mismatch') ? 'IBAN mismatch' : '',
+  ].filter(Boolean);
 
   const masterStats = useMemo(() => {
     const active = clients.filter((c) => c.statements_count > 0).length;
@@ -400,15 +675,40 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
   const txStatusCounts = useMemo(() => {
     const txs = detail?.transactions || [];
+    const reportableTxs = txs.filter((t) => !t.iban_mismatch);
+    const expensesNeedingProof = reportableTxs.filter(
+      (t) => Number(t.amount_out) > 0 && Number(t.difference) > 0,
+    );
     return {
       all: txs.length,
-      unmatched: txs.filter((t) => t.status === 'unmatched').length,
-      partial: txs.filter((t) => t.status === 'partial').length,
-      matched: txs.filter((t) => t.status === 'matched').length,
-      pending: txs.filter((t) => t.status === 'pending').length,
-      suggested: txs.filter((t) => t.suggested_matches.length > 0).length,
+      income: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'income').length,
+      receiptMatched: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'receipt_matched').length,
+      partial: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'partial').length,
+      needsProof: expensesNeedingProof.length,
+      noFileLinked: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'missing').length,
+      manuallyExplained: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'manually_explained').length,
+      pending: reportableTxs.filter((t) => transactionEvidenceCategory(t) === 'pending').length,
+      excluded: txs.filter((t) => t.iban_mismatch).length,
+      accountUnmatched: expensesNeedingProof.length,
+      excludedUnmatched: txs.filter(
+        (t) => t.iban_mismatch && Number(t.amount_out) > 0 && Number(t.difference) > 0,
+      ).length,
+      receiptLinkedTotal: reportableTxs.reduce((sum, tx) => sum + linkedEvidenceAmount(tx), 0),
+      receiptLinkedExpenses: reportableTxs.filter((tx) => linkedEvidenceAmount(tx) > 0).length,
+      suggested: reportableTxs.filter((t) => t.suggested_matches.length > 0).length,
     };
   }, [detail]);
+  const sortedAlerts = useMemo(
+    () =>
+      [...(detail?.alerts || [])].sort(
+        (a, b) =>
+          Number(a.resolved) - Number(b.resolved) ||
+          ALERT_SEVERITY_ORDER[a.severity] - ALERT_SEVERITY_ORDER[b.severity] ||
+          b.created_at.localeCompare(a.created_at),
+      ),
+    [detail],
+  );
+  const openAlerts = sortedAlerts.filter((alert) => !alert.resolved);
 
   // ==================== MASTER VIEW ====================
   if (!selectedClientId) {
@@ -567,6 +867,12 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                             ? `${c.statements_count} statement${c.statements_count === 1 ? '' : 's'} · ${c.accounts_count} account${c.accounts_count === 1 ? '' : 's'} · Last upload ${c.last_upload_at ? c.last_upload_at.slice(0, 10) : '—'}`
                             : 'Waiting for client to upload their first bank or cash statement'}
                         </p>
+                        {c.excluded_iban_mismatch_statements_count > 0 && (
+                          <p className="text-[11px] font-semibold text-rose-700">
+                            {c.excluded_iban_mismatch_statements_count} IBAN-mismatch statement
+                            {c.excluded_iban_mismatch_statements_count === 1 ? '' : 's'} excluded from totals
+                          </p>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-5 items-center text-xs">
@@ -736,11 +1042,15 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             <option value="cash">Cash Only</option>
           </select>
           <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="h-9 rounded-xl border hairline bg-white px-3">
-            <option value="all">All Statuses</option>
-            <option value="matched">Matched</option>
-            <option value="partial">Partial</option>
-            <option value="unmatched">Unmatched</option>
-            <option value="pending">Pending</option>
+            <option value="all">All Transactions</option>
+            <option value="income">Income · No Receipt Needed</option>
+            <option value="receipt_matched">Receipt File Matched</option>
+            <option value="partial">Partially Covered</option>
+            <option value="needs_proof">Needs Receipt / Explanation</option>
+            <option value="missing">No File Linked</option>
+            <option value="manually_explained">Admin Explanation Added</option>
+            <option value="excluded">Excluded Statement Rows</option>
+            <option value="pending">Pending Review</option>
           </select>
         </div>
 
@@ -751,7 +1061,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             { id: 'statements', label: `Statements (${detail?.statements.length ?? 0})` },
             { id: 'transactions', label: `Transactions (${detail?.transactions.length ?? 0})` },
             { id: 'documents', label: `Receipts & Invoices (${detail?.documents.length ?? 0})` },
-            { id: 'client_bookkeeping', label: `Client Bookkeeping (${filteredClientBookkeeping.length})` },
+            { id: 'client_bookkeeping', label: `Client Files (${clientBookkeepingView.uniqueFileCount})` },
             { id: 'alerts', label: `Issues & Log (${detail?.alerts.length ?? 0})` },
           ].map((t) => (
             <button
@@ -783,36 +1093,62 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       ) : (
         <>
           {/* Statement Mismatch Warning */}
-          {detail.alerts.some(
-            (a) =>
-              !a.resolved &&
-              (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch'),
-          ) && (
+          {statementIssueAlerts.length > 0 && (
             <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3.5 text-xs text-rose-950 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 font-bold text-rose-800">
                   <AlertTriangle className="size-4 shrink-0" />
-                  <span>Statement Balance or Continuity Mismatch Detected</span>
+                  <span>
+                    {statementIssueAlerts.length === 1 ? 'Statement issue' : `${statementIssueAlerts.length} statement issues`}
+                    {statementIssueLabels.length > 0 ? ` · ${statementIssueLabels.join(' · ')}` : ''}
+                  </span>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => setDetailTab('statements')}>
-                  Inspect Statements
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<ChevronRight className="size-3" />}
+                  onClick={() => navigateToStatement(statementIssueAlerts[0]?.statement_id)}
+                >
+                  Open affected statement
                 </Button>
               </div>
               <div className="space-y-1.5">
-                {detail.alerts
-                  .filter(
-                    (a) =>
-                      !a.resolved &&
-                      (a.type === 'balance_mismatch' || a.type === 'balance_continuity' || a.type === 'iban_mismatch'),
-                  )
-                  .map((al) => (
-                    <div key={al.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/80 border border-rose-200 px-3 py-2">
-                      <span className="font-medium text-rose-900">{al.message}</span>
-                      <Button size="sm" variant="outline" icon={<Mail className="size-3" />} onClick={() => void handleRequestMissingDoc(al.id)}>
-                        Request Corrected Statement
-                      </Button>
+                {statementIssueAlerts.map((al) => {
+                  const statement = detail.statements.find((item) => item.id === al.statement_id);
+                  return (
+                    <div key={al.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/80 border border-rose-200 px-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-rose-900">{alertTypeLabel(al.type)}</p>
+                        <p className="mt-0.5 text-rose-900">{alertDescription(al, detail)}</p>
+                        {statement && (
+                          <p className="mt-1 text-[10px] text-slate-600">
+                            {statement.type === 'bank' ? 'Bank statement' : 'Cash statement'}
+                            {' · '}Uploaded {new Date(statement.created_at).toLocaleDateString()}
+                            {statement.drive_sync_status === 'failed' && ' · Drive sync failed'}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<ChevronRight className="size-3" />}
+                          onClick={() => navigateToStatement(al.statement_id)}
+                        >
+                          View statement
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Mail className="size-3" />}
+                          onClick={() => void handleRequestMissingDoc(al.id)}
+                        >
+                          Request corrected statement
+                        </Button>
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -832,24 +1168,36 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   : detail.transactions.length === 0
                     ? 'Next Step: Waiting for client bank or cash statements'
                     : detail.documents.length === 0
-                      ? `Next Step: ${txStatusCounts.unmatched} unmatched transaction(s) — Review ledger, mark known items Explained, or request receipts`
-                      : `Next Step: ${txStatusCounts.suggested > 0 ? `${txStatusCounts.suggested} suggested match(es) ready · ` : ''}${txStatusCounts.unmatched} unmatched transaction(s) remaining`}
+                    ? `Next Step: ${txStatusCounts.accountUnmatched} account expense(s) still need a receipt or explanation${txStatusCounts.excludedUnmatched > 0 ? ` · ${txStatusCounts.excludedUnmatched} excluded expense(s) remain reviewable` : ''} — Review the ledger or request receipts`
+                    : `Next Step: ${txStatusCounts.suggested > 0 ? `${txStatusCounts.suggested} suggested match(es) ready · ` : ''}${txStatusCounts.accountUnmatched} account expense(s) still need proof${txStatusCounts.excludedUnmatched > 0 ? ` · ${txStatusCounts.excludedUnmatched} excluded expense(s) remain reviewable` : ''}`}
               </p>
               <p className="text-[11px] text-muted">
                 {detail.statements.length} statement(s) · {detail.transactions.length} transaction(s) · {detail.documents.length} supporting document(s) · {detail.alerts.filter((a) => !a.resolved).length} open alert(s)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {txStatusCounts.unmatched > 0 && (
+              {txStatusCounts.needsProof > 0 && (
                 <Button
                   size="sm"
                   variant="primary"
                   onClick={() => {
-                    setFilterStatus('unmatched');
+                    setFilterStatus('needs_proof');
                     setDetailTab('transactions');
                   }}
                 >
-                  Review Unmatched ({txStatusCounts.unmatched})
+                  Review Missing Proof ({txStatusCounts.needsProof})
+                </Button>
+              )}
+              {txStatusCounts.excluded > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setFilterStatus('excluded');
+                    setDetailTab('transactions');
+                  }}
+                >
+                  Review Excluded File ({txStatusCounts.excluded})
                 </Button>
               )}
               {detail.alerts.some((a) => !a.resolved) && (
@@ -871,21 +1219,35 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{formatMoneyLocale(detail.summary.total_out, detail.currency)}</p>
             </Panel>
             <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Receipts Matched</span>
-              <p className="mt-1 text-lg font-bold text-blue-700 tabular-nums">{formatMoneyLocale(detail.summary.documented, detail.currency)}</p>
+              <span className="text-[11px] text-muted">Supporting Files Linked</span>
+              <p className="mt-1 text-lg font-bold text-blue-700 tabular-nums">{formatMoneyLocale(txStatusCounts.receiptLinkedTotal, detail.currency)}</p>
+              <p className="mt-0.5 text-[10px] text-muted">{txStatusCounts.receiptLinkedExpenses} expense(s) have linked files</p>
             </Panel>
             <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Missing Receipts</span>
+              <span className="text-[11px] text-muted">Still Unexplained</span>
               <p className="mt-1 text-lg font-bold text-rose-700 tabular-nums">{formatMoneyLocale(detail.summary.unexplained, detail.currency)}</p>
+              <p className="mt-0.5 text-[10px] text-muted">Expenses needing a receipt or explanation</p>
             </Panel>
             <Panel className="p-3.5 col-span-2 sm:col-span-1">
-              <span className="text-[11px] text-muted">Completion</span>
+              <span className="text-[11px] text-muted">Evidence Coverage</span>
               <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{detail.summary.progress_pct}%</p>
               <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
                 <div className="h-full bg-emerald-600" style={{ width: `${Math.min(100, detail.summary.progress_pct)}%` }} />
               </div>
+              <p className="mt-0.5 text-[10px] text-muted">Linked files plus manually explained expenses</p>
             </Panel>
           </div>
+
+          {detail.excluded_iban_mismatch.statements_count > 0 && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+              <strong>{detail.excluded_iban_mismatch.statements_count} statement(s) excluded from account totals</strong>
+              <span>
+                {' '}because the IBAN in the file does not match the saved bank account.
+                {' '}Its {detail.excluded_iban_mismatch.transactions_count} transactions remain available for review
+                ({formatMoneyLocale(detail.excluded_iban_mismatch.total_in, detail.currency)} in / {formatMoneyLocale(detail.excluded_iban_mismatch.total_out, detail.currency)} out).
+              </span>
+            </div>
+          )}
 
           {/* TAB 1: OVERVIEW */}
           {detailTab === 'overview' && (
@@ -893,8 +1255,9 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               {/* Bank vs Cash Breakdown + Reconciliation & Missing Value Breakdown */}
               {(() => {
                 const cur = detail.statements[0]?.currency || 'EUR';
-                const bankStmtIds = new Set(detail.statements.filter((s) => s.type === 'bank').map((s) => s.id));
+                const bankStmtIds = new Set(detail.statements.filter((s) => s.type === 'bank' && !s.iban_mismatch).map((s) => s.id));
                 const cashStmtIds = new Set(detail.statements.filter((s) => s.type === 'cash').map((s) => s.id));
+                const reportableTxs = detail.transactions.filter((t) => !t.iban_mismatch);
                 const bankTx = detail.transactions.filter((t) => bankStmtIds.has(t.statement_id));
                 const cashTx = detail.transactions.filter((t) => cashStmtIds.has(t.statement_id));
 
@@ -908,16 +1271,58 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                 const bankMismatches = detail.statements.filter((s) => s.type === 'bank' && s.balance_status === 'mismatch').length;
                 const cashMismatches = detail.statements.filter((s) => s.type === 'cash' && s.balance_status === 'mismatch').length;
-
-                const statusGroups = ['matched', 'partial', 'unmatched', 'pending', 'explained'].map((st) => {
-                  const txs = detail.transactions.filter((t) => t.status === st);
-                  return {
-                    status: st,
-                    count: txs.length,
-                    totalOut: sumOut(txs),
-                    totalIn: sumIn(txs),
-                  };
-                }).filter((g) => g.count > 0);
+                const expenses = reportableTxs.filter((t) => Number(t.amount_out) > 0);
+                const incoming = reportableTxs.filter((t) => Number(t.amount_in) > 0 && Number(t.amount_out) <= 0);
+                const evidenceRows = [
+                  {
+                    id: 'income',
+                    label: 'Incoming money · no receipt expected',
+                    count: incoming.length,
+                    amount: sumIn(incoming),
+                    detail: 'Income is not counted as a matched receipt.',
+                    tone: 'text-emerald-700',
+                  },
+                  {
+                    id: 'receipt_matched',
+                    label: 'Expenses fully covered by linked files',
+                    count: expenses.filter((t) => transactionEvidenceCategory(t) === 'receipt_matched').length,
+                    amount: expenses
+                      .filter((t) => transactionEvidenceCategory(t) === 'receipt_matched')
+                      .reduce((sum, tx) => sum + linkedEvidenceAmount(tx), 0),
+                    detail: 'Amount shown is from actual receipt or invoice links.',
+                    tone: 'text-blue-700',
+                  },
+                  {
+                    id: 'partial',
+                    label: 'Expenses partly covered',
+                    count: expenses.filter((t) => transactionEvidenceCategory(t) === 'partial').length,
+                    amount: expenses
+                      .filter((t) => transactionEvidenceCategory(t) === 'partial')
+                      .reduce((sum, t) => sum + Number(t.difference || 0), 0),
+                    detail: 'Remaining amount still needs a receipt or explanation.',
+                    tone: 'text-amber-700',
+                  },
+                  {
+                    id: 'missing',
+                    label: 'Expenses with no linked file',
+                    count: expenses.filter((t) => transactionEvidenceCategory(t) === 'missing').length,
+                    amount: expenses
+                      .filter((t) => transactionEvidenceCategory(t) === 'missing')
+                      .reduce((sum, t) => sum + Number(t.difference || 0), 0),
+                    detail: 'These expenses need a receipt or an explanation.',
+                    tone: 'text-rose-700',
+                  },
+                  {
+                    id: 'manually_explained',
+                    label: 'Expenses covered by an admin explanation',
+                    count: expenses.filter((t) => transactionEvidenceCategory(t) === 'manually_explained').length,
+                    amount: expenses
+                      .filter((t) => transactionEvidenceCategory(t) === 'manually_explained')
+                      .reduce((sum, t) => sum + Math.max(0, Number(t.matched_amount || 0) - linkedEvidenceAmount(t)), 0),
+                    detail: 'An admin note covers the remaining amount; linked files are shown per transaction.',
+                    tone: 'text-slate-700',
+                  },
+                ];
 
                 return (
                   <div className="grid gap-4 lg:grid-cols-2">
@@ -977,31 +1382,53 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                     <Panel className="p-4 space-y-3">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold text-slate-900">Reconciliation & Missing Value Breakdown</h3>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">Receipt and Expense Matching</h3>
+                          <p className="mt-0.5 text-[11px] text-muted">Only linked client files count as receipt matches.</p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setDetailTab('transactions')}
+                          onClick={() => {
+                            setFilterStatus('all');
+                            setDetailTab('transactions');
+                          }}
                           className="text-xs font-bold text-emerald-700 hover:underline"
                         >
-                          Open ledger →
+                          All transactions →
                         </button>
                       </div>
                       <div className="space-y-2 text-xs">
-                        {statusGroups.map((g) => (
-                          <div key={g.status} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2">
-                            <div className="flex items-center gap-2">
-                              <span className="capitalize font-bold text-slate-800">{g.status}</span>
-                              <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                                {g.count} tx
-                              </span>
+                        {evidenceRows.map((row) => (
+                          <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-slate-800">{row.label}</span>
+                                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                  {row.count} transaction(s)
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[10px] text-muted">{row.detail}</p>
                             </div>
-                            <div className="font-mono text-[11px] space-x-3">
-                              <span className="text-emerald-700">+{formatMoneyLocale(g.totalIn, cur)}</span>
-                              <span className="text-rose-700">-{formatMoneyLocale(g.totalOut, cur)}</span>
+                            <div className="flex items-center gap-2">
+                              <span className={`font-mono text-[11px] font-bold ${row.tone}`}>
+                                {row.id === 'income' ? '+' : ''}{formatMoneyLocale(row.amount, cur)}
+                              </span>
+                              {row.count > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFilterStatus(row.id);
+                                    setDetailTab('transactions');
+                                  }}
+                                  className="text-[10px] font-bold text-emerald-700 hover:underline"
+                                >
+                                  Review
+                                </button>
+                              )}
                             </div>
                           </div>
                         ))}
-                        {statusGroups.length === 0 && (
+                        {detail.transactions.length === 0 && (
                           <div className="text-slate-500 py-4 text-center">No transactions recorded yet.</div>
                         )}
                       </div>
@@ -1047,24 +1474,44 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               </Panel>
 
               <Panel className="p-4 space-y-3 lg:col-span-2">
-                <h3 className="text-sm font-bold text-slate-900">Alerts (Ordered by Severity)</h3>
-                {detail.alerts.length === 0 ? (
-                  <p className="text-xs text-emerald-700">No open alerts for this client.</p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Open Issues to Review</h3>
+                    <p className="mt-0.5 text-[11px] text-muted">
+                      Highest priority first. Sending a request does not close an issue; it closes when corrected records are received.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700">
+                    {openAlerts.length} open
+                  </span>
+                </div>
+                {openAlerts.length === 0 ? (
+                  <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                    No open issues. This client has no alerts that need attention.
+                  </p>
                 ) : (
                   <div className="space-y-2">
-                    {detail.alerts.map((al) => (
-                      <div key={al.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border hairline bg-slate-50 px-3 py-2 text-xs">
-                        <div>
-                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold mr-2 ${al.severity === 'red' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
-                            {al.type}
-                          </span>
-                          <span className="font-medium text-slate-900">{al.message}</span>
+                    {openAlerts.map((al) => (
+                      <div key={al.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border hairline bg-slate-50 px-3 py-2.5 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-2">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${alertSeverityClasses(al.severity)}`}>
+                              {alertSeverityLabel(al.severity)}
+                            </span>
+                            <span className="font-bold text-slate-900">{alertTypeLabel(al.type)}</span>
+                            {al.month && <span className="text-[10px] text-muted">Period: {al.month}</span>}
+                          </div>
+                          <p className="break-words text-slate-700">{alertDescription(al, detail)}</p>
                         </div>
-                        {!al.resolved && (
-                          <Button size="sm" variant="outline" icon={<Mail className="size-3" />} onClick={() => void handleRequestMissingDoc(al.id)}>
-                            Request missing document
-                          </Button>
-                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy}
+                          icon={STATEMENT_ALERT_TYPES.has(al.type) || al.type === 'missing_receipts' ? <Mail className="size-3" /> : undefined}
+                          onClick={() => handleAlertAction(al)}
+                        >
+                          {alertActionLabel(al.type)}
+                        </Button>
                       </div>
                     ))}
                   </div>
@@ -1112,13 +1559,11 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
               {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
               {(() => {
-                const moneyIn = detail.transactions
-                  .reduce((sum, t) => sum + Number(t.amount_in || 0), 0);
-                const moneyOut = detail.transactions
-                  .reduce((sum, t) => sum + Number(t.amount_out || 0), 0);
+                const moneyIn = Number(detail.summary.total_in) || 0;
+                const moneyOut = Number(detail.summary.total_out) || 0;
                 const remaining = moneyIn - moneyOut;
                 const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
-                const unmatchedCount = detail.transactions.filter((t) => t.status === 'unmatched').length;
+                const unmatchedCount = detail.transactions.filter((t) => !t.iban_mismatch && t.status === 'unmatched').length;
                 const cur = detail.statements[0]?.currency || 'EUR';
                 return (
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1167,33 +1612,83 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {detail.statements.map((st) => (
-                        <tr key={st.id} className="hover:bg-slate-50/70">
+                      {detail.statements.map((st) => {
+                        const expectedClosing =
+                          (Number(st.opening_balance) || 0) +
+                          (Number(st.total_in) || 0) -
+                          (Number(st.total_out) || 0);
+                        const continuityAlerts = detail.alerts.filter(
+                          (alert) =>
+                            !alert.resolved &&
+                            alert.statement_id === st.id &&
+                            alert.type === 'balance_continuity',
+                        );
+                        const isFocused = statementNavigation.id === st.id;
+                        return (
+                        <tr
+                          id={`money-statement-${st.id}`}
+                          key={st.id}
+                          className={isFocused ? 'bg-rose-50 ring-2 ring-inset ring-rose-300' : 'hover:bg-slate-50/70'}
+                        >
                           <td className="px-4 py-2.5 uppercase font-bold text-[10px]">{st.type}</td>
                           <td className="px-4 py-2.5 font-medium">{st.bank_name || st.cash_method}</td>
-                          <td className="px-4 py-2.5 font-mono text-[11px]">{st.iban ? maskIban(st.iban) : st.custodian}</td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">
+                            {st.iban ? (
+                              <>
+                                <span className="block">Account: {maskIban(detail.accounts.find((account) => account.id === st.account_id)?.iban || st.iban)}</span>
+                                {st.iban_mismatch && (
+                                  <span className="mt-1 block font-bold text-rose-700">File: {maskIban(st.file_iban)}</span>
+                                )}
+                              </>
+                            ) : st.custodian}
+                          </td>
                           <td className="px-4 py-2.5 font-mono text-[11px]">{st.period_from || st.month}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatMoneyLocale(st.opening_balance, st.currency)}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatMoneyLocale(st.closing_balance, st.currency)}</td>
                           <td className="px-4 py-2.5">
-                            {st.balance_status === 'verified' ? (
+                            {st.iban_mismatch ? (
+                              <span className="text-rose-700 font-bold">IBAN mismatch · excluded from totals</span>
+                            ) : st.balance_status === 'verified' ? (
                               <span className="text-emerald-700 font-bold">✓ Balanced</span>
                             ) : st.balance_status === 'mismatch' ? (
-                              <span className="text-rose-700 font-bold">✗ Diff {formatMoneyLocale(st.balance_diff, st.currency)}</span>
+                              <div>
+                                <span className="text-rose-700 font-bold">
+                                  ✗ Closing balance differs by {formatMoneyLocale(Math.abs(Number(st.balance_diff) || 0), st.currency)}
+                                </span>
+                                <span className="mt-1 block text-[10px] text-slate-600">
+                                  Expected {formatMoneyLocale(expectedClosing, st.currency)} · reported {formatMoneyLocale(st.closing_balance, st.currency)}
+                                </span>
+                              </div>
                             ) : (
                               <span className="text-slate-500">Pending</span>
                             )}
+                            {continuityAlerts.map((alert) => (
+                              <span key={alert.id} className="mt-1 block text-[10px] font-medium text-rose-700">
+                                {alertDescription(alert, detail)}
+                              </span>
+                            ))}
                           </td>
                           <td className="px-4 py-2.5 uppercase text-[10px] font-mono">{st.source}</td>
                           <td className="px-4 py-2.5">
                             {st.file_url ? (
-                              <a href={`${backendBase}${st.file_url}`} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1">
-                                <Download className="size-3" /> File
-                              </a>
+                              <div>
+                                <a href={`${backendBase}${st.file_url}`} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline inline-flex max-w-[220px] items-center gap-1">
+                                  <Download className="size-3 shrink-0" />
+                                  <span className="truncate">{st.filename || 'Open statement file'}</span>
+                                </a>
+                                <span className={`mt-1 block text-[10px] ${st.drive_sync_status === 'failed' ? 'text-rose-700' : 'text-muted'}`}>
+                                  {st.drive_sync_status === 'synced'
+                                    ? 'Saved to Drive'
+                                    : st.drive_sync_status === 'failed'
+                                      ? 'Drive sync failed'
+                                      : 'Drive status unavailable'}
+                                </span>
+                              </div>
                             ) : '—'}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                       {detail.statements.length === 0 && (
                         <tr><td colSpan={9} className="px-4 py-6 text-center text-muted">No statements yet. Send reminder to client.</td></tr>
                       )}
@@ -1208,7 +1703,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
           {detailTab === 'client_bookkeeping' && (
             <section className="space-y-3">
               <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950">
-                Client cash entries and bank/cash statements flow into the reconciliation ledger. Receipt files are available as matching documents; Z-reports and paper pages remain here for office review.
+                Files uploaded by the client are listed below. Identical file contents are grouped together, while every upload event remains in the history. Bank account details are shown separately because they are not files.
               </div>
               {clientBookkeepingError && (
                 <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800">
@@ -1217,46 +1712,66 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               )}
               {clientBookkeepingLoading ? (
                 <Panel className="p-8 text-center text-xs text-muted">Loading client bookkeeping submissions...</Panel>
-              ) : filteredClientBookkeeping.length === 0 ? (
-                <Panel className="p-8 text-center text-xs text-muted">No client bookkeeping entries found for this period.</Panel>
               ) : (
-                <div className="space-y-2">
-                  {filteredClientBookkeeping.map((record) => {
-                    const isAccount = record.record_type === 'bank_account';
+                <>
+                  {clientBookkeepingView.uniqueFileCount > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700">
+                      <strong>{clientBookkeepingView.uniqueFileCount} unique file{clientBookkeepingView.uniqueFileCount === 1 ? '' : 's'}</strong>
+                      {' · '}{clientBookkeepingView.fileUploadEvents} upload event{clientBookkeepingView.fileUploadEvents === 1 ? '' : 's'}
+                      {clientBookkeepingView.fileUploadEvents > clientBookkeepingView.uniqueFileCount && ' (identical re-uploads grouped)'}
+                    </div>
+                  )}
+                  {clientBookkeepingView.items.length === 0 && clientBookkeepingView.accountRecords.length === 0 ? (
+                    <Panel className="p-8 text-center text-xs text-muted">No client files or bookkeeping entries found for this period.</Panel>
+                  ) : (
+                    <div className="space-y-2">
+                      {clientBookkeepingView.items.map(({ record, uploadCount }) => {
                     const group = record.data.document_group || '';
                     const amount = Number(record.data.amount);
                     const fileId = record.data.file_id;
                     const isInLedger = ['bank_statement', 'cash_statement', 'receipt', 'cash_receipt', 'cash_entry'].includes(group);
-                    const label = isAccount
-                      ? `${record.data.bank_name || 'Bank account'} ···· ${record.data.last4 || '----'}`
-                      : ({
-                          bank_statement: 'Bank statement',
-                          receipt: 'Bank receipt',
-                          bank_month_submitted: 'Bank month submitted',
-                          cash_statement: 'Cash statement',
-                          cash_entry: 'Cash entry',
-                          cash_month_submitted: 'Cash month submitted',
-                          z_report: 'Cash Z-report',
-                          cash_receipt: 'Cash receipt',
-                          cash_book_page: 'Cash book page',
-                        } as Record<string, string>)[group] || 'Cash bookkeeping submission';
+                    const label = ({
+                      bank_statement: 'Bank statement',
+                      receipt: 'Bank receipt',
+                      bank_month_submitted: 'Bank month submitted',
+                      cash_statement: 'Cash statement',
+                      cash_entry: 'Cash entry',
+                      cash_month_submitted: 'Cash month submitted',
+                      z_report: 'Cash Z-report',
+                      cash_receipt: 'Cash receipt',
+                      cash_book_page: 'Cash book page',
+                    } as Record<string, string>)[group] || 'Cash bookkeeping submission';
+                    const mismatchedStatement = detail.statements.find(
+                      (statement) =>
+                        statement.iban_mismatch &&
+                        ((fileId && statement.drive_file_id === fileId) ||
+                          (statement.filename === record.data.file_name && statement.month === record.data.period)),
+                    );
 
                     return (
-                      <Panel key={record.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                      <Panel key={`${record.id}:${record.data.file_hash || fileId || 'entry'}`} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-bold text-slate-900">{label}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                isAccount
-                                  ? 'bg-slate-100 text-slate-700'
-                                  : isInLedger
-                                    ? 'bg-emerald-50 text-emerald-800'
-                                    : 'bg-amber-50 text-amber-800'
+                                isInLedger
+                                  ? 'bg-emerald-50 text-emerald-800'
+                                  : 'bg-amber-50 text-amber-800'
                               }`}
                             >
-                              {isAccount ? 'Account registered' : isInLedger ? 'In Money Tracking' : 'Office review'}
+                              {isInLedger ? 'In Money Tracking' : 'Office review'}
                             </span>
+                            {uploadCount > 1 && (
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                Same file uploaded {uploadCount} times
+                              </span>
+                            )}
+                            {mismatchedStatement && (
+                              <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                                IBAN mismatch · excluded from totals
+                              </span>
+                            )}
                           </div>
                           <p className="mt-1 text-[11px] text-muted">
                             {record.data.period || new Date(record.created_at).toLocaleDateString()} · {record.data.drive_path || record.status}
@@ -1290,8 +1805,25 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                         </div>
                       </Panel>
                     );
-                  })}
-                </div>
+                      })}
+                    </div>
+                  )}
+                  {clientBookkeepingView.accountRecords.length > 0 && (
+                    <div className="space-y-2 pt-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Saved accounts · not uploaded files</h3>
+                      {clientBookkeepingView.accountRecords.map((record) => (
+                        <Panel key={record.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                          <span className="text-sm font-bold text-slate-900">
+                            {record.data.bank_name || 'Bank account'} ···· {record.data.last4 || '----'}
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                            Account registered
+                          </span>
+                        </Panel>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           )}
@@ -1321,10 +1853,14 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
                       { id: 'all', label: `All (${txStatusCounts.all})` },
-                      { id: 'unmatched', label: `Unmatched (${txStatusCounts.unmatched})` },
-                      { id: 'partial', label: `Partial (${txStatusCounts.partial})` },
-                      { id: 'matched', label: `Matched (${txStatusCounts.matched})` },
+                      { id: 'income', label: `Income (${txStatusCounts.income})` },
+                      { id: 'receipt_matched', label: `Receipt file matched (${txStatusCounts.receiptMatched})` },
+                      { id: 'partial', label: `Partly covered (${txStatusCounts.partial})` },
+                      { id: 'needs_proof', label: `Needs proof (${txStatusCounts.needsProof})` },
+                      { id: 'missing', label: `No file linked (${txStatusCounts.noFileLinked})` },
+                      { id: 'manually_explained', label: `Admin explanation (${txStatusCounts.manuallyExplained})` },
                       { id: 'pending', label: `Pending (${txStatusCounts.pending})` },
+                      { id: 'excluded', label: `Excluded (${txStatusCounts.excluded})` },
                     ].map((st) => (
                       <button
                         key={st.id}
@@ -1344,13 +1880,11 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                 {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
               {(() => {
-                const moneyIn = detail.transactions
-                  .reduce((sum, t) => sum + Number(t.amount_in || 0), 0);
-                const moneyOut = detail.transactions
-                  .reduce((sum, t) => sum + Number(t.amount_out || 0), 0);
+                const moneyIn = Number(detail.summary.total_in) || 0;
+                const moneyOut = Number(detail.summary.total_out) || 0;
                 const remaining = moneyIn - moneyOut;
                 const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
-                const unmatchedCount = detail.transactions.filter((t) => t.status === 'unmatched').length;
+                const unmatchedCount = detail.transactions.filter((t) => !t.iban_mismatch && t.status === 'unmatched').length;
                 const cur = detail.statements[0]?.currency || 'EUR';
                 return (
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1390,13 +1924,13 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                           <th className="px-3 py-2.5 w-8">
                             <input
                               type="checkbox"
-                              aria-label="Select all visible transactions"
-                              checked={filteredTransactions.length > 0 && filteredTransactions.every((t) => selectedTxIds.includes(t.id))}
+                              aria-label="Select all visible expenses that need proof"
+                              checked={requestableTransactions.length > 0 && requestableTransactions.every((t) => selectedTxIds.includes(t.id))}
                               onChange={(e) => {
                                 if (e.target.checked) {
-                                  setSelectedTxIds(filteredTransactions.map((t) => t.id));
+                                  setSelectedTxIds(requestableTransactions.map((t) => t.id));
                                 } else {
-                                  setSelectedTxIds([]);
+                                  setSelectedTxIds((prev) => prev.filter((id) => !requestableTransactions.some((t) => t.id === id)));
                                 }
                               }}
                             />
@@ -1404,9 +1938,9 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                           <th className="px-3 py-2.5">Date</th>
                           <th className="px-3 py-2.5">Description</th>
                           <th className="px-3 py-2.5 text-right">Amount</th>
-                          <th className="px-3 py-2.5 text-right">Matched</th>
-                          <th className="px-3 py-2.5 text-right">Unexplained</th>
-                          <th className="px-3 py-2.5">Status</th>
+                          <th className="px-3 py-2.5">Client file matched</th>
+                          <th className="px-3 py-2.5 text-right">Still missing</th>
+                          <th className="px-3 py-2.5">Result</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1417,11 +1951,13 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                             <tr
                               key={tx.id}
                               onClick={() => setActiveTxId(tx.id)}
-                              className={`cursor-pointer transition ${activeTxId === tx.id ? 'bg-blue-50/70' : 'hover:bg-slate-50/80'}`}
+                              className={`cursor-pointer transition ${activeTxId === tx.id ? 'bg-blue-50/70' : tx.iban_mismatch ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/80'}`}
                             >
                               <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                                 <input
                                   type="checkbox"
+                                  disabled={!canRequestTransactionEvidence(tx)}
+                                  title={canRequestTransactionEvidence(tx) ? 'Select this expense to request a receipt.' : 'Only included expenses still needing proof can be requested.'}
                                   checked={selectedTxIds.includes(tx.id)}
                                   onChange={(e) => {
                                     setSelectedTxIds((prev) =>
@@ -1433,6 +1969,16 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               <td className="px-3 py-2 font-mono whitespace-nowrap">{tx.date}</td>
                               <td className="px-3 py-2 max-w-xs">
                                 <p className="font-medium text-slate-900 truncate">{tx.description}</p>
+                                {tx.statement_filename && (
+                                  <span className="block truncate text-[10px] text-slate-500">
+                                    Statement: {tx.statement_filename}
+                                  </span>
+                                )}
+                                {tx.iban_mismatch && (
+                                  <span className="text-[10px] font-bold text-rose-700">
+                                    Excluded from totals · IBAN mismatch
+                                  </span>
+                                )}
                                 {tx.suggested_matches.length > 0 && (
                                   <span className="text-[10px] font-bold text-blue-700">{tx.suggested_matches.length} suggested match(es)</span>
                                 )}
@@ -1440,13 +1986,40 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               <td className={`px-3 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
                                 {formatMoneyLocale(amt, tx.currency)}
                               </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                                {formatMoneyLocale(tx.matched_amount, tx.currency)}
+                              <td className="px-3 py-2 max-w-[220px]">
+                                {tx.linked_documents.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {tx.linked_documents.map((document) => (
+                                      <a
+                                        key={document.match_id}
+                                        href={document.file_url ? `${backendBase}${document.file_url}` : undefined}
+                                        target={document.file_url ? '_blank' : undefined}
+                                        rel={document.file_url ? 'noreferrer' : undefined}
+                                        onClick={(event) => event.stopPropagation()}
+                                        className="block truncate font-medium text-blue-700 hover:underline"
+                                        title={document.filename}
+                                      >
+                                        {document.filename}
+                                      </a>
+                                    ))}
+                                    <span className="block font-mono text-[10px] text-slate-500">
+                                      File-linked amount: {formatMoneyLocale(linkedEvidenceAmount(tx), tx.currency)}
+                                    </span>
+                                  </div>
+                                ) : transactionEvidenceCategory(tx) === 'income' ? (
+                                  <span className="text-slate-500">Not needed for income</span>
+                                ) : transactionEvidenceCategory(tx) === 'manually_explained' ? (
+                                  <span className="text-blue-700">Explained manually · no file linked</span>
+                                ) : tx.iban_mismatch ? (
+                                  <span className="text-rose-700">Excluded from account matching</span>
+                                ) : (
+                                  <span className="text-rose-700">No supporting file linked</span>
+                                )}
                               </td>
                               <td className="px-3 py-2 text-right font-mono font-bold text-rose-700 tabular-nums whitespace-nowrap">
                                 {Number(tx.difference) > 0 ? formatMoneyLocale(tx.difference, tx.currency) : '—'}
                               </td>
-                              <td className="px-3 py-2 whitespace-nowrap">{txStatusBadge(tx.status)}</td>
+                              <td className="px-3 py-2 whitespace-nowrap">{txStatusBadge(tx)}</td>
                             </tr>
                           );
                         })}
@@ -1472,7 +2045,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                   <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl">
                     <div><span className="text-muted block">Amount</span><strong className="font-mono">{Number(activeTx.amount_out) > 0 ? `-${activeTx.amount_out}` : `+${activeTx.amount_in}`} {activeTx.currency}</strong></div>
-                    <div><span className="text-muted block">Unexplained</span><strong className="font-mono text-rose-700">{activeTx.difference} {activeTx.currency}</strong></div>
+                    <div><span className="text-muted block">Still missing proof</span><strong className="font-mono text-rose-700">{activeTx.difference} {activeTx.currency}</strong></div>
                   </div>
 
                   {activeTx.statement_file_url && (
@@ -1483,17 +2056,36 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                   {/* Linked Documents */}
                   <div className="space-y-1.5">
-                    <h5 className="text-xs font-bold text-slate-700">Linked Documents ({activeTx.linked_documents.length})</h5>
+                    <h5 className="text-xs font-bold text-slate-700">Client Files Matched ({activeTx.linked_documents.length})</h5>
                     {activeTx.linked_documents.map((d) => (
                       <div key={d.match_id} className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2 text-xs flex justify-between">
-                        <span className="truncate">{d.filename}</span>
-                        <strong className="font-mono">{d.matched_amount}</strong>
+                        {d.file_url ? (
+                          <a href={`${backendBase}${d.file_url}`} target="_blank" rel="noreferrer" className="truncate text-blue-700 hover:underline">
+                            {d.filename}
+                          </a>
+                        ) : (
+                          <span className="truncate">{d.filename}</span>
+                        )}
+                        <strong className="font-mono">{formatMoneyLocale(d.matched_amount, activeTx.currency)}</strong>
                       </div>
                     ))}
+                    {activeTx.linked_documents.length === 0 && (
+                      <p className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600">
+                        {transactionEvidenceCategory(activeTx) === 'income'
+                          ? 'This is incoming money; a receipt is not expected.'
+                          : activeTx.iban_mismatch
+                            ? 'This row belongs to an excluded statement and is not matched against account receipts.'
+                            : transactionEvidenceCategory(activeTx) === 'manually_explained'
+                              ? 'An admin explanation covers this expense, but no client file is linked.'
+                              : Number(activeTx.difference) > 0
+                                ? `No client file is linked yet. Amount still needing proof: ${formatMoneyLocale(activeTx.difference, activeTx.currency)}.`
+                                : 'No supporting file is linked to this transaction.'}
+                      </p>
+                    )}
                   </div>
 
                   {/* Suggested Matches */}
-                  {activeTx.suggested_matches.length > 0 && (
+                  {!activeTx.iban_mismatch && Number(activeTx.amount_out) > 0 && activeTx.suggested_matches.length > 0 && (
                     <div className="space-y-2">
                       <h5 className="text-xs font-bold text-blue-800">Suggested Matches (60–89%)</h5>
                       {activeTx.suggested_matches.map((s) => (
@@ -1513,29 +2105,33 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
                   {/* Actions */}
                   <div className="flex flex-wrap gap-2 pt-2 border-t hairline">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Link2 className="size-3" />}
-                      onClick={() => {
-                        setMatchTx(activeTx);
-                        setMatchDocId(detail.documents[0]?.id || '');
-                        setMatchAmount(activeTx.difference);
-                      }}
-                    >
-                      Manual Match
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<ShieldCheck className="size-3 text-emerald-600" />}
-                      onClick={() => {
-                        setExplainTx(activeTx);
-                        setExplainNote('');
-                      }}
-                    >
-                      Mark Explained
-                    </Button>
+                    {!activeTx.iban_mismatch && Number(activeTx.amount_out) > 0 && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Link2 className="size-3" />}
+                          onClick={() => {
+                            setMatchTx(activeTx);
+                            setMatchDocId(detail.documents[0]?.id || '');
+                            setMatchAmount(activeTx.difference);
+                          }}
+                        >
+                          Match Client File
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<ShieldCheck className="size-3 text-emerald-600" />}
+                          onClick={() => {
+                            setExplainTx(activeTx);
+                            setExplainNote('');
+                          }}
+                        >
+                          Explain Without Receipt
+                        </Button>
+                      </>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
@@ -1560,7 +2156,12 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
           {detailTab === 'documents' && (
             <Panel className="overflow-hidden">
               <div className="p-3 border-b hairline flex items-center justify-between text-xs">
-                <span className="font-bold text-slate-800">Supporting Documents ({detail.documents.length})</span>
+                <span className="font-bold text-slate-800">
+                  Client Receipts &amp; Invoices ({detail.documents.length})
+                  <span className="ml-2 font-normal text-muted">
+                    {detail.documents.filter((document) => document.is_linked).length} linked · {detail.documents.filter((document) => !document.is_linked).length} unlinked
+                  </span>
+                </span>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" checked={unlinkedDocsOnly} onChange={(e) => setUnlinkedDocsOnly(e.target.checked)} />
                   <span>Unlinked only</span>
@@ -1576,14 +2177,23 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                       <th className="px-4 py-2.5">Date</th>
                       <th className="px-4 py-2.5 text-right">Amount</th>
                       <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5">Matched transaction</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {detail.documents
-                      .filter((d) => !unlinkedDocsOnly || !d.is_linked)
-                      .map((d) => (
+                    {filteredDocuments.map((d) => {
+                        const linkedTransactions = detail.transactions.filter((tx) =>
+                          tx.linked_documents.some((match) => match.document_id === d.id),
+                        );
+                        return (
                         <tr key={d.id}>
-                          <td className="px-4 py-2.5 font-medium">{d.filename}</td>
+                          <td className="px-4 py-2.5 font-medium">
+                            {d.file_url ? (
+                              <a href={`${backendBase}${d.file_url}`} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">
+                                {d.filename}
+                              </a>
+                            ) : d.filename}
+                          </td>
                           <td className="px-4 py-2.5">{d.document_type}</td>
                           <td className="px-4 py-2.5">{d.vendor || '—'}</td>
                           <td className="px-4 py-2.5 font-mono">{d.date || '—'}</td>
@@ -1595,8 +2205,44 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               <span className="text-amber-700 font-bold">Unlinked</span>
                             )}
                           </td>
+                          <td className="px-4 py-2.5">
+                            {linkedTransactions.length > 0 ? (
+                              <div className="space-y-1">
+                                {linkedTransactions.map((tx) => (
+                                  <button
+                                    key={tx.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setFilterStatus('all');
+                                      setTxSearch('');
+                                      setActiveTxId(tx.id);
+                                      setDetailTab('transactions');
+                                    }}
+                                    className="block text-left text-blue-700 hover:underline"
+                                  >
+                                    <span className="block font-medium">{tx.date} · {tx.description}</span>
+                                    <span className="block max-w-[240px] truncate text-[10px] text-muted">{tx.statement_filename}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : d.is_linked ? (
+                              <span className="text-[11px] text-slate-500">Linked outside the current statement filters</span>
+                            ) : (
+                              <span className="text-[11px] text-amber-700">No transaction linked yet</span>
+                            )}
+                          </td>
                         </tr>
-                      ))}
+                      );
+                    })}
+                    {filteredDocuments.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-muted">
+                          {unlinkedDocsOnly
+                            ? 'No unlinked client files found.'
+                            : 'No receipt or invoice files uploaded for this client in the selected period.'}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1607,20 +2253,41 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
           {detailTab === 'alerts' && (
             <div className="space-y-4">
               <Panel className="p-4 space-y-2">
-                <h3 className="text-sm font-bold text-slate-900">Alerts ({detail.alerts.length})</h3>
-                {detail.alerts.map((al) => (
-                  <div key={al.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border hairline p-2.5 text-xs">
-                    <span>
-                      <strong className="mr-2 uppercase text-[10px]">[{al.severity}]</strong>
-                      {al.message}
-                    </span>
-                    {!al.resolved && (
-                      <Button size="sm" variant="outline" icon={<Mail className="size-3" />} onClick={() => void handleRequestMissingDoc(al.id)}>
-                        Request missing document
-                      </Button>
-                    )}
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Issues &amp; Alerts ({openAlerts.length} open)</h3>
+                  <p className="text-[11px] text-muted">Open items are listed first by priority; resolved items remain below for history.</p>
+                </div>
+                {sortedAlerts.length === 0 ? (
+                  <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">No alerts have been recorded for this client.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {sortedAlerts.map((al) => (
+                      <div key={al.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border hairline p-2.5 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-2">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${alertSeverityClasses(al.severity)}`}>
+                              {al.resolved ? 'Resolved' : alertSeverityLabel(al.severity)}
+                            </span>
+                            <span className="font-bold text-slate-900">{alertTypeLabel(al.type)}</span>
+                            {al.month && <span className="text-[10px] text-muted">Period: {al.month}</span>}
+                          </div>
+                          <p className="break-words text-slate-700">{alertDescription(al, detail)}</p>
+                        </div>
+                        {!al.resolved && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={actionBusy}
+                            icon={STATEMENT_ALERT_TYPES.has(al.type) || al.type === 'missing_receipts' ? <Mail className="size-3" /> : undefined}
+                            onClick={() => handleAlertAction(al)}
+                          >
+                            {alertActionLabel(al.type)}
+                          </Button>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </Panel>
 
               <Panel className="p-4 space-y-2">
@@ -1710,8 +2377,12 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       {matchTx && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">Manual Match Transaction ↔ Document</h3>
-            <p className="text-xs text-muted">{matchTx.date} · {matchTx.description} (Unexplained: {matchTx.difference})</p>
+            <h3 className="text-sm font-bold text-slate-900">Link a Client File to This Expense</h3>
+            <p className="text-xs text-muted">
+              {matchTx.date} · {matchTx.description}
+              {matchTx.statement_filename ? ` · Statement: ${matchTx.statement_filename}` : ''}
+              {' · '}Still needing proof: {formatMoneyLocale(matchTx.difference, matchTx.currency)}
+            </p>
             {(detail?.documents.length ?? 0) === 0 ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
                 <p className="font-semibold">No supporting invoices or receipts have been uploaded for this client yet.</p>
@@ -1731,7 +2402,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             ) : (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Select Document</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Select the client-uploaded receipt or invoice</label>
                   <select value={matchDocId} onChange={(e) => setMatchDocId(e.target.value)} className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs">
                     {detail?.documents.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -1741,14 +2412,14 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Matched Amount</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Amount this file covers</label>
                   <input type="number" step="0.01" value={matchAmount} onChange={(e) => setMatchAmount(e.target.value)} className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs" />
                 </div>
               </>
             )}
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={() => setMatchTx(null)}>Cancel</Button>
-              <Button size="sm" variant="primary" disabled={!matchDocId || actionBusy} onClick={() => void handleManualMatchSubmit()}>Link Document</Button>
+              <Button size="sm" variant="primary" disabled={!matchDocId || actionBusy} onClick={() => void handleManualMatchSubmit()}>Link Client File</Button>
             </div>
           </div>
         </div>

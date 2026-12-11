@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -23,18 +23,12 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import useAdminClientAccounts from '../clients/useAdminClientAccounts';
 import {
   addDateDays,
-  CALENDAR_STORAGE_KEY,
-  CALENDAR_UPDATED_EVENT,
   CALENDAR_VIEWER_KEY,
-  countTodaysAppointments,
   getDateKey,
   getMonday,
   getZonedDateParts,
-  loadCalendarAppointments,
-  saveCalendarAppointments,
   timeZoneForPerson,
   zonedDateTimeToUtc,
   type CalendarAppointment,
@@ -42,6 +36,16 @@ import {
   type CalendarMeetingType,
   type CalendarView,
 } from './calendarData';
+import {
+  createStaffCalendarAppointment,
+  deleteStaffCalendarAppointment,
+  fetchAdminCalendarAppointments,
+  fetchCalendarStaff,
+  updateStaffCalendarAppointment,
+  updateStaffCalendarStatus,
+} from '@/services/calendar';
+import { getBackendClientAccounts, type BackendClientAccount } from '@/services/driveFiles';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 
 interface AdminCalendarPageProps {
   userName: string;
@@ -137,13 +141,14 @@ function eventIcon(type: CalendarMeetingType) {
   return Users;
 }
 
-function getClientForEvent(event: CalendarAppointment, clients: ReturnType<typeof useAdminClientAccounts>['clientAccounts']) {
+function getClientForEvent(event: CalendarAppointment, clients: BackendClientAccount[]) {
   return clients.find((client) => client.id === event.clientId);
 }
 
 export default function AdminCalendarPage({ userName, onOpenClients }: AdminCalendarPageProps) {
-  const { clientAccounts } = useAdminClientAccounts();
-  const [appointments, setAppointments] = useState<CalendarAppointment[]>(() => loadCalendarAppointments(userName).appointments);
+  const [appointments, setAppointments] = useState<CalendarAppointment[]>([]);
+  const [clientAccounts, setClientAccounts] = useState<BackendClientAccount[]>([]);
+  const [staffNames, setStaffNames] = useState<string[]>([]);
   const [signedInAs, setSignedInAs] = useState(userName);
   const [view, setView] = useState<CalendarView>('week');
   const [selectedDate, setSelectedDate] = useState(() => getDateKey(new Date(), timeZoneForPerson(userName)));
@@ -157,60 +162,74 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
   const [proposalId, setProposalId] = useState<string | null>(null);
   const [proposalDate, setProposalDate] = useState(selectedDate);
   const [proposalTime, setProposalTime] = useState('10:00');
-  const [storageReady, setStorageReady] = useState(false);
-  const [storageError, setStorageError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [calendarError, setCalendarError] = useState('');
   const [notice, setNotice] = useState('');
 
   const timeZone = timeZoneForPerson(signedInAs);
   const people = useMemo(() => {
     const assigned = appointments.flatMap((appointment) => appointment.people);
-    return [...new Set([userName, 'M. Niazi (Hanau)', 'Mustafa', 'Team Dubai', ...assigned])];
-  }, [appointments, userName]);
+    const activeViewer = staffNames.includes(userName) ? userName : staffNames[0] || userName;
+    return [...new Set([activeViewer, ...staffNames, ...assigned].filter(Boolean))];
+  }, [appointments, staffNames, userName]);
 
   useEffect(() => {
-    const loaded = loadCalendarAppointments(userName);
-    setAppointments(loaded.appointments);
-    setStorageError(loaded.error ?? '');
-    setStorageReady(!loaded.error);
-
     try {
       const savedViewer = window.localStorage.getItem(CALENDAR_VIEWER_KEY);
       if (savedViewer) setSignedInAs(savedViewer);
-      if (!window.localStorage.getItem(CALENDAR_STORAGE_KEY) && !loaded.error) {
-        const saveError = saveCalendarAppointments(loaded.appointments);
-        if (saveError) setStorageError(saveError);
-      }
     } catch {
-      setStorageReady(false);
-      setStorageError('Calendar data could not be accessed in this browser.');
+      setCalendarError('Calendar view preferences could not be read in this browser.');
     }
+  }, []);
 
-    const refreshFromOtherTab = (event: StorageEvent) => {
-      if (event.key !== CALENDAR_STORAGE_KEY) return;
-      const next = loadCalendarAppointments(userName);
-      if (next.error) {
-        setStorageError(next.error);
-        setStorageReady(false);
-      } else {
-        setAppointments(next.appointments);
-        setStorageReady(true);
+  const reload = useCallback(async () => {
+    try {
+      const [nextAppointments, nextStaff] = await Promise.all([
+        fetchAdminCalendarAppointments(),
+        fetchCalendarStaff(),
+      ]);
+      setAppointments(nextAppointments);
+      setStaffNames(nextStaff);
+      if (nextStaff.length) {
+        setSignedInAs((current) => nextStaff.includes(current) ? current : nextStaff[0]);
       }
-    };
-    window.addEventListener('storage', refreshFromOtherTab);
-    return () => window.removeEventListener('storage', refreshFromOtherTab);
-  }, [userName]);
+      setCalendarError('');
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : 'Could not load FinTax calendar data.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (!storageReady) return;
-    const error = saveCalendarAppointments(appointments);
-    setStorageError(error ?? '');
-  }, [appointments, storageReady]);
+    void reload();
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'calendar_updated') void reload();
+    });
+    const interval = window.setInterval(() => void reload(), 30_000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(interval);
+    };
+  }, [reload]);
 
-  const monthStart = `${selectedDate.slice(0, 7)}-01`;
-  const weekStart = getMonday(selectedDate);
-  const weekDays = Array.from({ length: 7 }, (_, index) => addDateDays(weekStart, index));
-  const monthGridStart = getMonday(monthStart);
-  const monthDays = Array.from({ length: 42 }, (_, index) => addDateDays(monthGridStart, index));
+  useEffect(() => {
+    let active = true;
+    getBackendClientAccounts()
+      .then((clients) => {
+        if (active) setClientAccounts(clients.filter((client) => client.is_active));
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setCalendarError(error instanceof Error ? error.message : 'Could not load real client accounts.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const visibleAppointments = useMemo(() => appointments
     .filter((appointment) => appointment.status !== 'cancelled')
     .filter((appointment) => calendarMode === 'team' || appointment.people.includes(signedInAs))
@@ -220,17 +239,21 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
     ['requested', 'reschedule_requested', 'cancellation_requested', 'proposal_pending'].includes(appointment.status),
   );
   const filteredClients = clientAccounts.filter((client) =>
-    `${client.name} ${client.company} ${client.clientNumber ?? client.client_number ?? ''}`.toLowerCase().includes(clientQuery.trim().toLowerCase()),
+    `${client.company_name} ${client.username} ${client.client_number ?? ''}`.toLowerCase().includes(clientQuery.trim().toLowerCase()),
   ).slice(0, 6);
   const selectedClient = clientAccounts.find((client) => client.id === form.clientId);
+  const monthStart = `${selectedDate.slice(0, 7)}-01`;
+  const weekStart = getMonday(selectedDate);
+  const weekDays = Array.from({ length: 7 }, (_, index) => addDateDays(weekStart, index));
+  const monthGridStart = getMonday(monthStart);
+  const monthDays = Array.from({ length: 42 }, (_, index) => addDateDays(monthGridStart, index));
 
   const changeViewer = (person: string) => {
     setSignedInAs(person);
     try {
       window.localStorage.setItem(CALENDAR_VIEWER_KEY, person);
-      window.dispatchEvent(new CustomEvent(CALENDAR_UPDATED_EVENT));
     } catch {
-      setStorageError('The signed-in calendar person could not be saved in this browser.');
+      setCalendarError('The calendar view preference could not be saved in this browser.');
     }
   };
 
@@ -267,12 +290,12 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
       prospect: Boolean(appointment.prospect),
     });
     const client = clientAccounts.find((item) => item.id === appointment.clientId);
-    setClientQuery(client ? `${client.name} · ${client.company}` : appointment.clientName ?? '');
+    setClientQuery(client ? client.company_name : appointment.clientName ?? '');
     setSelectedAppointment(null);
     setFormOpen(true);
   };
 
-  const saveAppointment = (event: FormEvent<HTMLFormElement>) => {
+  const saveAppointment = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!form.title.trim() || !form.date || !form.startTime || !form.endTime || !form.people.length) return;
     const startUtc = zonedDateTimeToUtc(form.date, form.startTime, timeZone);
@@ -281,43 +304,60 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
       setNotice('The end time must be after the start time.');
       return;
     }
-    const appointment: CalendarAppointment = {
-      id: editingId ?? `apt-${Date.now()}`,
-      title: form.title.trim(),
-      startUtc,
-      endUtc,
-      type: form.type,
-      people: form.type === 'private' ? [signedInAs] : form.people,
-      location: form.type === 'private' ? '' : form.location.trim(),
-      note: form.note.trim(),
-      status: editingId ? appointments.find((item) => item.id === editingId)?.status ?? 'confirmed' : 'confirmed',
-      source: editingId ? appointments.find((item) => item.id === editingId)?.source ?? 'team' : 'team',
-      clientId: form.clientId || undefined,
-      clientName: selectedClient ? selectedClient.company || selectedClient.name : (form.prospect ? clientQuery.trim() || 'Prospect' : undefined),
-      clientNumber: selectedClient?.clientNumber || selectedClient?.client_number,
-      prospect: form.prospect,
-    };
-    setAppointments((previous) => editingId
-      ? previous.map((item) => item.id === editingId ? appointment : item)
-      : [...previous, appointment]);
-    setFormOpen(false);
-    setNotice(editingId ? 'Appointment updated in this browser’s demo calendar.' : 'Appointment added to this browser’s demo calendar.');
+    try {
+      setSaving(true);
+      setCalendarError('');
+      const input = {
+        title: form.title.trim(),
+        startUtc,
+        endUtc,
+        type: form.type,
+        people: form.type === 'private' ? [signedInAs] : form.people,
+        location: form.type === 'private' ? '' : form.location.trim(),
+        note: form.note.trim(),
+        clientFolder: selectedClient?.client_folder,
+        clientLabel: form.prospect ? clientQuery.trim() || 'Prospect' : undefined,
+        prospect: form.prospect,
+      };
+      const appointment = editingId
+        ? await updateStaffCalendarAppointment(editingId, input)
+        : await createStaffCalendarAppointment(input);
+      setAppointments((previous) => editingId
+        ? previous.map((item) => item.id === editingId ? appointment : item)
+        : [...previous, appointment]);
+      setFormOpen(false);
+      setNotice(editingId ? 'Appointment updated in the shared FinTax calendar.' : 'Appointment added to the shared FinTax calendar.');
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : 'Could not save this appointment.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const removeAppointment = (appointment: CalendarAppointment) => {
-    if (!window.confirm(`Delete “${isPrivateHidden(appointment, signedInAs) ? 'Busy' : appointment.title}” from the demo calendar?`)) return;
-    setAppointments((previous) => previous.filter((item) => item.id !== appointment.id));
-    setSelectedAppointment(null);
-    setNotice('Appointment removed from this browser’s demo calendar.');
+  const removeAppointment = async (appointment: CalendarAppointment) => {
+    if (!window.confirm(`Delete “${isPrivateHidden(appointment, signedInAs) ? 'Busy' : appointment.title}” from the shared FinTax calendar?`)) return;
+    try {
+      setCalendarError('');
+      await deleteStaffCalendarAppointment(appointment.id);
+      setAppointments((previous) => previous.filter((item) => item.id !== appointment.id));
+      setSelectedAppointment(null);
+      setNotice('Appointment removed from the shared FinTax calendar.');
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : 'Could not delete the appointment.');
+    }
   };
 
-  const confirmRequest = (appointment: CalendarAppointment) => {
-    setAppointments((previous) => previous.map((item) => item.id === appointment.id
-      ? { ...item, status: item.status === 'cancellation_requested' ? 'cancelled' : 'confirmed', proposedStartUtc: undefined }
-      : item));
-    setNotice(appointment.status === 'cancellation_requested'
-      ? 'Cancellation recorded in the demo calendar.'
-      : 'Client appointment confirmed in the demo calendar.');
+  const confirmRequest = async (appointment: CalendarAppointment) => {
+    try {
+      setCalendarError('');
+      const updated = await updateStaffCalendarStatus(appointment.id, 'confirm');
+      setAppointments((previous) => previous.map((item) => item.id === appointment.id ? updated : item));
+      setNotice(appointment.status === 'cancellation_requested'
+        ? 'Client cancellation was recorded in the shared calendar.'
+        : 'Client appointment was confirmed in the shared calendar.');
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : 'Could not confirm this client request.');
+    }
   };
 
   const openProposal = (appointment: CalendarAppointment) => {
@@ -328,7 +368,7 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
     setProposalTime(`${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`);
   };
 
-  const submitProposal = (event: FormEvent<HTMLFormElement>) => {
+  const submitProposal = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const appointment = appointments.find((item) => item.id === proposalId);
     if (!appointment) return;
@@ -337,11 +377,18 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
       setNotice('Choose a proposed time in the future.');
       return;
     }
-    setAppointments((previous) => previous.map((item) => item.id === appointment.id
-      ? { ...item, status: 'proposal_pending', proposedStartUtc }
-      : item));
-    setProposalId(null);
-    setNotice('Alternative time saved. It will remain pending until the client responds.');
+    try {
+      setSaving(true);
+      setCalendarError('');
+      const updated = await updateStaffCalendarStatus(appointment.id, 'propose', proposedStartUtc);
+      setAppointments((previous) => previous.map((item) => item.id === appointment.id ? updated : item));
+      setProposalId(null);
+      setNotice('Alternative time sent to the client. It remains pending until they respond.');
+    } catch (error) {
+      setCalendarError(error instanceof Error ? error.message : 'Could not send this time proposal.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const appointmentButton = (appointment: CalendarAppointment, compact = false) => {
@@ -384,10 +431,11 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
-            <span className="size-1.5 rounded-full bg-amber-500" />Google Calendar not connected
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${calendarError ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+            <span className={`size-1.5 rounded-full ${calendarError ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+            {calendarError ? 'Calendar connection issue' : loading ? 'Loading shared calendar' : 'FinTax calendar live · Google sync off'}
           </span>
-          <button type="button" onClick={() => openNewAppointment()} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-violet-700 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700">
+          <button type="button" onClick={() => openNewAppointment()} disabled={saving} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-violet-700 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-700 disabled:opacity-60">
             <Plus className="size-4" />Appointment
           </button>
         </div>
@@ -395,10 +443,16 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
 
       <div role="status" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-900">
         <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-        <span><strong>Demo calendar.</strong> Changes are stored in this browser only; they are not sent to Google Calendar, phones, or clients. Connect the separate calendar-account OAuth/API before using this for live appointments.</span>
+        <span><strong>Shared FinTax calendar.</strong> Appointments are saved on the server and shared between client and staff pages. Google Calendar is not connected, so events will not appear in Google Calendar or personal phones.</span>
       </div>
 
-      {storageError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{storageError}</div>}
+      {calendarError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{calendarError}</div>}
+      {loading && <div role="status" className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">Loading shared calendar appointments…</div>}
+      {!loading && !calendarError && appointments.length === 0 && (
+        <div role="status" className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+          No appointments are saved yet. Add one here, or clients can request an available time from their portal.
+        </div>
+      )}
       {notice && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-sm text-violet-900"><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Dismiss message"><X className="size-4" /></button></div>}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4" aria-label="Calendar controls">
@@ -468,13 +522,13 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
                     {!isPrivateHidden(appointment, signedInAs) && appointment.clientName ? ` · ${appointment.clientName}` : ''}
                     {!isPrivateHidden(appointment, signedInAs) && appointment.people.length ? ` · ${appointment.people.join(', ')}` : ''}
                   </p>
-                  {appointment.status === 'proposal_pending' && appointment.proposedStartUtc && <p className="mt-1 text-xs font-semibold text-violet-700">Proposed: {formatDate(eventDateKey({ ...appointment, startUtc: appointment.proposedStartUtc }, timeZone), { weekday: 'short', day: '2-digit', month: 'short' })} · {formatTime(appointment.proposedStartUtc, timeZone)}</p>}
+                  {(appointment.status === 'proposal_pending' || appointment.status === 'reschedule_requested') && appointment.proposedStartUtc && <p className="mt-1 text-xs font-semibold text-violet-700">{appointment.status === 'reschedule_requested' ? 'Client requested:' : 'Proposed:'} {formatDate(eventDateKey({ ...appointment, startUtc: appointment.proposedStartUtc }, timeZone), { weekday: 'short', day: '2-digit', month: 'short' })} · {formatTime(appointment.proposedStartUtc, timeZone)}</p>}
                   <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${appointment.status === 'proposal_pending' ? 'bg-violet-100 text-violet-800' : 'bg-amber-100 text-amber-900'}`}>{statusLabels[appointment.status]}</span>
                 </div>
                 {appointment.status !== 'proposal_pending' && (
                   <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" onClick={() => openProposal(appointment)} className="min-h-9 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">Propose other time</button>
-                    <button type="button" onClick={() => confirmRequest(appointment)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"><Check className="size-3.5" />{appointment.status === 'cancellation_requested' ? 'Confirm cancellation' : 'Confirm'}</button>
+                    <button type="button" disabled={saving} onClick={() => openProposal(appointment)} className="min-h-9 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Propose other time</button>
+                    <button type="button" disabled={saving} onClick={() => void confirmRequest(appointment)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><Check className="size-3.5" />{appointment.status === 'cancellation_requested' ? 'Confirm cancellation' : 'Confirm'}</button>
                   </div>
                 )}
               </div>
@@ -590,7 +644,7 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
                   {!hidden && <>
                     <div className="flex items-start gap-3 text-sm text-slate-700"><Users className="mt-0.5 size-4 shrink-0 text-violet-700" /><span>{selectedAppointment.people.join(', ') || 'No people assigned'}</span></div>
                     <div className="flex items-start gap-3 text-sm text-slate-700"><MapPin className="mt-0.5 size-4 shrink-0 text-violet-700" /><span>{selectedAppointment.location || 'No location set'} · {typeLabels[selectedAppointment.type]}</span></div>
-                    {(selectedAppointment.clientName || client) && <div className="flex items-start gap-3 text-sm text-slate-700"><Building2 className="mt-0.5 size-4 shrink-0 text-violet-700" /><span>{selectedAppointment.clientName || client?.company || client?.name}{selectedAppointment.clientNumber ? ` · ${selectedAppointment.clientNumber}` : ''}{selectedAppointment.prospect ? ' · Prospect' : ''}</span></div>}
+                    {(selectedAppointment.clientName || client) && <div className="flex items-start gap-3 text-sm text-slate-700"><Building2 className="mt-0.5 size-4 shrink-0 text-violet-700" /><span>{selectedAppointment.clientName || client?.company_name}{selectedAppointment.clientNumber || client?.client_number ? ` · ${selectedAppointment.clientNumber || client?.client_number}` : ''}{selectedAppointment.prospect ? ' · Prospect' : ''}</span></div>}
                     {selectedAppointment.note && <p className="rounded-xl bg-slate-50 p-3 text-sm leading-5 text-slate-700">{selectedAppointment.note}</p>}
                     {selectedAppointment.proposedStartUtc && <p className="rounded-xl bg-violet-50 p-3 text-sm text-violet-900">Proposed time: {formatDate(eventDateKey({ ...selectedAppointment, startUtc: selectedAppointment.proposedStartUtc }, timeZone), { weekday: 'long', day: '2-digit', month: 'long' })} · {formatTime(selectedAppointment.proposedStartUtc, timeZone)}</p>}
                   </>}
@@ -631,7 +685,7 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
               <fieldset className="sm:col-span-2">
                 <legend className="mb-1 text-xs font-semibold text-slate-700">Client (optional)</legend>
                 <input value={clientQuery} onChange={(event) => { setClientQuery(event.target.value); setForm((current) => ({ ...current, clientId: '' })); }} className="min-h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" placeholder={form.prospect ? 'Prospect name' : 'Search by client name or number'} />
-                {clientQuery && !form.clientId && !form.prospect && <div className="mt-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-sm">{filteredClients.map((client) => <button key={client.id} type="button" onClick={() => { setForm((current) => ({ ...current, clientId: client.id })); setClientQuery(`${client.name} · ${client.company}`); }} className="block w-full border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-violet-50">{client.name} · {client.company}{(client.clientNumber || client.client_number) && <span className="text-slate-400"> · {client.clientNumber || client.client_number}</span>}</button>)}</div>}
+                {clientQuery && !form.clientId && !form.prospect && <div className="mt-1 max-h-36 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-sm">{filteredClients.map((client) => <button key={client.id} type="button" onClick={() => { setForm((current) => ({ ...current, clientId: client.id })); setClientQuery(client.company_name); }} className="block w-full border-b border-slate-100 px-3 py-2 text-left text-xs hover:bg-violet-50">{client.company_name}{client.client_number && <span className="text-slate-400"> · {client.client_number}</span>}</button>)}</div>}
                 {!clientQuery && clientAccounts.length > 0 && <p className="mt-1 text-[11px] text-slate-500">{clientAccounts.length} client accounts available to search.</p>}
                 <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={form.prospect} onChange={(event) => { setForm((current) => ({ ...current, prospect: event.target.checked, clientId: '' })); if (event.target.checked) setClientQuery(''); }} />This is a prospect (not a client)</label>
               </fieldset>
@@ -639,7 +693,7 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-100 p-4 sm:px-5">
               <button type="button" onClick={() => setFormOpen(false)} className="min-h-10 rounded-lg border border-slate-200 px-4 text-sm font-semibold text-slate-700">Cancel</button>
-              <button type="submit" className="min-h-10 rounded-lg bg-violet-700 px-4 text-sm font-semibold text-white hover:bg-violet-800">{editingId ? 'Save changes' : 'Add appointment'}</button>
+              <button type="submit" disabled={saving} className="min-h-10 rounded-lg bg-violet-700 px-4 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-60">{saving ? 'Saving…' : editingId ? 'Save changes' : 'Add appointment'}</button>
             </footer>
           </form>
         </div>
@@ -650,7 +704,7 @@ export default function AdminCalendarPage({ userName, onOpenClients }: AdminCale
           <form onSubmit={submitProposal} role="dialog" aria-modal="true" aria-labelledby="proposal-title" className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
             <div className="flex items-start justify-between"><div><h2 id="proposal-title" className="text-base font-bold text-slate-900">Propose another time</h2><p className="mt-1 text-xs text-slate-500">The request stays pending until the client responds.</p></div><button type="button" onClick={() => setProposalId(null)} aria-label="Close proposal" className="grid size-8 place-items-center rounded-lg hover:bg-slate-100"><X className="size-4" /></button></div>
             <div className="mt-4 grid grid-cols-2 gap-3"><label><span className="mb-1 block text-xs font-semibold">Date</span><input required type="date" value={proposalDate} onChange={(event) => setProposalDate(event.target.value)} className="min-h-10 w-full rounded-lg border border-slate-200 px-2 text-sm" /></label><label><span className="mb-1 block text-xs font-semibold">Time</span><input required type="time" value={proposalTime} onChange={(event) => setProposalTime(event.target.value)} className="min-h-10 w-full rounded-lg border border-slate-200 px-2 text-sm" /></label></div>
-            <div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setProposalId(null)} className="min-h-9 rounded-lg border border-slate-200 px-3 text-xs font-semibold">Cancel</button><button type="submit" className="min-h-9 rounded-lg bg-violet-700 px-3 text-xs font-semibold text-white">Send proposal</button></div>
+            <div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setProposalId(null)} className="min-h-9 rounded-lg border border-slate-200 px-3 text-xs font-semibold">Cancel</button><button type="submit" disabled={saving} className="min-h-9 rounded-lg bg-violet-700 px-3 text-xs font-semibold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Send proposal'}</button></div>
           </form>
         </div>
       )}

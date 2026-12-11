@@ -2299,6 +2299,32 @@ textarea, input, select { color-scheme: inherit; }
   }
 }
 
+[data-workspace-role='admin'] main,
+[data-workspace-role='admin'] main > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  [data-workspace-role='admin'] main :is(input, select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  [data-workspace-role='admin'] main :is(.overflow-x-auto, .overflow-auto) {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-workspace-role='admin'] main table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
 .staff-workflow-panel > .staff-workflow-heading {
   padding: 10px 16px;
 }

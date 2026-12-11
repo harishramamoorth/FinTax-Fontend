@@ -224,7 +224,7 @@ export async function getAccountingDriveFiles(
 
       // Only keep recent optimistic uploads (within last 20s) that haven't propagated to backend yet
       const now = Date.now();
-      const local = getStoredFiles();
+      const local = allowLocalFallback ? getStoredFiles() : [];
       const existingNames = new Set(cleanFiles.map((f) => (f.filename || '').trim().toLowerCase()));
       const existingIds = new Set(cleanFiles.map((f) => f.id));
       for (const lf of local) {
@@ -294,16 +294,22 @@ export async function uploadAccountingDriveFile(
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
-
-    const response = await fetchWithBackendFallback('/api/files/upload', {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: form,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    const timer = setTimeout(() => controller.abort(), 180000);
+    let response: Response;
+    try {
+      response = await fetchWithBackendFallback('/api/files/upload', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: form,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     const uploaded = await readJson<DriveFile>(response);
+    if (!uploaded?.id) {
+      throw new Error('The storage service did not confirm the uploaded file.');
+    }
 
     // Save into local client cache immediately so UI reflects it at 0ms
     try {
@@ -320,7 +326,7 @@ export async function uploadAccountingDriveFile(
         detail: { clientFolder, file: uploaded, action: 'upload' }
       }));
 
-      if (options?.createDemoOcrRecord !== false) {
+      if (options?.createDemoOcrRecord === true) {
         try {
           const nowIso = new Date().toISOString();
         const baseName = uploaded.filename.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
@@ -369,7 +375,7 @@ export async function uploadAccountingDriveFile(
 
     return uploaded;
   } catch (err) {
-    if (options?.allowLocalFallback === false) throw err;
+    if (options?.allowLocalFallback !== true) throw err;
     console.warn('Backend upload fallback (saving in client isolated vault):', err);
 
     // Offline / fallback client upload: store securely in local client vault
@@ -406,7 +412,7 @@ export async function uploadAccountingDriveFile(
         detail: { clientFolder, file: newDriveFile, action: 'upload' }
       }));
 
-      if (options?.createDemoOcrRecord !== false) {
+      if (options?.createDemoOcrRecord === true) {
         try {
           const nowIso = new Date().toISOString();
         const baseName = newDriveFile.filename.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
