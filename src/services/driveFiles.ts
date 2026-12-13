@@ -33,6 +33,12 @@ let activeBackendBaseUrl: string | null = null;
 const inFlightFiles = new Map<string, Promise<DriveFile[]>>();
 
 export function getBackendBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      return '';
+    }
+  }
   if (activeBackendBaseUrl) return activeBackendBaseUrl;
   const saved = safeStorage.getItem('fintax_active_backend_url');
   if (saved && (saved.includes('8000') || saved.includes('8001'))) {
@@ -61,6 +67,14 @@ export async function fetchWithBackendFallback(endpoint: string, init?: RequestI
     // If request was aborted or is a mutating upload/delete, do not cascade across other ports
     if (isMutation || (err instanceof Error && err.name === 'AbortError')) {
       throw err;
+    }
+
+    // When on a remote origin (e.g. trycloudflare.com), do not probe localhost
+    if (typeof window !== 'undefined') {
+      const host = window.location.hostname;
+      if (host && host !== 'localhost' && host !== '127.0.0.1') {
+        throw err;
+      }
     }
 
     // Generate candidate fallbacks: test ports 8000 and 8001 across localhost and 127.0.0.1

@@ -1,0 +1,64 @@
+%PDF-1.4
+% FinTax synthetic test document
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 2022 >>
+stream
+q 0.91 0.95 0.99 rg 0 690 612 102 re f Q
+0.08 0.19 0.34 rg BT /F2 19 Tf 48 754 Td (FinTax Demo Bank) Tj ET
+0.08 0.19 0.34 rg BT /F2 11 Tf 48 731 Td (ACCOUNT STATEMENT - SOFTWARE TEST DATA) Tj ET
+0.72 0.12 0.12 rg BT /F2 9 Tf 48 710 Td (FICTIONAL SAMPLE ONLY - NOT A REAL BANK DOCUMENT) Tj ET
+0 0 0 rg BT /F1 10 Tf 48 665 Td (Account holder: Example Test Company) Tj ET
+0 0 0 rg BT /F1 10 Tf 48 648 Td (IBAN: DE89 3704 0044 0532 0130 00 \(public test example\)) Tj ET
+0 0 0 rg BT /F1 10 Tf 48 631 Td (Statement period: 01.08.2026 to 31.08.2026) Tj ET
+0 0 0 rg BT /F2 11 Tf 48 602 Td (Opening balance on 31.07.2026: EUR 5,000.00) Tj ET
+0.45 w 48 584 m 564 584 l S
+0 0 0 rg BT /F2 9 Tf 48 565 Td (BOOKING DATE   DESCRIPTION                                      AMOUNT \(EUR\)) Tj ET
+0.35 w 48 554 m 564 554 l S
+0 0 0 rg BT /F3 10 Tf 48 532 Td (03.08.2026   Example client payment                      +1.200,00) Tj ET
+0 0 0 rg BT /F3 10 Tf 48 508 Td (05.08.2026   Example office rent                           -950,00) Tj ET
+0 0 0 rg BT /F3 10 Tf 48 484 Td (10.08.2026   Example utilities                             -120,00) Tj ET
+0 0 0 rg BT /F3 10 Tf 48 460 Td (15.08.2026   Example insurance                              -80,00) Tj ET
+0 0 0 rg BT /F3 10 Tf 48 436 Td (20.08.2026   Example office supplies                        -60,00) Tj ET
+0 0 0 rg BT /F3 10 Tf 48 412 Td (25.08.2026   Example tax payment                           -740,00) Tj ET
+0.45 w 48 378 m 564 378 l S
+0 0 0 rg BT /F1 10 Tf 48 356 Td (Total incoming: EUR 1,200.00) Tj ET
+0 0 0 rg BT /F1 10 Tf 48 339 Td (Total outgoing: EUR 1,950.00) Tj ET
+0 0 0 rg BT /F2 11 Tf 48 309 Td (Closing balance on 31.08.2026: EUR 4,250.00) Tj ET
+0 0 0 rg BT /F1 9 Tf 48 266 Td (All names and transactions on this page are invented for upload testing.) Tj ET
+0 0 0 rg BT /F1 9 Tf 48 250 Td (The IBAN is a public example value; do not use this PDF as proof of funds.) Tj ET
+0.35 0.35 0.35 rg BT /F1 8 Tf 48 64 Td (FinTax test document - August 2026 - Page 1 of 1) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000042 00000 n 
+0000000091 00000 n 
+0000000148 00000 n 
+0000000294 00000 n 
+0000002367 00000 n 
+0000002437 00000 n 
+0000002512 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+2580
+%%EOF

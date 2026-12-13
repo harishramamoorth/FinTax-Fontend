@@ -105,7 +105,9 @@ function buildUploadAccounts(records: AdminClientBookkeepingRecord[]): UploadAcc
 
     const accountReference = record.data.account_id || record.data.money_account_id || '';
     const accountRecord = accountByReference.get(accountReference);
-    const accountId = accountRecord?.id || accountReference || 'unlinked';
+    const docGroup = (record.data.document_group || '').toLowerCase();
+    const isCash = ['cash_receipt', 'z_report', 'cash_book_page', 'cash_statement', 'cash_entry', 'cash_month_submitted'].includes(docGroup);
+    const accountId = accountRecord?.id || accountReference || (isCash ? 'cash' : 'unlinked');
     const accountName =
       accountRecord?.data.bank_name ||
       record.data.bank_name ||
@@ -113,7 +115,7 @@ function buildUploadAccounts(records: AdminClientBookkeepingRecord[]): UploadAcc
       record.data.cash_method ||
       accountRecord?.data.custodian ||
       record.data.custodian ||
-      (accountId === 'unlinked' ? 'Account not linked' : 'Client account');
+      (isCash ? 'Cash Register / Cash Book' : accountId === 'unlinked' ? 'Bank (Unlinked)' : 'Client account');
     const accountLast4 = accountRecord?.data.last4 || record.data.last4 || '';
     const createdAt = record.created_at || '';
     const recordMonth = record.data.period?.match(/^\d{4}-\d{2}$/)?.[0];
@@ -590,33 +592,61 @@ export default function AdminBookkeepingPage({
           )}
         </div>
       ) : accounts.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {accounts.map((account) => {
-            const uploadCount = Object.values(account.months).reduce((total, monthUploads) => total + monthUploads.length, 0);
-            const latestUpload = Object.values(account.months)
-              .flat()
-              .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
+        <div className="space-y-6">
+          {(['bank', 'cash'] as const).map((section) => {
+            const sectionAccounts = accounts.filter((a) =>
+              section === 'cash'
+                ? a.id === 'cash' || a.name.toLowerCase().includes('cash')
+                : a.id !== 'cash' && !a.name.toLowerCase().includes('cash'),
+            );
+            if (sectionAccounts.length === 0) return null;
             return (
-              <button
-                key={account.id}
-                type="button"
-                onClick={() => {
-                  setSelectedAccountId(account.id);
-                  const latestMonth = Object.keys(account.months).sort().reverse()[0];
-                  if (latestMonth) setExpandedMonths((current) => ({ ...current, [`${account.id}|${latestMonth}`]: true }));
-                }}
-                className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-sky-400 hover:shadow-md"
-              >
-                <span className="block text-sm font-bold text-slate-900">
-                  {account.name}{account.last4 ? ` ···· ${account.last4}` : ''}
-                </span>
-                <span className="mt-2 block text-xs text-slate-600">
-                  {uploadCount} uploaded file{uploadCount === 1 ? '' : 's'}
-                </span>
-                <span className="mt-1 block text-xs text-slate-500">
-                  Latest upload: {latestUpload ? formatUploadDate(latestUpload.uploadedAt) : '—'}
-                </span>
-              </button>
+              <div key={section} className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider ${
+                      section === 'cash'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-indigo-100 text-indigo-800'
+                    }`}
+                  >
+                    {section === 'cash' ? 'Cash' : 'Bank'}
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {sectionAccounts.length} {section === 'cash' ? 'cash book' : 'bank account'}{sectionAccounts.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {sectionAccounts.map((account) => {
+                    const uploadCount = Object.values(account.months).reduce((total, monthUploads) => total + monthUploads.length, 0);
+                    const latestUpload = Object.values(account.months)
+                      .flat()
+                      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
+                    return (
+                      <button
+                        key={account.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedAccountId(account.id);
+                          const latestMonth = Object.keys(account.months).sort().reverse()[0];
+                          if (latestMonth) setExpandedMonths((current) => ({ ...current, [`${account.id}|${latestMonth}`]: true }));
+                        }}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-sky-400 hover:shadow-md"
+                      >
+                        <span className="block text-sm font-bold text-slate-900">
+                          {account.name}{account.last4 ? ` ···· ${account.last4}` : ''}
+                        </span>
+                        <span className="mt-2 block text-xs text-slate-600">
+                          {uploadCount} uploaded file{uploadCount === 1 ? '' : 's'}
+                        </span>
+                        <span className="mt-1 block text-xs text-slate-500">
+                          Latest upload: {latestUpload ? formatUploadDate(latestUpload.uploadedAt) : '—'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </div>

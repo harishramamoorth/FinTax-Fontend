@@ -55,6 +55,7 @@ import {
   triggerDatevBatchExport,
   driveFileContentUrl,
   deleteAccountingDriveFile,
+  getClientAuthToken,
   type DriveFile,
 } from '@/services/driveFiles';
 import { ensureLiveEventsConnected, subscribeLiveEvents } from '@/services/liveEvents';
@@ -3955,27 +3956,54 @@ function DocumentVisualViewer({
   const isPdf = /\.pdf$/i.test(record.filename);
   const isImageFile = !imageError && (record.is_image || /\.(png|jpe?g|webp|gif|bmp)$/i.test(record.filename));
 
+  const backendUrl = getRecordDocumentUrl(record);
+
   useEffect(() => {
     setImageError(false);
     setIframeError(false);
+    let cancelled = false;
+    let objectUrl: string | null = null;
 
-    let url: string | null = null;
-    if (isPdf) {
-      url = generateClientPdfBlobUrl(record, clientCompanyName);
-      setBlobUrl(url);
-    } else {
-      setBlobUrl(null);
-    }
-
-    return () => {
-      if (url) {
-        URL.revokeObjectURL(url);
+    const loadPreview = async () => {
+      if (backendUrl) {
+        try {
+          const token = getClientAuthToken();
+          const res = await fetch(backendUrl, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            if (!cancelled && blob.size > 0) {
+              objectUrl = URL.createObjectURL(blob);
+              setBlobUrl(objectUrl);
+              return;
+            }
+          }
+        } catch {
+          // Fall back to generated preview below
+        }
+      }
+      if (!cancelled) {
+        if (isPdf) {
+          objectUrl = generateClientPdfBlobUrl(record, clientCompanyName);
+          setBlobUrl(objectUrl);
+        } else {
+          setBlobUrl(null);
+        }
       }
     };
-  }, [record.id, record.filename, clientCompanyName]);
 
-  const backendUrl = getRecordDocumentUrl(record);
-  const effectiveDocumentUrl = (!iframeError && backendUrl) ? backendUrl : (blobUrl || backendUrl);
+    void loadPreview();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [record.id, record.filename, backendUrl, clientCompanyName, isPdf]);
+
+  const effectiveDocumentUrl = blobUrl || backendUrl;
 
   const handleOpenInNewTab = () => {
     const targetUrl = effectiveDocumentUrl || blobUrl;

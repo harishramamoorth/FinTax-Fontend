@@ -1210,31 +1210,31 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
           {/* Header KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Money In</span>
-              <p className="mt-1 text-lg font-bold text-emerald-700 tabular-nums">+{formatMoneyLocale(detail.summary.total_in, detail.currency)}</p>
+            <Panel className="p-3.5 border-emerald-200/80 bg-emerald-50/30">
+              <span className="text-[11px] font-semibold text-emerald-800">Money In (Income)</span>
+              <p className="mt-1 text-lg font-extrabold text-emerald-700 tabular-nums">+{formatMoneyLocale(detail.summary.total_in, detail.currency)}</p>
             </Panel>
             <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Money Out</span>
-              <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{formatMoneyLocale(detail.summary.total_out, detail.currency)}</p>
+              <span className="text-[11px] font-semibold text-slate-600">Money Out (Expenses)</span>
+              <p className="mt-1 text-lg font-extrabold text-slate-900 tabular-nums">-{formatMoneyLocale(detail.summary.total_out, detail.currency)}</p>
             </Panel>
-            <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Supporting Files Linked</span>
-              <p className="mt-1 text-lg font-bold text-blue-700 tabular-nums">{formatMoneyLocale(txStatusCounts.receiptLinkedTotal, detail.currency)}</p>
-              <p className="mt-0.5 text-[10px] text-muted">{txStatusCounts.receiptLinkedExpenses} expense(s) have linked files</p>
+            <Panel className="p-3.5 border-blue-200/80 bg-blue-50/30">
+              <span className="text-[11px] font-semibold text-blue-800">Receipts Matched</span>
+              <p className="mt-1 text-lg font-extrabold text-blue-700 tabular-nums">{formatMoneyLocale(txStatusCounts.receiptLinkedTotal, detail.currency)}</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">{txStatusCounts.receiptLinkedExpenses} expense(s) matched</p>
             </Panel>
-            <Panel className="p-3.5">
-              <span className="text-[11px] text-muted">Still Unexplained</span>
-              <p className="mt-1 text-lg font-bold text-rose-700 tabular-nums">{formatMoneyLocale(detail.summary.unexplained, detail.currency)}</p>
-              <p className="mt-0.5 text-[10px] text-muted">Expenses needing a receipt or explanation</p>
+            <Panel className="p-3.5 border-rose-200/80 bg-rose-50/30">
+              <span className="text-[11px] font-semibold text-rose-800">Missing Receipts</span>
+              <p className="mt-1 text-lg font-extrabold text-rose-700 tabular-nums">{formatMoneyLocale(detail.summary.unexplained, detail.currency)}</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">Expenses needing a receipt</p>
             </Panel>
             <Panel className="p-3.5 col-span-2 sm:col-span-1">
-              <span className="text-[11px] text-muted">Evidence Coverage</span>
-              <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums">{detail.summary.progress_pct}%</p>
+              <span className="text-[11px] font-semibold text-slate-600">Completion</span>
+              <p className="mt-1 text-lg font-extrabold text-slate-900 tabular-nums">{detail.summary.progress_pct}%</p>
               <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
                 <div className="h-full bg-emerald-600" style={{ width: `${Math.min(100, detail.summary.progress_pct)}%` }} />
               </div>
-              <p className="mt-0.5 text-[10px] text-muted">Linked files plus manually explained expenses</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">Matched or explained expenses</p>
             </Panel>
           </div>
 
@@ -1490,30 +1490,99 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                     No open issues. This client has no alerts that need attention.
                   </p>
                 ) : (
-                  <div className="space-y-2">
-                    {openAlerts.map((al) => (
-                      <div key={al.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border hairline bg-slate-50 px-3 py-2.5 text-xs">
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex flex-wrap items-center gap-2">
-                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${alertSeverityClasses(al.severity)}`}>
-                              {alertSeverityLabel(al.severity)}
+                  <div className="space-y-4">
+                    {(() => {
+                      const stmtById = new Map(detail.statements.map((s) => [s.id, s]));
+                      const seenAlerts = new Set<string>();
+                      const groups = new Map<string, { label: string; sub?: string; alerts: typeof openAlerts }>();
+                      for (const al of openAlerts) {
+                        const desc = alertDescription(al, detail);
+                        const dedupKey = `${al.type}|${al.month || ''}|${desc}`;
+                        if (seenAlerts.has(dedupKey)) continue;
+                        seenAlerts.add(dedupKey);
+                        const stmt = al.statement_id ? stmtById.get(al.statement_id) : undefined;
+                        const doc = !stmt ? detail.documents.find((d) => d.filename && desc.includes(d.filename)) : undefined;
+                        const key = stmt ? `stmt:${stmt.id}` : doc ? `doc:${doc.filename}` : 'general';
+                        const label = stmt ? stmt.filename : doc ? doc.filename : 'General / Account-wide Issues';
+                        const sub = stmt ? `${stmt.type.toUpperCase()} · ${stmt.month}` : doc ? `RECEIPT · ${al.month || ''}` : undefined;
+                        if (!groups.has(key)) groups.set(key, { label, sub, alerts: [] });
+                        groups.get(key)!.alerts.push(al);
+                      }
+                      return Array.from(groups.entries()).map(([key, grp]) => (
+                        <div key={key} className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3.5 py-2.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText className="size-4 shrink-0 text-slate-500" />
+                              <span className="text-xs font-extrabold text-slate-900 truncate">{grp.label}</span>
+                              {grp.sub && (
+                                <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                                  {grp.sub}
+                                </span>
+                              )}
+                            </div>
+                            <span className="rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                              {grp.alerts.length} {grp.alerts.length === 1 ? 'issue' : 'issues'}
                             </span>
-                            <span className="font-bold text-slate-900">{alertTypeLabel(al.type)}</span>
-                            {al.month && <span className="text-[10px] text-muted">Period: {al.month}</span>}
                           </div>
-                          <p className="break-words text-slate-700">{alertDescription(al, detail)}</p>
+                          <div className="divide-y divide-slate-100">
+                            {grp.alerts.map((al) => (
+                              <div key={al.id} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-slate-50/60">
+                                <div className="min-w-0 flex-1">
+                                  <div className="mb-1 flex flex-wrap items-center gap-2">
+                                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${alertSeverityClasses(al.severity)}`}>
+                                      {alertSeverityLabel(al.severity)}
+                                    </span>
+                                    <span className="font-bold text-slate-900">{alertTypeLabel(al.type)}</span>
+                                    {al.month && <span className="text-[10px] text-muted">Period: {al.month}</span>}
+                                  </div>
+                                  <p className="break-words text-slate-700">{alertDescription(al, detail)}</p>
+                                  {al.type === 'missing_receipts' && (() => {
+                                    const missingList = detail.transactions
+                                      .filter((t) => t.status === 'unmatched' && Number(t.amount_out || 0) > 0 && (!al.month || t.date.startsWith(al.month)))
+                                      .slice(0, 4);
+                                    if (missingList.length === 0) return null;
+                                    return (
+                                      <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
+                                        {missingList.map((t) => (
+                                          <li key={t.id} className="flex items-center justify-between gap-2 rounded bg-slate-50 px-2 py-0.5">
+                                            <span className="truncate">{t.date} · {t.counterparty || t.description}</span>
+                                            <span className="font-mono font-bold text-rose-700 shrink-0">-{formatMoneyLocale(Number(t.amount_out || 0), t.currency || detail.currency)}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    );
+                                  })()}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  {al.type === 'missing_receipts' && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setFilterStatus('needs_proof');
+                                        setDetailTab('transactions');
+                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                      }}
+                                    >
+                                      View
+                                    </Button>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={actionBusy}
+                                    icon={STATEMENT_ALERT_TYPES.has(al.type) || al.type === 'missing_receipts' ? <Mail className="size-3" /> : undefined}
+                                    onClick={() => handleAlertAction(al)}
+                                  >
+                                    {alertActionLabel(al.type)}
+                                  </Button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={actionBusy}
-                          icon={STATEMENT_ALERT_TYPES.has(al.type) || al.type === 'missing_receipts' ? <Mail className="size-3" /> : undefined}
-                          onClick={() => handleAlertAction(al)}
-                        >
-                          {alertActionLabel(al.type)}
-                        </Button>
-                      </div>
-                    ))}
+                      ));
+                    })()}
                   </div>
                 )}
               </Panel>

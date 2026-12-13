@@ -532,6 +532,19 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         if (!doc.file) {
           throw new Error(`The selected page for "${doc.name}" is unavailable. Please select it again.`);
         }
+        const alreadyExists =
+          docs.some((df) => df.name.toLowerCase() === doc.file!.name.toLowerCase()) ||
+          records.some((rec) => strVal((rec.data as Record<string, JsonValue>).file_name).toLowerCase() === doc.file!.name.toLowerCase());
+        if (alreadyExists) {
+          throw new Error(
+            t3(
+              lang,
+              `Duplicate file blocked: "${doc.file.name}" has already been uploaded.`,
+              `Duplikat blockiert: "${doc.file.name}" wurde bereits hochgeladen.`,
+              `تم حظر الملف المكرر: تم رفع "${doc.file.name}" مسبقاً.`,
+            ),
+          );
+        }
         const uploaded = await uploadAccountingDriveFile(
           doc.file,
           clientFolder,
@@ -662,6 +675,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           'حجم الملف أكبر من الحد الأقصى 25 ميجابايت.',
         ),
       );
+      return;
+    }
+
+    const alreadyUploaded =
+      docs.some((df) => df.name.toLowerCase() === file.name.toLowerCase()) ||
+      records.some((rec) => strVal((rec.data as Record<string, JsonValue>).file_name).toLowerCase() === file.name.toLowerCase()) ||
+      (moneySummary?.statements ?? []).some((st) => st.filename.toLowerCase() === file.name.toLowerCase());
+    if (alreadyUploaded) {
+      const msg = t3(
+        lang,
+        `Duplicate file blocked: "${file.name}" has already been uploaded.`,
+        `Duplikat blockiert: "${file.name}" wurde bereits hochgeladen.`,
+        `تم حظر الملف المكرر: تم رفع "${file.name}" مسبقاً.`,
+      );
+      setUploadError(msg);
+      notify(msg);
       return;
     }
 
