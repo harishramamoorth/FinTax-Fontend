@@ -286,7 +286,13 @@ export async function uploadAccountingDriveFile(
   category: string = 'Accounting',
   documentType?: string,
   period?: { year?: number; month?: number },
-  options?: { allowLocalFallback?: boolean; createDemoOcrRecord?: boolean },
+  options?: {
+    allowLocalFallback?: boolean;
+    createDemoOcrRecord?: boolean;
+    accountId?: string;
+    expectedIban?: string;
+    documentGroup?: string;
+  },
 ): Promise<DriveFile> {
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
 
@@ -299,6 +305,15 @@ export async function uploadAccountingDriveFile(
     form.append('is_csv', String(file.name.toLowerCase().endsWith('.csv')));
     if (documentType) {
       form.append('document_type', documentType);
+    }
+    if (options?.accountId) {
+      form.append('account_id', options.accountId);
+    }
+    if (options?.expectedIban) {
+      form.append('expected_iban', options.expectedIban);
+    }
+    if (options?.documentGroup) {
+      form.append('document_group', options.documentGroup);
     }
     if (period?.year) {
       form.append('year', String(period.year));
@@ -638,6 +653,7 @@ export interface CreateClientAccountPayload {
   client_folder?: string;
   country?: string;
   currency?: string;
+  is_active?: boolean;
 }
 
 export async function createBackendClientAccount(payload: CreateClientAccountPayload): Promise<BackendClientAccount> {

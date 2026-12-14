@@ -3,168 +3,77 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Banknote,
+  Building2,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Download,
+  FileSpreadsheet,
   FileText,
+  Lock,
+  Mail,
+  MessageSquare,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { formatMoneyLocale, maskIban } from '@/lib/ibanAndCurrency';
 import { subscribeLiveEvents } from '@/services/liveEvents';
 import {
+  bulkRequestMissingDocuments,
   deleteAdminClientBookkeepingRecord,
+  deleteMoneyAccountCascade,
+  deleteMoneyDocumentCascade,
+  deleteMoneyStatementCascade,
   fetchAdminClientBookkeepingFile,
   fetchAdminClientBookkeepingRecords,
+  fetchAdminClientMoneyDetail,
   fetchAdminMoneyClients,
-  updateAdminClientBookkeepingRecord,
+  generateAgendaCsv,
+  markTransactionExplained,
+  requestMissingStatement,
   type AdminClientBookkeepingRecord,
+  type AdminClientMoneyDetail,
   type AdminMoneyClientSummary,
+  type MoneyDocumentItem,
+  type MoneyStatementItem,
+  type MoneyTransactionItem,
+  type SavedBankAccount,
 } from '@/services/moneyTracking';
 
-const RECORD_STATUSES = [
-  'submitted',
-  'in_review',
-  'needs_information',
-  'approved',
-  'rejected',
-  'done',
-] as const;
-
-interface ClientUpload {
-  fileId: string;
-  fileName: string;
-  documentGroup: string;
-  month: string;
-  uploadedAt: string;
-  records: AdminClientBookkeepingRecord[];
-}
-
-interface UploadAccount {
-  id: string;
-  name: string;
-  last4: string;
-  months: Record<string, ClientUpload[]>;
-}
-
-function formatUploadDate(value: string): string {
-  if (!value) return 'Upload time unavailable';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? 'Upload time unavailable'
-    : date.toLocaleString();
-}
-
-function formatMonth(value: string): string {
-  if (!/^\d{4}-\d{2}$/.test(value)) return 'Period not specified';
-  const [year, month] = value.split('-').map(Number);
-  return new Date(year, month - 1, 1).toLocaleDateString(undefined, {
-    month: 'long',
-    year: 'numeric',
-  });
-}
-
-function uploadTypeLabel(group: string): string {
-  const labels: Record<string, string> = {
-    bank_statement: 'Bank statement',
-    receipt: 'Receipt',
-    cash_statement: 'Cash statement',
-    cash_receipt: 'Cash receipt',
-    z_report: 'Z-report',
-    cash_book_page: 'Cash book page',
-  };
-  return labels[group] || group.replace(/_/g, ' ') || 'Client upload';
-}
+type ScopeMode = 'root' | 'bank' | 'cash';
+type BankSubTab = 'statements' | 'receipts';
+type CashSubTab = 'cashbook' | 'receipts';
 
 function clientNumber(clientId: string): number | null {
   const value = Number.parseInt(clientId.replace(/\D+/g, ''), 10);
   return Number.isFinite(value) ? value : null;
 }
 
-function buildUploadAccounts(records: AdminClientBookkeepingRecord[]): UploadAccount[] {
-  const accountRecords = records.filter((record) => record.record_type === 'bank_account');
-  const accountByReference = new Map<string, AdminClientBookkeepingRecord>();
-  for (const record of accountRecords) {
-    accountByReference.set(record.id, record);
-    if (record.data.money_account_id) {
-      accountByReference.set(record.data.money_account_id, record);
-    }
-  }
+function formatMonthLabel(ym: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return ym || 'Unspecified Period';
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
 
-  const uploadsById = new Map<
-    string,
-    ClientUpload & { accountId: string; accountName: string; accountLast4: string }
-  >();
+function formatShortDate(isoDate?: string): string {
+  if (!isoDate) return '—';
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}`;
+  return isoDate;
+}
 
-  for (const record of records) {
-    if (record.record_type !== 'bookkeeping_submission') continue;
-    const fileId = record.data.file_id?.trim();
-    const fileName = record.data.file_name?.trim();
-    if (!fileId || !fileName) continue;
-
-    const accountReference = record.data.account_id || record.data.money_account_id || '';
-    const accountRecord = accountByReference.get(accountReference);
-    const docGroup = (record.data.document_group || '').toLowerCase();
-    const isCash = ['cash_receipt', 'z_report', 'cash_book_page', 'cash_statement', 'cash_entry', 'cash_month_submitted'].includes(docGroup);
-    const accountId = accountRecord?.id || accountReference || (isCash ? 'cash' : 'unlinked');
-    const accountName =
-      accountRecord?.data.bank_name ||
-      record.data.bank_name ||
-      accountRecord?.data.cash_method ||
-      record.data.cash_method ||
-      accountRecord?.data.custodian ||
-      record.data.custodian ||
-      (isCash ? 'Cash Register / Cash Book' : accountId === 'unlinked' ? 'Bank (Unlinked)' : 'Client account');
-    const accountLast4 = accountRecord?.data.last4 || record.data.last4 || '';
-    const createdAt = record.created_at || '';
-    const recordMonth = record.data.period?.match(/^\d{4}-\d{2}$/)?.[0];
-    const createdMonth = createdAt.match(/^\d{4}-\d{2}/)?.[0];
-    const month = recordMonth || createdMonth || 'unknown';
-    const existing = uploadsById.get(fileId);
-
-    if (existing) {
-      existing.records.push(record);
-      if (createdAt > existing.uploadedAt) existing.uploadedAt = createdAt;
-      continue;
-    }
-
-    uploadsById.set(fileId, {
-      fileId,
-      fileName,
-      documentGroup: record.data.document_group || '',
-      month,
-      uploadedAt: createdAt,
-      records: [record],
-      accountId,
-      accountName,
-      accountLast4,
-    });
-  }
-
-  const accounts = new Map<string, UploadAccount>();
-  for (const upload of uploadsById.values()) {
-    let account = accounts.get(upload.accountId);
-    if (!account) {
-      account = {
-        id: upload.accountId,
-        name: upload.accountName,
-        last4: upload.accountLast4,
-        months: {},
-      };
-      accounts.set(upload.accountId, account);
-    }
-    (account.months[upload.month] ||= []).push(upload);
-  }
-
-  return Array.from(accounts.values())
-    .map((account) => {
-      Object.values(account.months).forEach((uploads) =>
-        uploads.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)),
-      );
-      return account;
-    })
-    .sort((a, b) => a.name.localeCompare(b.name) || a.last4.localeCompare(b.last4));
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export default function AdminBookkeepingPage({
@@ -175,487 +84,1435 @@ export default function AdminBookkeepingPage({
   const [clients, setClients] = useState<AdminMoneyClientSummary[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const initialSelectionApplied = useRef(false);
+
+  const [detail, setDetail] = useState<AdminClientMoneyDetail | null>(null);
   const [records, setRecords] = useState<AdminClientBookkeepingRecord[]>([]);
+
+  const [scope, setScope] = useState<ScopeMode>('root');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [bankTab, setBankTab] = useState<BankSubTab>('statements');
+  const [cashTab, setCashTab] = useState<CashSubTab>('cashbook');
   const [expandedMonths, setExpandedMonths] = useState<Record<string, boolean>>({});
+  const [expandedReceiptFiles, setExpandedReceiptFiles] = useState<Record<string, boolean>>({});
+  const [highlightedDocId, setHighlightedDocId] = useState<string | null>(null);
+  const [requestedTxIds, setRequestedTxIds] = useState<Record<string, boolean>>({});
+  const [requestedStmtMonths, setRequestedStmtMonths] = useState<Record<string, boolean>>({});
+
   const [search, setSearch] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [loadingClients, setLoadingClients] = useState(true);
-  const [loadingRecords, setLoadingRecords] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
-  const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
-  const [updatingFileId, setUpdatingFileId] = useState<string | null>(null);
-  const [recordsToDelete, setRecordsToDelete] = useState<AdminClientBookkeepingRecord[]>([]);
-  const [deleting, setDeleting] = useState(false);
 
-  const notify = (message: string, isError = false) => {
+  const [accountToDelete, setAccountToDelete] = useState<SavedBankAccount | null>(null);
+  const [stmtToDelete, setStmtToDelete] = useState<MoneyStatementItem | null>(null);
+  const [docToDelete, setDocToDelete] = useState<MoneyDocumentItem | null>(null);
+  const [askModal, setAskModal] = useState<{
+    title: string;
+    txIds: string[];
+    statementRequest?: { month: string; account_id?: string; bank_name?: string; iban?: string };
+    defaultNote: string;
+  } | null>(null);
+  const [askNote, setAskNote] = useState('');
+
+  const showToast = (message: string, isError = false) => {
     setToast({ message, error: isError });
-    window.setTimeout(() => setToast(null), 3500);
+    window.setTimeout(() => setToast(null), 4000);
   };
 
-  useEffect(() => {
-    const refresh = () => setRefreshKey((current) => current + 1);
-    const unsubscribe = subscribeLiveEvents((event) => {
-      if (['client_area_updated', 'files_updated', 'clients_updated'].includes(event.type)) refresh();
-    });
-    window.addEventListener('focus', refresh);
-    const intervalId = window.setInterval(refresh, 30_000);
-    return () => {
-      unsubscribe();
-      window.removeEventListener('focus', refresh);
-      window.clearInterval(intervalId);
-    };
-  }, []);
-
+  // Load client list
   useEffect(() => {
     let active = true;
-    setError(null);
-    if (refreshKey === 0) setLoadingClients(true);
-    else setRefreshing(true);
-
+    setLoadingClients(true);
     fetchAdminMoneyClients()
-      .then((result) => {
+      .then((rows) => {
         if (!active) return;
-        setClients(result);
-        if (!initialSelectionApplied.current && !selectedClientId && initialKd !== null) {
-          const initialClient = result.find((client) => clientNumber(client.client_id) === initialKd);
-          if (initialClient) setSelectedClientId(initialClient.client_id);
+        setClients(rows);
+        if (!initialSelectionApplied.current && initialKd !== null) {
+          const match = rows.find((c) => clientNumber(c.client_id) === initialKd);
+          if (match) setSelectedClientId(match.client_id);
+          initialSelectionApplied.current = true;
         }
-        initialSelectionApplied.current = true;
       })
-      .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Could not load client list.');
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Failed to load clients.');
       })
       .finally(() => {
-        if (active) {
-          setLoadingClients(false);
-          setRefreshing(false);
-        }
+        if (active) setLoadingClients(false);
       });
-
     return () => {
       active = false;
     };
-  }, [refreshKey, initialKd]);
+  }, [initialKd, refreshKey]);
 
+  // Load selected client detail + bookkeeping records
   useEffect(() => {
     if (!selectedClientId) {
+      setDetail(null);
       setRecords([]);
-      setSelectedAccountId(null);
       return;
     }
-
     let active = true;
-    setLoadingRecords(true);
-    setError(null);
-    fetchAdminClientBookkeepingRecords(selectedClientId)
-      .then((result) => {
-        if (active) setRecords(result);
+    setLoadingDetail(true);
+    Promise.all([
+      fetchAdminClientMoneyDetail(selectedClientId),
+      fetchAdminClientBookkeepingRecords(selectedClientId),
+    ])
+      .then(([moneyDetail, bkRecords]) => {
+        if (!active) return;
+        setDetail(moneyDetail);
+        setRecords(bkRecords);
       })
-      .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Could not load client uploads.');
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Failed to load client bookkeeping.');
       })
       .finally(() => {
-        if (active) setLoadingRecords(false);
+        if (active) setLoadingDetail(false);
       });
-
     return () => {
       active = false;
     };
   }, [selectedClientId, refreshKey]);
 
-  const selectedClient = clients.find((client) => client.client_id === selectedClientId) || null;
-  const accounts = useMemo(() => buildUploadAccounts(records), [records]);
-  const selectedAccount = accounts.find((account) => account.id === selectedAccountId) || null;
-  const filteredClients = clients
-    .filter((client) => {
-      const query = search.trim().toLowerCase();
-      return !query || `${client.company_name} ${client.client_id}`.toLowerCase().includes(query);
-    })
-    .sort((a, b) => a.company_name.localeCompare(b.company_name));
+  // Real-time WebSocket sync
+  useEffect(() => {
+    return subscribeLiveEvents((evt) => {
+      if (
+        evt.type === 'client_area_updated' ||
+        evt.type === 'files_updated' ||
+        evt.type === 'money_tracking_updated'
+      ) {
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  }, []);
 
-  const downloadUpload = async (upload: ClientUpload) => {
-    setDownloadingFileId(upload.fileId);
-    try {
-      const blob = await fetchAdminClientBookkeepingFile(upload.fileId);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = upload.fileName;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      notify('Original client upload downloaded.');
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : 'Could not download the original upload.', true);
-    } finally {
-      setDownloadingFileId(null);
+  const filteredClients = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return clients;
+    return clients.filter(
+      (c) => c.client_id.toLowerCase().includes(q) || (c.company_name || '').toLowerCase().includes(q),
+    );
+  }, [clients, search]);
+
+  const selectedClient = useMemo(
+    () => clients.find((c) => c.client_id === selectedClientId) || null,
+    [clients, selectedClientId],
+  );
+
+  const bankAccounts = useMemo(
+    () => (detail?.accounts || []).filter((a) => a.type === 'bank'),
+    [detail],
+  );
+  const cashAccounts = useMemo(
+    () => (detail?.accounts || []).filter((a) => a.type === 'cash'),
+    [detail],
+  );
+  const bankStatements = useMemo(
+    () => (detail?.statements || []).filter((s) => s.type === 'bank'),
+    [detail],
+  );
+  const cashStatements = useMemo(
+    () => (detail?.statements || []).filter((s) => s.type === 'cash'),
+    [detail],
+  );
+
+  const selectedAccount = useMemo(
+    () => bankAccounts.find((a) => a.id === selectedAccountId) || null,
+    [bankAccounts, selectedAccountId],
+  );
+
+  const txByStatementId = useMemo(() => {
+    const map = new Map<string, MoneyTransactionItem[]>();
+    for (const tx of detail?.transactions || []) {
+      const list = map.get(tx.statement_id) || [];
+      list.push(tx);
+      map.set(tx.statement_id, list);
     }
-  };
+    return map;
+  }, [detail]);
 
-  const updateUploadStatus = async (
-    upload: ClientUpload,
-    status: (typeof RECORD_STATUSES)[number],
-  ) => {
-    setUpdatingFileId(upload.fileId);
-    try {
-      await Promise.all(
-        upload.records.map((record) => updateAdminClientBookkeepingRecord(record.id, { status })),
-      );
-      notify('Client upload status updated.');
-      setRefreshKey((current) => current + 1);
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : 'Could not update upload status.', true);
-    } finally {
-      setUpdatingFileId(null);
-    }
-  };
+  const bankOpenCount = useMemo(() => {
+    const stmtIds = new Set(bankStatements.map((s) => s.id));
+    return (detail?.transactions || []).filter(
+      (t) => stmtIds.has(t.statement_id) && Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
+    ).length;
+  }, [bankStatements, detail]);
 
-  const confirmRemoveUploads = async () => {
-    if (!recordsToDelete.length) return;
-    setDeleting(true);
-    let removed = 0;
-    for (const record of recordsToDelete) {
-      try {
-        await deleteAdminClientBookkeepingRecord(record.id);
-        removed += 1;
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : 'Could not remove upload from the client portal.';
-        setRecordsToDelete((current) => current.slice(removed));
-        setDeleting(false);
-        setRefreshKey((current) => current + 1);
-        notify(removed ? `Removed ${removed} record(s); the next record failed: ${message}` : message, true);
-        return;
+  const cashOpenCount = useMemo(() => {
+    const stmtIds = new Set(cashStatements.map((s) => s.id));
+    return (detail?.transactions || []).filter(
+      (t) => stmtIds.has(t.statement_id) && Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
+    ).length;
+  }, [cashStatements, detail]);
+
+  const cashBalanceTotal = useMemo(() => {
+    if (!cashStatements.length) return 0;
+    return cashStatements.reduce((acc, s) => acc + Number(s.closing_balance || 0), 0);
+  }, [cashStatements]);
+
+  const generatedCsvKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const log of detail?.audit_logs || []) {
+      if (log.action === 'generate_agenda_csv' && log.target_id) {
+        keys.add(log.target_id);
       }
     }
-    setRecordsToDelete([]);
-    setDeleting(false);
-    setRefreshKey((current) => current + 1);
-    notify('Upload removed from the client portal. Its Google Drive file was kept.');
+    return keys;
+  }, [detail]);
+
+  const accountMonths = useMemo(() => {
+    if (!selectedAccount) return [];
+    const stmts = bankStatements.filter(
+      (s) =>
+        s.account_id === selectedAccount.id ||
+        (selectedAccount.iban && s.iban === selectedAccount.iban) ||
+        (bankAccounts.length === 1 && !s.account_id && !s.iban),
+    );
+    const monthsSet = new Set<string>(stmts.map((s) => s.month || 'Unspecified'));
+    for (const d of detail?.documents || []) {
+      if (!d.document_type.toLowerCase().includes('cash')) {
+        monthsSet.add(d.month || 'Unspecified');
+      }
+    }
+    return Array.from(monthsSet).sort((a, b) => b.localeCompare(a));
+  }, [selectedAccount, bankAccounts.length, bankStatements, detail]);
+
+  const cashMonths = useMemo(() => {
+    const monthsSet = new Set<string>(cashStatements.map((s) => s.month));
+    for (const d of detail?.documents || []) {
+      if (d.month && d.document_type.toLowerCase().includes('cash')) monthsSet.add(d.month);
+    }
+    return Array.from(monthsSet).sort((a, b) => b.localeCompare(a));
+  }, [cashStatements, detail]);
+
+  const openFileInBrowser = async (driveFileId: string, filename: string) => {
+    if (!driveFileId) return;
+    try {
+      const blob = await fetchAdminClientBookkeepingFile(driveFileId);
+      const url = URL.createObjectURL(blob);
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        triggerBlobDownload(blob, filename || 'document.pdf');
+      } else {
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not open file.', true);
+    }
   };
 
-  const renderToast = toast && (
-    <div
-      role={toast.error ? 'alert' : 'status'}
-      className={`fixed bottom-5 right-5 left-5 z-50 flex items-center gap-2 rounded-xl px-4 py-3 text-xs font-semibold text-white shadow-xl sm:left-auto sm:w-96 ${
-        toast.error ? 'bg-rose-800' : 'bg-[#13332B]'
-      }`}
-    >
-      {toast.error && <AlertTriangle className="size-4 shrink-0" />}
-      <span>{toast.message}</span>
-    </div>
-  );
+  const handleMarkNoReceiptNeeded = async (tx: MoneyTransactionItem) => {
+    try {
+      setBusy(true);
+      await markTransactionExplained(tx.id, 'No receipt needed (Admin Bookkeeping)');
+      showToast('Marked as explained (no receipt needed).');
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update transaction.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const renderDeleteDialog = recordsToDelete.length > 0 && (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="remove-upload-title"
-        className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-2xl"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="remove-upload-title" className="text-base font-bold text-slate-900">
-              Remove upload from client portal?
-            </h2>
-            <p className="mt-1 text-xs text-slate-600">
-              This removes the upload record from the client page. The original Google Drive file is not deleted.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => setRecordsToDelete([])}
-            aria-label="Close confirmation"
-            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
-          >
-            <X className="size-4" />
-          </button>
-        </div>
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => setRecordsToDelete([])}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => void confirmRemoveUploads()}
-            className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60"
-          >
-            {deleting ? 'Removing…' : 'Remove portal record'}
-          </button>
-        </div>
-      </section>
-    </div>
-  );
+  const handleRequestReceipts = async (txIds: string[], customNote = '') => {
+    if (!selectedClientId || txIds.length === 0) return;
+    try {
+      setBusy(true);
+      await bulkRequestMissingDocuments(selectedClientId, txIds, customNote, 'Admin');
+      setRequestedTxIds((prev) => {
+        const next = { ...prev };
+        txIds.forEach((id) => {
+          next[id] = true;
+        });
+        return next;
+      });
+      showToast(`Sent request for ${txIds.length} item(s) to the client app.`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not send request.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  if (!selectedClient) {
-    return (
-      <div className="space-y-4">
-        {renderToast}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">Client bookkeeping uploads</h1>
-            <p className="mt-1 text-xs text-slate-500">Choose a client to view files they uploaded.</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setRefreshKey((current) => current + 1)}
-            disabled={refreshing}
-            className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
+  const handleGenerateCsv = async (month: string, targetScope: 'bank' | 'cash', accountId?: string) => {
+    if (!selectedClientId) return;
+    try {
+      setBusy(true);
+      const res = await generateAgendaCsv(selectedClientId, month, targetScope, accountId);
+      const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+      triggerBlobDownload(blob, res.filename);
+      showToast(`Generated ${res.filename} (${res.rows} row(s)) and saved to FiBu.`);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not generate CSV.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-        <label className="relative block max-w-lg">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-          <input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search clients"
-            className="min-h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm focus:border-emerald-700 focus:outline-none"
-          />
-        </label>
+  const handleConfirmDeleteAccount = async () => {
+    if (!accountToDelete) return;
+    try {
+      setBusy(true);
+      await deleteMoneyAccountCascade(accountToDelete.id);
+      showToast(`Deleted account ${accountToDelete.bank_name || 'Bank'} across Client, Money Tracking, and OCR.`);
+      if (selectedAccountId === accountToDelete.id) setSelectedAccountId(null);
+      setAccountToDelete(null);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete account.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-        {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">{error}</p>}
-        {loadingClients ? (
-          <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">Loading clients…</p>
-        ) : filteredClients.length ? (
-          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">
-            {filteredClients.map((client) => (
-              <button
-                key={client.client_id}
-                type="button"
-                onClick={() => {
-                  setSelectedClientId(client.client_id);
-                  setSelectedAccountId(null);
-                  setError(null);
-                }}
-                className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left hover:bg-slate-50"
-              >
-                <span>
-                  <span className="block text-sm font-bold text-slate-900">{client.company_name || client.client_id}</span>
-                  <span className="mt-0.5 block text-xs text-slate-500">{client.client_id}</span>
-                </span>
-                <ChevronRight className="size-4 shrink-0 text-slate-400" />
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
-            {error ? 'Client list is unavailable.' : 'No clients found.'}
-          </p>
-        )}
-      </div>
-    );
-  }
+  const handleConfirmDeleteStatement = async () => {
+    if (!stmtToDelete) return;
+    try {
+      setBusy(true);
+      await deleteMoneyStatementCascade(stmtToDelete.id);
+      showToast(`Deleted statement ${stmtToDelete.filename} across Client, Money Tracking, and PaddleOCR.`);
+      setStmtToDelete(null);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete statement.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteDoc = async () => {
+    if (!docToDelete) return;
+    try {
+      setBusy(true);
+      await deleteMoneyDocumentCascade(docToDelete.id);
+      const matchingRec = records.find(
+        (r) =>
+          r.record_type === 'bookkeeping_submission' &&
+          (r.data.file_name === docToDelete.filename || r.data.file_id === docToDelete.id),
+      );
+      if (matchingRec) {
+        await deleteAdminClientBookkeepingRecord(matchingRec.id).catch(() => undefined);
+      }
+      showToast(`Removed ${docToDelete.filename} from Client Portal, Money Tracking, and OCR.`);
+      setDocToDelete(null);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to remove receipt.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusPill = (openCount: number, stmtMissing = false, csvReady = false) => {
+    if (csvReady) {
+      return <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">CSV generated</span>;
+    }
+    if (stmtMissing) {
+      return <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">Statement missing</span>;
+    }
+    if (openCount === 0) {
+      return <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">✓ All fine</span>;
+    }
+    return <span className="rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">{openCount} open</span>;
+  };
 
   return (
     <div className="space-y-4">
-      {renderToast}
-      {renderDeleteDialog}
-
-      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm">
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedClientId(null);
-            setSelectedAccountId(null);
-          }}
-          className="font-semibold text-emerald-800 hover:underline"
+      {toast && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs font-medium flex items-center justify-between ${
+            toast.error ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-emerald-300 bg-emerald-50 text-emerald-900'
+          }`}
         >
-          All clients
-        </button>
-        <ChevronRight className="size-4 text-slate-400" />
-        {selectedAccount ? (
-          <>
-            <button
-              type="button"
-              onClick={() => setSelectedAccountId(null)}
-              className="font-semibold text-emerald-800 hover:underline"
-            >
-              {selectedClient.company_name || selectedClient.client_id}
-            </button>
-            <ChevronRight className="size-4 text-slate-400" />
-            <span className="font-semibold text-slate-900">
-              {selectedAccount.name}{selectedAccount.last4 ? ` ···· ${selectedAccount.last4}` : ''}
-            </span>
-          </>
-        ) : (
-          <span className="font-semibold text-slate-900">{selectedClient.company_name || selectedClient.client_id}</span>
-        )}
-        <button
-          type="button"
-          onClick={() => setRefreshKey((current) => current + 1)}
-          disabled={refreshing || loadingRecords}
-          className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-        >
-          <RefreshCw className={`size-3 ${refreshing || loadingRecords ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
-      </nav>
-
-      {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">{error}</p>}
-
-      {loadingRecords ? (
-        <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">Loading client uploads…</p>
-      ) : selectedAccount ? (
-        <div className="space-y-3">
-          {Object.keys(selectedAccount.months).sort().reverse().length ? (
-            Object.keys(selectedAccount.months).sort().reverse().map((month) => {
-              const key = `${selectedAccount.id}|${month}`;
-              const isOpen = expandedMonths[key] ?? true;
-              const uploads = selectedAccount.months[month];
-              return (
-                <section key={key} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() => setExpandedMonths((current) => ({ ...current, [key]: !isOpen }))}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-slate-50"
-                  >
-                    <span className="text-sm font-bold text-slate-900">{formatMonth(month)}</span>
-                    <span className="flex items-center gap-2 text-xs text-slate-500">
-                      {uploads.length} uploaded file{uploads.length === 1 ? '' : 's'}
-                      <ChevronDown className={`size-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                    </span>
-                  </button>
-                  {isOpen && (
-                    <div className="divide-y divide-slate-100 border-t border-slate-100">
-                      {uploads.map((upload) => (
-                        <article key={upload.fileId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-                          <div className="flex min-w-0 items-start gap-3">
-                            <FileText className="mt-0.5 size-4 shrink-0 text-sky-700" />
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-slate-900">{upload.fileName}</p>
-                              <p className="mt-1 text-xs capitalize text-slate-500">{uploadTypeLabel(upload.documentGroup)}</p>
-                              <p className="mt-1 text-xs text-slate-500">Uploaded {formatUploadDate(upload.uploadedAt)}</p>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="sr-only" htmlFor={`status-${upload.fileId}`}>Upload status</label>
-                            <select
-                              id={`status-${upload.fileId}`}
-                              value={upload.records[0].status}
-                              disabled={updatingFileId === upload.fileId}
-                              onChange={(event) => {
-                                const nextStatus = RECORD_STATUSES.find((status) => status === event.target.value);
-                                if (nextStatus) void updateUploadStatus(upload, nextStatus);
-                              }}
-                              className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 disabled:opacity-60"
-                            >
-                              {!RECORD_STATUSES.includes(upload.records[0].status as (typeof RECORD_STATUSES)[number]) && (
-                                <option value={upload.records[0].status}>{upload.records[0].status.replace(/_/g, ' ')}</option>
-                              )}
-                              {RECORD_STATUSES.map((status) => (
-                                <option key={status} value={status}>{status.replace(/_/g, ' ')}</option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => void downloadUpload(upload)}
-                              disabled={downloadingFileId === upload.fileId}
-                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
-                            >
-                              <Download className="size-3.5" />
-                              {downloadingFileId === upload.fileId ? 'Downloading…' : 'Download'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setRecordsToDelete(upload.records)}
-                              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-rose-200 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                            >
-                              <Trash2 className="size-3.5" />
-                              Remove
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              );
-            })
-          ) : (
-            <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
-              No client-uploaded files are recorded for this account.
-            </p>
-          )}
+          <span>{toast.message}</span>
+          <button type="button" onClick={() => setToast(null)}><X className="size-3.5" /></button>
         </div>
-      ) : accounts.length ? (
-        <div className="space-y-6">
-          {(['bank', 'cash'] as const).map((section) => {
-            const sectionAccounts = accounts.filter((a) =>
-              section === 'cash'
-                ? a.id === 'cash' || a.name.toLowerCase().includes('cash')
-                : a.id !== 'cash' && !a.name.toLowerCase().includes('cash'),
-            );
-            if (sectionAccounts.length === 0) return null;
-            return (
-              <div key={section} className="space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wider ${
-                      section === 'cash'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-indigo-100 text-indigo-800'
-                    }`}
-                  >
-                    {section === 'cash' ? 'Cash' : 'Bank'}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    {sectionAccounts.length} {section === 'cash' ? 'cash book' : 'bank account'}{sectionAccounts.length === 1 ? '' : 's'}
-                  </span>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {sectionAccounts.map((account) => {
-                    const uploadCount = Object.values(account.months).reduce((total, monthUploads) => total + monthUploads.length, 0);
-                    const latestUpload = Object.values(account.months)
-                      .flat()
-                      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-                    return (
-                      <button
-                        key={account.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedAccountId(account.id);
-                          const latestMonth = Object.keys(account.months).sort().reverse()[0];
-                          if (latestMonth) setExpandedMonths((current) => ({ ...current, [`${account.id}|${latestMonth}`]: true }));
-                        }}
-                        className="rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-sky-400 hover:shadow-md"
-                      >
-                        <span className="block text-sm font-bold text-slate-900">
-                          {account.name}{account.last4 ? ` ···· ${account.last4}` : ''}
-                        </span>
-                        <span className="mt-2 block text-xs text-slate-600">
-                          {uploadCount} uploaded file{uploadCount === 1 ? '' : 's'}
-                        </span>
-                        <span className="mt-1 block text-xs text-slate-500">
-                          Latest upload: {latestUpload ? formatUploadDate(latestUpload.uploadedAt) : '—'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-500">
-          No client-uploaded files are recorded for this client.
-        </p>
       )}
 
+      {error && (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900 flex items-center justify-between">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)}><X className="size-3.5" /></button>
+        </div>
+      )}
+
+      {/* Breadcrumb Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-600">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedClientId(null);
+              setScope('root');
+              setSelectedAccountId(null);
+            }}
+            className="hover:text-emerald-800 font-bold text-slate-800"
+          >
+            All clients
+          </button>
+          {selectedClient && (
+            <>
+              <span>›</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setScope('root');
+                  setSelectedAccountId(null);
+                }}
+                className={`hover:text-emerald-800 ${scope === 'root' ? 'text-emerald-800 font-bold' : ''}`}
+              >
+                {selectedClient.company_name || selectedClient.client_id}
+              </button>
+            </>
+          )}
+          {selectedClient && scope !== 'root' && (
+            <>
+              <span>›</span>
+              <button
+                type="button"
+                onClick={() => setSelectedAccountId(null)}
+                className={`hover:text-emerald-800 ${!selectedAccountId ? 'text-emerald-800 font-bold' : ''}`}
+              >
+                {scope === 'bank' ? 'Bank' : 'Cash'}
+              </button>
+            </>
+          )}
+          {selectedClient && scope === 'bank' && selectedAccount && (
+            <>
+              <span>›</span>
+              <span className="font-bold text-emerald-800">
+                {selectedAccount.bank_name || 'Bank'} ···· {(selectedAccount.iban || '').slice(-4) || '0000'}
+              </span>
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setRefreshKey((k) => k + 1)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          <RefreshCw className={`size-3.5 ${loadingClients || loadingDetail ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* LEVEL 0: CLIENT PICKER */}
+      {!selectedClientId && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Bookkeeping (Finanzbuchhaltung)</h2>
+              <p className="text-xs text-slate-500">Select a client to inspect live Bank &amp; Cash statements, transactions, and receipts.</p>
+            </div>
+            <div className="relative w-full sm:w-72">
+              <Search className="size-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search client name or ID..."
+                className="w-full h-9 rounded-xl border border-slate-200 pl-8 pr-3 text-xs focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+
+          {loadingClients ? (
+            <p className="py-8 text-center text-xs text-slate-500">Loading live client bookkeeping…</p>
+          ) : filteredClients.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-500">No matching clients found.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {filteredClients.map((c) => {
+                const openCount = Number(c.open_alerts || 0);
+                return (
+                  <button
+                    key={c.client_id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedClientId(c.client_id);
+                      setScope('root');
+                      setSelectedAccountId(null);
+                    }}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 transition"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 truncate">{c.company_name || c.client_id}</p>
+                      <p className="text-[11px] text-slate-500 font-mono">
+                        {c.client_id} · {c.bank_accounts_count} bank · {c.cash_accounts_count} cash · {c.statements_count} statement(s)
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {c.statements_count === 0 ? (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">No uploads</span>
+                      ) : (
+                        statusPill(openCount)
+                      )}
+                      <ChevronRight className="size-4 text-slate-400" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LEVEL 1: CLIENT TILE VIEW (BANK TILE + CASH TILE) */}
+      {selectedClientId && scope === 'root' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <button
+            type="button"
+            onClick={() => {
+              setScope('bank');
+              setSelectedAccountId(null);
+            }}
+            className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-2xs hover:border-emerald-500 hover:shadow-sm transition space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="inline-flex size-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+                <Building2 className="size-5" />
+              </div>
+              {statusPill(bankOpenCount, bankAccounts.length > 0 && bankStatements.length === 0)}
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Bank</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {bankAccounts.length} active bank account(s) · {bankStatements.length} statement(s)
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={cashAccounts.length === 0 && cashStatements.length === 0}
+            onClick={() => {
+              setScope('cash');
+              setCashTab('cashbook');
+            }}
+            className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-2xs hover:border-emerald-500 hover:shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="inline-flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <Banknote className="size-5" />
+              </div>
+              {cashAccounts.length === 0 && cashStatements.length === 0 ? (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500">No cash book</span>
+              ) : (
+                statusPill(cashOpenCount)
+              )}
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Cash (Kasse)</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {cashStatements.length > 0
+                  ? `Closing balance: ${formatMoneyLocale(cashBalanceTotal, detail?.currency || 'EUR')} · ${cashStatements.length} period(s)`
+                  : 'No cash statements or entries recorded'}
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* LEVEL 2A: BANK ACCOUNTS LIST */}
+      {selectedClientId && scope === 'bank' && !selectedAccount && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">Bank Accounts ({bankAccounts.length})</h3>
+            <span className="text-[11px] text-slate-500">SKR03: 1200</span>
+          </div>
+          {bankAccounts.length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-500">No bank accounts found for this client yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {bankAccounts.map((acc) => {
+                const accStmts = bankStatements.filter(
+                  (s) => s.account_id === acc.id || (acc.iban && s.iban === acc.iban),
+                );
+                const accStmtIds = new Set(accStmts.map((s) => s.id));
+                const accOpen = (detail?.transactions || []).filter(
+                  (t) => accStmtIds.has(t.statement_id) && Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
+                ).length;
+                const last4 = (acc.iban || '').slice(-4) || '0000';
+                return (
+                  <div key={acc.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedAccountId(acc.id);
+                        setBankTab('statements');
+                      }}
+                      className="flex-1 min-w-0 text-left hover:text-emerald-800"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900">
+                          {acc.bank_name || 'Bank Account'} ···· {last4}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono text-slate-600">SKR03 1200</span>
+                        {statusPill(accOpen, accStmts.length === 0)}
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                        {maskIban(acc.iban || '')} · {accStmts.length} statement(s)
+                      </p>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedAccountId(acc.id);
+                          setBankTab('statements');
+                        }}
+                        className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAccountToDelete(acc)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                      >
+                        <Trash2 className="size-3.5" /> Delete Account
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LEVEL 3A: BANK ACCOUNT DRILL-DOWN (STATEMENTS | RECEIPTS) */}
+      {selectedClientId && scope === 'bank' && selectedAccount && (
+        <div className="space-y-4">
+          <div className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setBankTab('statements')}
+              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                bankTab === 'statements' ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Statements
+            </button>
+            <button
+              type="button"
+              onClick={() => setBankTab('receipts')}
+              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                bankTab === 'receipts' ? 'bg-[#13332B] text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Receipts ({(detail?.documents || []).filter((d) => !d.document_type.toLowerCase().includes('cash')).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountToDelete(selectedAccount)}
+              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-50 transition"
+            >
+              <Lock className="size-3.5" />
+              Edit / delete account (admin)
+            </button>
+          </div>
+
+          {accountMonths.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+              No statements or receipts uploaded for this account yet.
+            </div>
+          ) : (
+            accountMonths.map((month) => {
+              const isExpanded = expandedMonths[month] ?? accountMonths[0] === month;
+              const stmt = bankStatements.find(
+                (s) =>
+                  (s.month || 'Unspecified') === month &&
+                  (s.account_id === selectedAccount.id ||
+                    (selectedAccount.iban && s.iban === selectedAccount.iban) ||
+                    (bankAccounts.length === 1 && !s.account_id && !s.iban)),
+              );
+              const txs = stmt ? txByStatementId.get(stmt.id) || [] : [];
+              const openTxs = txs.filter(
+                (t) => Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
+              );
+              const monthDocs = (detail?.documents || []).filter(
+                (d) => (d.month || 'Unspecified') === month && !d.document_type.toLowerCase().includes('cash'),
+              );
+              const csvDone = generatedCsvKeys.has(`bank:${month}`);
+
+              return (
+                <div key={month} className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedMonths((prev) => ({ ...prev, [month]: !isExpanded }))}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-slate-50/80 hover:bg-slate-100/80 transition text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      {isExpanded ? <ChevronDown className="size-4 text-slate-500" /> : <ChevronRight className="size-4 text-slate-500" />}
+                      <span className="text-sm font-bold text-slate-900">{formatMonthLabel(month)}</span>
+                      {statusPill(openTxs.length, !stmt, csvDone)}
+                    </div>
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      {txs.length} tx · {monthDocs.length} receipt(s)
+                    </span>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="p-4 space-y-4">
+                      {bankTab === 'statements' ? (
+                        <>
+                          {stmt ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                              <div className="flex items-center gap-2">
+                                <FileText className="size-4 text-blue-700" />
+                                <button
+                                  type="button"
+                                  onClick={() => void openFileInBrowser(stmt.drive_file_id, stmt.filename)}
+                                  className="font-bold text-blue-700 hover:underline flex items-center gap-1"
+                                  title="Click to open uploaded statement"
+                                >
+                                  {stmt.filename || 'Bank Statement PDF'}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-3">
+                                <span className="font-mono text-slate-600">
+                                  Open: {formatMoneyLocale(stmt.opening_balance, stmt.currency)} → Close: {formatMoneyLocale(stmt.closing_balance, stmt.currency)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setStmtToDelete(stmt)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                  title="Delete uploaded statement across Client, Money Tracking, and PaddleOCR"
+                                >
+                                  <Trash2 className="size-3" /> Delete File
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                              <span>
+                                Statement missing for <strong>{formatMonthLabel(month)}</strong>.
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {requestedStmtMonths[`${selectedAccount.id}:${month}`] ? (
+                                  <span className="rounded-lg bg-amber-100 border border-amber-300 px-2.5 py-1 text-[11px] font-bold text-amber-900">
+                                    Requested ✓
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      if (!selectedClientId) return;
+                                      try {
+                                        setBusy(true);
+                                        await requestMissingStatement(selectedClientId, {
+                                          month,
+                                          account_id: selectedAccount.id,
+                                          bank_name: selectedAccount.bank_name,
+                                          iban: selectedAccount.iban,
+                                        });
+                                        setRequestedStmtMonths((prev) => ({
+                                          ...prev,
+                                          [`${selectedAccount.id}:${month}`]: true,
+                                        }));
+                                        showToast(`Requested missing statement for ${formatMonthLabel(month)} from client.`);
+                                        setRefreshKey((k) => k + 1);
+                                      } catch (err) {
+                                        showToast(err instanceof Error ? err.message : 'Could not send request.', true);
+                                      } finally {
+                                        setBusy(false);
+                                      }
+                                    }}
+                                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                                  >
+                                    Request Statement
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    const def = `Please upload the missing bank statement for ${formatMonthLabel(month)} (${selectedAccount.bank_name || 'Bank'} ···· ${(selectedAccount.iban || '').slice(-4)}).`;
+                                    setAskModal({
+                                      title: `Ask client: ${formatMonthLabel(month)} statement`,
+                                      txIds: [],
+                                      statementRequest: {
+                                        month,
+                                        account_id: selectedAccount.id,
+                                        bank_name: selectedAccount.bank_name,
+                                        iban: selectedAccount.iban,
+                                      },
+                                      defaultNote: def,
+                                    });
+                                    setAskNote(def);
+                                  }}
+                                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  Ask client
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                                <tr>
+                                  <th className="px-3 py-2">Date</th>
+                                  <th className="px-3 py-2">Text</th>
+                                  <th className="px-3 py-2 text-right">Amount</th>
+                                  <th className="px-3 py-2">Receipt / Status</th>
+                                  <th className="px-3 py-2 text-right">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {txs.map((tx) => {
+                                  const isOut = Number(tx.amount_out) > 0;
+                                  const amt = isOut ? -Number(tx.amount_out) : Number(tx.amount_in);
+                                  const isOpen = isOut && (tx.status === 'unmatched' || tx.status === 'partial');
+                                  const isRequested = requestedTxIds[tx.id];
+                                  return (
+                                    <tr key={tx.id} className={isOpen ? 'bg-rose-50/50' : ''}>
+                                      <td className="px-3 py-2 font-mono whitespace-nowrap">{tx.date}</td>
+                                      <td className="px-3 py-2 max-w-xs">
+                                        <p className="font-semibold text-slate-900 truncate">{tx.counterparty || tx.description}</p>
+                                        {tx.counterparty && <p className="text-[11px] text-slate-500 truncate">{tx.description}</p>}
+                                      </td>
+                                      <td className={`px-3 py-2 text-right font-mono font-bold whitespace-nowrap ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                        {formatMoneyLocale(amt, tx.currency)}
+                                      </td>
+                                      <td className="px-3 py-2">
+                                        {!isOpen ? (
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                              ✓ {tx.note ? 'Explained' : 'Matched'}
+                                            </span>
+                                            {tx.linked_documents.map((ld) => (
+                                              <button
+                                                key={ld.match_id}
+                                                type="button"
+                                                onClick={() => {
+                                                  setHighlightedDocId(ld.document_id);
+                                                  setBankTab('receipts');
+                                                }}
+                                                className="text-[11px] font-semibold text-blue-700 hover:underline"
+                                              >
+                                                {ld.filename}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 border border-rose-200 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                                            {isRequested ? 'Requested' : tx.status === 'partial' ? 'Amount differs' : 'Receipt missing'}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                                        {isOpen && (
+                                          <div className="inline-flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => void handleRequestReceipts([tx.id])}
+                                              className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                                            >
+                                              Request
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => void handleMarkNoReceiptNeeded(tx)}
+                                              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                                            >
+                                              No receipt needed
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={busy}
+                                              onClick={() => {
+                                                setAskNote(`Please upload or clarify receipt for: ${tx.description} (${formatMoneyLocale(tx.amount_out, tx.currency)})`);
+                                                setAskModal({
+                                                  title: 'Ask Client',
+                                                  txIds: [tx.id],
+                                                  defaultNote: tx.description,
+                                                });
+                                              }}
+                                              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                            >
+                                              Ask client
+                                            </button>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                {txs.length === 0 && (
+                                  <tr>
+                                    <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                                      No transactions found in this statement.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      ) : (
+                        /* RECEIPTS TAB (separated by uploaded file, a_fibu style) */
+                        <div className="space-y-3">
+                          {openTxs.length > 0 && (
+                            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                              <strong>{openTxs.length} transaction(s) still missing receipts:</strong>{' '}
+                              {openTxs.slice(0, 3).map((t) => t.counterparty || t.description).join(', ')}
+                              {openTxs.length > 3 ? ` (+${openTxs.length - 3} more)` : ''}
+                            </div>
+                          )}
+                          {(() => {
+                            const fileGroups = new Map<string, { baseName: string; fileId: string; docs: MoneyDocumentItem[] }>();
+                            for (const doc of monthDocs) {
+                              const baseName = doc.filename.replace(/\s*\(p\.\d+(?:-\d+)?\)$/, '') || doc.filename;
+                              const fileId = doc.file_url.match(/\/api\/files\/([^/]+)\//)?.[1] || '';
+                              const key = fileId || baseName;
+                              if (!fileGroups.has(key)) fileGroups.set(key, { baseName, fileId, docs: [] });
+                              fileGroups.get(key)!.docs.push(doc);
+                            }
+                            if (fileGroups.size === 0) {
+                              return (
+                                <div className="rounded-xl border border-slate-200 bg-white px-3 py-6 text-center text-xs text-slate-500">
+                                  No receipts uploaded for {formatMonthLabel(month)}.
+                                </div>
+                              );
+                            }
+                            return Array.from(fileGroups.entries()).map(([gKey, grp]) => {
+                              const hasHighlighted = Boolean(highlightedDocId && grp.docs.some((d) => d.id === highlightedDocId));
+                              const isFileOpen = expandedReceiptFiles[gKey] ?? hasHighlighted;
+                              const unmatchedInFile = grp.docs.filter((d) => !d.is_linked).length;
+                              return (
+                              <div key={gKey} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 border-b border-slate-200 text-xs">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedReceiptFiles((prev) => ({ ...prev, [gKey]: !isFileOpen }))
+                                      }
+                                      className="inline-flex items-center gap-1.5 text-slate-700 hover:text-slate-950 font-semibold shrink-0"
+                                      title={isFileOpen ? 'Collapse file items' : 'Expand file items'}
+                                    >
+                                      {isFileOpen ? (
+                                        <ChevronDown className="size-4 text-slate-500" />
+                                      ) : (
+                                        <ChevronRight className="size-4 text-slate-500" />
+                                      )}
+                                    </button>
+                                    <FileText className="size-4 shrink-0 text-blue-700" />
+                                    {grp.fileId ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => void openFileInBrowser(grp.fileId, grp.baseName)}
+                                        className="font-bold text-blue-700 hover:underline truncate"
+                                        title="Click to open uploaded file"
+                                      >
+                                        {grp.baseName}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedReceiptFiles((prev) => ({ ...prev, [gKey]: !isFileOpen }))
+                                        }
+                                        className="font-bold text-slate-900 truncate text-left"
+                                      >
+                                        {grp.baseName}
+                                      </button>
+                                    )}
+                                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                      {grp.docs.length} page/item(s)
+                                    </span>
+                                    {unmatchedInFile > 0 ? (
+                                      <span className="rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                        {unmatchedInFile} open
+                                      </span>
+                                    ) : (
+                                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                        ✓ All matched
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedReceiptFiles((prev) => ({ ...prev, [gKey]: !isFileOpen }))
+                                      }
+                                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      {isFileOpen ? 'Close' : 'Open'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDocToDelete(grp.docs[0])}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                      title="Delete entire uploaded file from Client, Money Tracking, and PaddleOCR"
+                                    >
+                                      <Trash2 className="size-3" /> Delete Entire File
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {isFileOpen && (
+                                <div className="divide-y divide-slate-100">
+                                  {grp.docs.map((doc) => {
+                                    const linkedTx = (detail?.transactions || []).find((tx) =>
+                                      tx.linked_documents.some((m) => m.document_id === doc.id),
+                                    );
+                                    const isMatched = doc.is_linked && (!linkedTx || linkedTx.status === 'matched');
+                                    const isHighlighted = highlightedDocId === doc.id;
+                                    const diffTx = linkedTx && linkedTx.status === 'partial' ? linkedTx : null;
+                                    const statusReason = doc.receipt_status && doc.receipt_status !== 'Matched'
+                                      ? doc.receipt_status
+                                      : diffTx
+                                        ? `Amount differs (-${formatMoneyLocale(diffTx.amount_out, diffTx.currency)})`
+                                        : 'No matching transaction';
+
+                                    return (
+                                      <div
+                                        key={doc.id}
+                                        className={`flex flex-wrap items-center gap-3 px-3 py-2.5 text-xs ${
+                                          !isMatched ? 'bg-rose-50/40' : ''
+                                        } ${isHighlighted ? 'ring-2 ring-blue-400 bg-blue-50/50' : ''}`}
+                                      >
+                                        <span className="w-12 shrink-0 font-mono text-slate-600">{formatShortDate(doc.date)}</span>
+                                        <div className="w-40 shrink-0 flex items-center gap-1.5 min-w-0">
+                                          <FileText className="size-3.5 shrink-0 text-slate-400" />
+                                          {grp.fileId ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => void openFileInBrowser(grp.fileId, grp.baseName)}
+                                              className="font-semibold text-blue-700 hover:underline truncate text-left"
+                                              title={doc.filename}
+                                            >
+                                              {doc.filename}
+                                            </button>
+                                          ) : (
+                                            <span className="font-semibold text-slate-900 truncate" title={doc.filename}>{doc.filename}</span>
+                                          )}
+                                        </div>
+
+                                        <div className="flex-1 min-w-[240px]">
+                                          {isMatched ? (
+                                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] font-medium text-emerald-900">
+                                              ✓ {doc.document_type || 'Invoice'} · {doc.vendor || '—'} · -{formatMoneyLocale(doc.amount, doc.currency)}
+                                              {linkedTx
+                                                ? ` · matches transaction ${formatShortDate(linkedTx.date)} · -${formatMoneyLocale(linkedTx.amount_out, linkedTx.currency)}`
+                                                : ' · matched'}
+                                            </div>
+                                          ) : (
+                                            <div className="rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-1.5 text-[11px] font-medium text-rose-900">
+                                              ! {doc.document_type || 'Invoice'} · {doc.vendor || '—'} · -{formatMoneyLocale(doc.amount, doc.currency)} — {statusReason}
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          {!isMatched && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const targetIds = diffTx
+                                                    ? [diffTx.id]
+                                                    : openTxs.length > 0
+                                                      ? [openTxs[0].id]
+                                                      : [];
+                                                  if (targetIds.length === 0) {
+                                                    showToast('No open transaction in this month to attach this query to.', true);
+                                                    return;
+                                                  }
+                                                  setAskModal({
+                                                    title: `Ask client: ${doc.filename}`,
+                                                    txIds: targetIds,
+                                                    defaultNote: `Please clarify or re-upload ${doc.filename} (${doc.vendor || 'receipt'}, ${formatMoneyLocale(doc.amount, doc.currency)}).`,
+                                                  });
+                                                  setAskNote(`Please clarify or re-upload ${doc.filename} (${doc.vendor || 'receipt'}, ${formatMoneyLocale(doc.amount, doc.currency)}).`);
+                                                }}
+                                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                              >
+                                                Ask client
+                                              </button>
+                                              {diffTx && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => void handleMarkNoReceiptNeeded(diffTx)}
+                                                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                                                >
+                                                  Accept difference
+                                                </button>
+                                              )}
+                                            </>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                                )}
+                              </div>
+                            );
+                            });
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* LEVEL 2B: CASH DRILL-DOWN (CASH BOOK | RECEIPTS) */}
+      {selectedClientId && scope === 'cash' && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+            <button
+              type="button"
+              onClick={() => setCashTab('cashbook')}
+              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                cashTab === 'cashbook' ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Cash book
+            </button>
+            <button
+              type="button"
+              onClick={() => setCashTab('receipts')}
+              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                cashTab === 'receipts' ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Receipts ({(detail?.documents || []).filter((d) => d.document_type.toLowerCase().includes('cash')).length})
+            </button>
+          </div>
+
+          {cashMonths.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+              No cash book entries or cash statements recorded yet.
+            </div>
+          ) : (
+            cashMonths.map((month) => {
+              const isExpanded = expandedMonths[`cash:${month}`] ?? cashMonths[0] === month;
+              const stmt = cashStatements.find((s) => s.month === month);
+              const txs = stmt ? txByStatementId.get(stmt.id) || [] : [];
+              const openTxs = txs.filter(
+                (t) => Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
+              );
+              const csvDone = generatedCsvKeys.has(`cash:${month}`);
+              const sourceLabel = stmt?.source === 'manual' ? 'Typed in app' : 'Uploaded & read';
+              const cashDocs = (detail?.documents || []).filter(
+                (d) => d.month === month && d.document_type.toLowerCase().includes('cash'),
+              );
+
+              return (
+                <div key={month} className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedMonths((prev) => ({ ...prev, [`cash:${month}`]: !isExpanded }))}
+                    className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-slate-50/80 hover:bg-slate-100/80 transition text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      {isExpanded ? <ChevronDown className="size-4 text-slate-500" /> : <ChevronRight className="size-4 text-slate-500" />}
+                      <span className="text-sm font-bold text-slate-900">{formatMonthLabel(month)}</span>
+                      <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                        {sourceLabel}
+                      </span>
+                      {statusPill(openTxs.length, !stmt, csvDone)}
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-500">{txs.length} entry(ies)</span>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="p-4 space-y-4">
+                      {cashTab === 'cashbook' ? (
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-3 py-2">K-No.</th>
+                                <th className="px-3 py-2">Date</th>
+                                <th className="px-3 py-2">Text</th>
+                                <th className="px-3 py-2 text-right">Amount</th>
+                                <th className="px-3 py-2">Receipt / Status</th>
+                                <th className="px-3 py-2 text-right">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {txs.map((tx, idx) => {
+                                const isOut = Number(tx.amount_out) > 0;
+                                const amt = isOut ? -Number(tx.amount_out) : Number(tx.amount_in);
+                                const isOpen = isOut && (tx.status === 'unmatched' || tx.status === 'partial');
+                                return (
+                                  <tr key={tx.id} className={isOpen ? 'bg-rose-50/50' : ''}>
+                                    <td className="px-3 py-2 font-mono text-slate-500">K-{String(idx + 1).padStart(3, '0')}</td>
+                                    <td className="px-3 py-2 font-mono whitespace-nowrap">{tx.date}</td>
+                                    <td className="px-3 py-2 font-medium text-slate-900">{tx.description}</td>
+                                    <td className={`px-3 py-2 text-right font-mono font-bold ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                      {formatMoneyLocale(amt, tx.currency)}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      {isOpen ? (
+                                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                                          {requestedTxIds[tx.id] ? 'Requested' : 'Receipt missing'}
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">✓ Matched</span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                      {isOpen && (
+                                        <div className="inline-flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleRequestReceipts([tx.id])}
+                                            className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700"
+                                          >
+                                            Request
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleMarkNoReceiptNeeded(tx)}
+                                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700"
+                                          >
+                                            No receipt needed
+                                          </button>
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-3 py-2">Cash Receipt / Z-Report</th>
+                                <th className="px-3 py-2 text-right">Amount</th>
+                                <th className="px-3 py-2">Status</th>
+                                <th className="px-3 py-2 text-right">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {cashDocs.map((doc) => (
+                                <tr key={doc.id}>
+                                  <td className="px-3 py-2 font-bold text-blue-700">{doc.filename}</td>
+                                  <td className="px-3 py-2 text-right font-mono">{formatMoneyLocale(doc.amount, doc.currency)}</td>
+                                  <td className="px-3 py-2">
+                                    {doc.is_linked ? (
+                                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">✓ Matched</span>
+                                    ) : (
+                                      <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">! Unmatched</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDocToDelete(doc)}
+                                      className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700"
+                                    >
+                                      Remove
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                              {cashDocs.length === 0 && (
+                                <tr>
+                                  <td colSpan={4} className="px-3 py-6 text-center text-slate-500">No cash receipts uploaded.</td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* DELETE BANK ACCOUNT MODAL */}
+      {accountToDelete && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Bank Account?</h4>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will remove <strong>{accountToDelete.bank_name} ···· {(accountToDelete.iban || '').slice(-4)}</strong> and cascade-remove its statements, transactions, alerts, and OCR records across the Client Portal and Money Tracking (Google Drive archive is preserved).
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAccountToDelete(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDeleteAccount()}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Delete Account
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE STATEMENT MODAL */}
+      {stmtToDelete && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Uploaded Statement File?</h4>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will remove <strong>{stmtToDelete.filename}</strong> and all its transactions and alerts from the Client Portal, Money Tracking, and PaddleOCR (Drive archive is preserved).
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setStmtToDelete(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDeleteStatement()}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Delete Statement File
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE RECEIPT MODAL */}
+      {docToDelete && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Entire Uploaded Receipt File?</h4>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will remove <strong>{docToDelete.filename.replace(/\s*\(p\.\d+(?:-\d+)?\)$/, '')}</strong> (all pages) from Money Tracking, Client Portal, and PaddleOCR (Drive archive is preserved).
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDocToDelete(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDeleteDoc()}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Remove Receipt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ASK CLIENT MODAL */}
+      {askModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <MessageSquare className="size-4 text-blue-600" /> {askModal.title}
+              </h4>
+              <button type="button" onClick={() => setAskModal(null)}><X className="size-4 text-slate-400" /></button>
+            </div>
+            <textarea
+              rows={3}
+              value={askNote}
+              onChange={(e) => setAskNote(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:outline-none focus:border-emerald-600"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAskModal(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || !askNote.trim()}
+                onClick={async () => {
+                  const ids = askModal.txIds;
+                  const stmtReq = askModal.statementRequest;
+                  const noteVal = askNote.trim();
+                  setAskModal(null);
+                  if (stmtReq && selectedClientId) {
+                    try {
+                      setBusy(true);
+                      await requestMissingStatement(selectedClientId, { ...stmtReq, note: noteVal });
+                      setRequestedStmtMonths((prev) => ({
+                        ...prev,
+                        [`${stmtReq.account_id || ''}:${stmtReq.month}`]: true,
+                      }));
+                      showToast(`Sent statement request for ${formatMonthLabel(stmtReq.month)} to client app.`);
+                      setRefreshKey((k) => k + 1);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Could not send request.', true);
+                    } finally {
+                      setBusy(false);
+                    }
+                  } else {
+                    await handleRequestReceipts(ids, noteVal);
+                  }
+                }}
+                className="rounded-xl bg-[#13332B] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+              >
+                Send to Client App
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

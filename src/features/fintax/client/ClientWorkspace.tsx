@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, ArrowRight, BarChart3, Building2, Calendar, CalendarClock, CheckCircle2, ChevronDown, CircleAlert, FileSearch, FileText,
+  AlertTriangle, ArrowLeft, ArrowRight, BarChart3, Building2, Calendar, CalendarClock, CheckCircle2, ChevronDown, CircleAlert, FileSearch, FileText,
   FileUp, Folder, FolderOpen, Home, Languages, ListChecks, LockKeyhole, LogOut, Menu, MessageSquareText, MoreHorizontal, Paperclip, Receipt,
   ShieldCheck, Moon, Sun, Upload, UploadCloud, UserRound, Wallet, X, Settings,
 } from 'lucide-react';
@@ -497,8 +497,12 @@ export default function ClientWorkspace({
   const openMessagesCount =
     portalSnapshot.items.filter((it) => it.status === 'Rückfrage').length +
     portalSnapshot.queries.filter((q) => !q.answered).length;
+  const [tabHistory, setTabHistory] = useState<ClientDashboardTab[]>([]);
   const goToDashboardTab = (tab: ClientDashboardTab | 'documents' | 'upload') => {
     const nextTab = tab === 'documents' || tab === 'upload' ? 'months' : tab;
+    if (nextTab !== dashboardTab) {
+      setTabHistory((prev) => [...prev.slice(-19), dashboardTab]);
+    }
     setDashboardTab(nextTab);
     if (nextTab === 'months') setHomeNavigationSignal((signal) => signal + 1);
     setNavigationOpen(false);
@@ -508,6 +512,19 @@ export default function ClientWorkspace({
     }
     if (pageScrollRef.current) {
       pageScrollRef.current.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    }
+  };
+  const handleGoBack = () => {
+    if (tabHistory.length > 0) {
+      const prev = tabHistory[tabHistory.length - 1];
+      setTabHistory((hist) => hist.slice(0, -1));
+      setDashboardTab(prev);
+      if (prev === 'months') setHomeNavigationSignal((signal) => signal + 1);
+      return;
+    }
+    if (dashboardTab !== 'months') {
+      setDashboardTab('months');
+      setHomeNavigationSignal((signal) => signal + 1);
     }
   };
 
@@ -1028,6 +1045,16 @@ export default function ClientWorkspace({
           {/* Compact primary navigation; preferences live in the account drawer. */}
           <header data-scrolled={headerScrolled} className="client-mobile-topbar min-[1025px]:hidden sticky top-0 z-30 mx-2 mt-2 flex min-h-[calc(3.5rem+env(safe-area-inset-top))] items-center justify-between gap-3 rounded-[18px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] px-3 pt-[env(safe-area-inset-top)] shadow-sm min-[640px]:mx-0 min-[640px]:mt-0 min-[640px]:rounded-none min-[640px]:border-x-0 min-[640px]:border-t-0 min-[640px]:shadow-none min-[640px]:px-4">
             <div className="flex min-w-0 items-center gap-2.5 min-[640px]:hidden">
+              {(tabHistory.length > 0 || dashboardTab !== 'months') && (
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  aria-label={t3(lang, 'Go back', 'Zurück', 'رجوع')}
+                  className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-page,#F5F7F6)] text-[var(--portal-ink,#10231C)] hover:bg-[var(--portal-tint,#E4F4EE)] transition"
+                >
+                  <ArrowLeft className="size-4" />
+                </button>
+              )}
               <LocalizedFinTaxLogo language={lang} markOnly />
               <span aria-hidden="true" className="h-8 w-px shrink-0 bg-[var(--portal-line,#E3E9E6)]" />
               <div className="min-w-0">
@@ -1041,6 +1068,17 @@ export default function ClientWorkspace({
               </div>
             </div>
             <div className="hidden min-w-0 items-center gap-2.5 min-[640px]:flex">
+              {(tabHistory.length > 0 || dashboardTab !== 'months') && (
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  aria-label={t3(lang, 'Go back', 'Zurück', 'رجوع')}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-page,#F5F7F6)] px-2.5 text-xs font-semibold text-[var(--portal-ink,#10231C)] hover:bg-[var(--portal-tint,#E4F4EE)] transition"
+                >
+                  <ArrowLeft className="size-3.5" />
+                  <span>{t3(lang, 'Back', 'Zurück', 'رجوع')}</span>
+                </button>
+              )}
               <LocalizedFinTaxLogo language={lang} className="w-32 h-auto shrink-0" />
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--portal-tint,#E4F4EE)] px-2 py-1 text-[11px] font-bold text-[var(--portal-primary,#0E7A5A)]">
                 <span className="size-1.5 rounded-full bg-[var(--portal-primary,#0E7A5A)]" />
@@ -1292,6 +1330,18 @@ export default function ClientWorkspace({
       )}
 
       <main className="client-main client-main-dashboard relative z-10 mx-auto max-w-7xl w-full overflow-x-hidden space-y-3 px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-3 min-[640px]:space-y-4 min-[640px]:px-6 min-[640px]:pb-[calc(6rem+env(safe-area-inset-bottom))] min-[640px]:pt-5 min-[1025px]:px-8 min-[1025px]:pb-10">
+        {(tabHistory.length > 0 || dashboardTab !== 'months') && (
+          <div className="hidden min-[1025px]:flex items-center">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] px-3 py-1.5 text-xs font-semibold text-[var(--portal-ink,#10231C)] hover:bg-[var(--portal-tint,#E4F4EE)] transition shadow-2xs"
+            >
+              <ArrowLeft className="size-3.5" />
+              <span>{t3(lang, 'Back', 'Zurück', 'رجوع')}</span>
+            </button>
+          </div>
+        )}
         <ClientDashboardPage
           activeTab={dashboardTab}
           homeNavigationSignal={homeNavigationSignal}

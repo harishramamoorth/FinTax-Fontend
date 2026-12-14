@@ -7,20 +7,21 @@ import {
   Building2,
   Check,
   Clock3,
+  Download,
+  FileSpreadsheet,
   FileText,
   RefreshCw,
+  Save,
   Search,
   Send,
   UserRound,
 } from 'lucide-react';
 import { Button, Panel } from '@/components/ui/primitives';
-import { driveFileContentUrl } from '@/services/driveFiles';
+import { driveFileContentUrl, fetchWithBackendFallback, getClientAuthToken } from '@/services/driveFiles';
 import { getClientStatusMessage } from '../../../../client/domain/clientMessages';
 import type { ItemWorkflowStatus } from '../../../../client/domain/clientStatus';
 import { PORTAL_ITEM_TYPES } from '../../../../client/domain/itemTypes';
-import {
-  type PortalItem,
-} from '../../../../shared/portalSync';
+import { type PortalItem } from '../../../../shared/portalSync';
 import { subscribeLiveEvents } from '@/services/liveEvents';
 import {
   fetchAdminCompanyDetailsWorkspace,
@@ -78,6 +79,10 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
     address: asString(rawData.address),
     industry: asString(rawData.industry),
     legal_form: asString(rawData.legal_form),
+    tax_number: asString(rawData.tax_number),
+    tax_office: asString(rawData.tax_office),
+    vat_id: asString(rawData.vat_id),
+    iban: asString(rawData.iban),
     situation: rawData.situation === 'switching_adviser'
       ? 'Switching adviser'
       : rawData.situation === 'existing_no_adviser'
@@ -86,10 +91,10 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
           ? 'New business'
           : '',
     has_employees: rawData.has_employees === true ? 'Yes' : rawData.has_employees === false ? 'No' : '',
-    vat_id: asString(rawData.vat_id),
     poa_signed: rawData.poa_signed === true ? 'Signed' : 'Not signed',
     poa_signer_name: asString(rawData.poa_signer_name),
   };
+
   if (Array.isArray(rawData.contacts)) {
     displayData.contacts = rawData.contacts
       .filter(isRecord)
@@ -162,7 +167,7 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
       at: record.created_at,
       actor: companyName,
       toStatus: status,
-      note: record.status === 'draft' ? 'Draft saved' : 'Company details submitted',
+      note: record.status === 'draft' ? 'Draft saved' : 'Company details recorded',
     });
   }
 
@@ -183,9 +188,11 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
       ? queryText
       : hasClientReply
         ? 'Client replied — company details'
-        : record.status === 'draft'
-          ? 'Company details draft'
-          : 'Company details submitted',
+        : asString(rawData.created_by_admin)
+          ? 'Company details (maintained by FinTax)'
+          : record.status === 'draft'
+            ? 'Company details draft'
+            : 'Company details submitted',
     data: displayData,
     files,
     history,
@@ -195,18 +202,6 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
       ? Object.fromEntries(Object.entries(rawData.staff_checklist).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'))
       : {},
   };
-}
-
-function deadlineInfo(due?: string) {
-  if (!due) return { rank: 4, label: 'No deadline', color: 'bg-slate-100 text-slate-600' };
-  const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(due) ? `${due}T23:59:59` : due);
-  if (Number.isNaN(parsed.getTime())) return { rank: 4, label: 'No deadline', color: 'bg-slate-100 text-slate-600' };
-  const hours = Math.ceil((parsed.getTime() - Date.now()) / 3_600_000);
-  if (hours < 0) return { rank: 0, label: `${Math.abs(hours)} h overdue`, color: 'bg-rose-100 text-rose-800' };
-  if (hours <= 24) return { rank: 1, label: `${hours} h left`, color: 'bg-rose-100 text-rose-800' };
-  if (hours <= 72) return { rank: 2, label: `${hours} h left`, color: 'bg-amber-100 text-amber-900' };
-  const days = Math.ceil(hours / 24);
-  return { rank: 3, label: `${days} days left`, color: 'bg-slate-100 text-slate-600' };
 }
 
 function formatReceived(value: string) {
@@ -228,19 +223,12 @@ function isSwitchingAdviser(item: PortalItem) {
 
 function processChecks(item: PortalItem) {
   const checks = [
-    { id: 'submitted-data', label: 'Submitted company details reviewed' },
+    { id: 'submitted-data', label: 'Company details reviewed and verified' },
     { id: 'master-data', label: 'Required master-data fields completed' },
   ];
   if (item.files.length) checks.push({ id: 'documents', label: 'Documents opened and reviewed' });
   if (isSwitchingAdviser(item)) checks.push({ id: 'previous-adviser', label: 'Previous adviser details and consent checked' });
   return checks;
-}
-
-function urgencyBar(item: PortalItem) {
-  const rank = deadlineInfo(item.due).rank;
-  if (rank <= 1) return 'border-rose-500';
-  if (rank === 2) return 'border-amber-500';
-  return 'border-slate-300';
 }
 
 function statusStyle(status: ItemWorkflowStatus) {
@@ -252,49 +240,103 @@ function statusStyle(status: ItemWorkflowStatus) {
   }
 }
 
+interface CompanyFormState {
+  companyName: string;
+  legalForm: string;
+  industry: string;
+  address: string;
+  taxNumber: string;
+  taxOffice: string;
+  vatId: string;
+  iban: string;
+  situation: 'new' | 'existing_no_adviser' | 'switching_adviser';
+  hasEmployees: boolean;
+  contactName: string;
+  contactRole: string;
+  contactPhone: string;
+  contactEmail: string;
+  poaSigned: boolean;
+  poaSignerName: string;
+  previousAdviserFirm: string;
+  previousAdviserContact: string;
+}
+
+function buildCompanyForm(
+  client?: AdminCompanyDirectoryClient | null,
+  existing?: AdminCompanyDetailsRecord | null,
+): CompanyFormState {
+  const d = existing?.data || {};
+  const contacts = Array.isArray(d.contacts) && isRecord(d.contacts[0]) ? d.contacts[0] : {};
+  const handover = isRecord(d.adviser_handover) ? d.adviser_handover : {};
+  return {
+    companyName: asString(d.company_name) || client?.company_name || existing?.company_name || '',
+    legalForm: asString(d.legal_form) || 'GmbH',
+    industry: asString(d.industry) || '',
+    address: asString(d.address) || '',
+    taxNumber: asString(d.tax_number) || '',
+    taxOffice: asString(d.tax_office) || '',
+    vatId: asString(d.vat_id) || '',
+    iban: asString(d.iban) || '',
+    situation: (['new', 'existing_no_adviser', 'switching_adviser'].includes(asString(d.situation))
+      ? asString(d.situation)
+      : 'new') as CompanyFormState['situation'],
+    hasEmployees: Boolean(d.has_employees),
+    contactName: asString(contacts.name) || '',
+    contactRole: asString(contacts.role) || 'Managing Director',
+    contactPhone: asString(contacts.phone) || '',
+    contactEmail: asString(contacts.email) || client?.email || '',
+    poaSigned: Boolean(d.poa_signed),
+    poaSignerName: asString(d.poa_signer_name) || '',
+    previousAdviserFirm: asString(handover.firmName) || '',
+    previousAdviserContact: asString(handover.contact) || '',
+  };
+}
+
 export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: AdminCompanyDetailsPageProps) {
   const [records, setRecords] = useState<AdminCompanyDetailsWorkspace['records']>([]);
   const [clients, setClients] = useState<AdminCompanyDirectoryClient[]>([]);
-  const [selectedId, setSelectedId] = useState('');
   const [selectedClientFolder, setSelectedClientFolder] = useState('');
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('open');
-  const [assigneeFilter, setAssigneeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [queryText, setQueryText] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [collapsedClients, setCollapsedClients] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [savingForm, setSavingForm] = useState(false);
+  const [formState, setFormState] = useState<CompanyFormState>(() => buildCompanyForm());
 
   const items = useMemo(() => records.map(mapCompanyRecord), [records]);
+
   const assigneeOptions = useMemo(
     () => [...new Set([actorName, ...items.map((item) => item.assignee).filter((value): value is string => Boolean(value))])],
     [actorName, items],
   );
-  const selectedRecord = records.find((record) => record.id === selectedId) ?? null;
-  const selectedClient = clients.find((client) => client.client_folder === selectedClientFolder) ?? null;
-  const selectedClientRecords = selectedClient
-    ? records
-      .filter((record) => record.client_folder === selectedClient.client_folder)
-      .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
-    : [];
-  const selectedClientLatestRecord = selectedClientRecords[0] ?? null;
-  const matchingClients = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return clients.filter((client) => !normalized || [
-      client.company_name,
-      client.client_folder,
-      client.username,
-      client.email,
-      client.country,
-    ].some((value) => value.toLowerCase().includes(normalized)));
-  }, [clients, query]);
+
+  const selectedClient = useMemo(
+    () => clients.find((c) => c.client_folder === selectedClientFolder) ?? null,
+    [clients, selectedClientFolder],
+  );
+
+  const clientRecords = useMemo(
+    () =>
+      records
+        .filter((record) => record.client_folder === selectedClientFolder)
+        .sort((left, right) => right.updated_at.localeCompare(left.updated_at)),
+    [records, selectedClientFolder],
+  );
+
+  const activeRecord = clientRecords[0] ?? null;
+  const activeItem = useMemo(
+    () => (activeRecord ? items.find((i) => i.id === activeRecord.id) ?? null : null),
+    [activeRecord, items],
+  );
 
   useEffect(() => {
+    setFormState(buildCompanyForm(selectedClient, activeRecord));
     setQueryText('');
-  }, [selectedId]);
+  }, [selectedClientFolder, selectedClient, activeRecord]);
 
   const refreshItems = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -304,17 +346,15 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
       const workspace = await fetchAdminCompanyDetailsWorkspace();
       const companyRecords = workspace.records.filter((record) => record.record_type === 'company_details');
       setRecords(companyRecords);
-      setSelectedId((current) => companyRecords.some((record) => record.id === current)
-        ? current
-        : companyRecords[0]?.id ?? '');
       setClients(workspace.clients);
-      setSelectedClientFolder((current) => (
-        workspace.clients.some((client) => client.client_folder === current)
-          ? current
-          : ''
-      ));
+      setSelectedClientFolder((current) => {
+        if (current && (workspace.clients.some((c) => c.client_folder === current) || companyRecords.some((r) => r.client_folder === current))) {
+          return current;
+        }
+        return companyRecords[0]?.client_folder || workspace.clients[0]?.client_folder || '';
+      });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not load live company details and clients.');
+      setError(reason instanceof Error ? reason.message : 'Could not load company details.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -335,67 +375,141 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
     };
   }, [refreshItems]);
 
-  const filteredItems = useMemo(() => {
+  const filteredClients = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    return items
-      .filter((item) => {
-        if (statusFilter === 'open' && item.status === 'Erledigt') return false;
-        if (statusFilter !== 'open' && statusFilter !== 'all' && item.status !== statusFilter) return false;
-        if (assigneeFilter !== 'all' && item.assignee !== assigneeFilter) return false;
-        if (!normalized) return true;
-        const clientNameMatches = item.companyName.toLowerCase().includes(normalized);
-        const clientNumberMatches = String(item.kd).startsWith(normalized);
-        return clientNameMatches || clientNumberMatches;
-      })
-      .sort((left, right) => {
-        const urgency = deadlineInfo(left.due).rank - deadlineInfo(right.due).rank;
-        if (urgency !== 0) return urgency;
-        const deadline = (left.due || '9999-12-31').localeCompare(right.due || '9999-12-31');
-        if (deadline !== 0) return deadline;
-        return right.received.localeCompare(left.received);
-      });
-  }, [items, query, statusFilter, assigneeFilter]);
-
-  const clientGroups = useMemo(() => {
-    const groups = new Map<string, PortalItem[]>();
-    filteredItems.forEach((item) => {
-      const key = item.clientKey || String(item.kd);
-      groups.set(key, [...(groups.get(key) ?? []), item]);
+    return clients.filter((client) => {
+      const rec = records.find((r) => r.client_folder === client.client_folder);
+      const item = rec ? items.find((i) => i.id === rec.id) : null;
+      if (statusFilter === 'open' && item?.status === 'Erledigt') return false;
+      if (statusFilter !== 'open' && statusFilter !== 'all' && item?.status !== statusFilter) return false;
+      if (!normalized) return true;
+      return [
+        client.company_name,
+        client.client_folder,
+        client.email,
+        client.country,
+      ].some((value) => value.toLowerCase().includes(normalized));
     });
-    return [...groups.entries()]
-      .map(([key, groupItems]) => ({
-        key,
-        items: groupItems.sort((left, right) => right.received.localeCompare(left.received)),
-        mostUrgent: Math.min(...groupItems.map((item) => deadlineInfo(item.due).rank)),
-      }))
-      .sort((left, right) => left.mostUrgent - right.mostUrgent);
-  }, [filteredItems]);
+  }, [clients, records, items, query, statusFilter]);
 
-  const selectedItem = items.find((item) => item.id === selectedId) ?? null;
-  const checks = selectedItem ? processChecks(selectedItem) : [];
-  const allChecksComplete = Boolean(selectedItem && checks.every((check) => selectedItem.staffChecklist?.[check.id]));
+  const checks = activeItem ? processChecks(activeItem) : [];
+  const allChecksComplete = Boolean(activeItem && checks.every((check) => activeItem.staffChecklist?.[check.id]));
+
+  const handleSaveCompanyForm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedClientFolder || !formState.companyName.trim()) {
+      setError('Company name is required.');
+      return;
+    }
+    setSavingForm(true);
+    setError('');
+    try {
+      const token = getClientAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-user-role': 'admin',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      const now = new Date().toISOString();
+      const payloadData: Record<string, unknown> = {
+        ...(activeRecord?.data || {}),
+        company_name: formState.companyName.trim(),
+        legal_form: formState.legalForm.trim(),
+        industry: formState.industry.trim(),
+        address: formState.address.trim(),
+        tax_number: formState.taxNumber.trim(),
+        tax_office: formState.taxOffice.trim(),
+        vat_id: formState.vatId.trim(),
+        iban: formState.iban.trim(),
+        situation: formState.situation,
+        has_employees: formState.hasEmployees,
+        poa_signed: formState.poaSigned,
+        poa_signer_name: formState.poaSignerName.trim(),
+        created_by_admin: actorName,
+        assignee: activeItem?.assignee || actorName,
+        contacts: formState.contactName.trim()
+          ? [{
+              name: formState.contactName.trim(),
+              role: formState.contactRole.trim(),
+              phone: formState.contactPhone.trim(),
+              email: formState.contactEmail.trim(),
+            }]
+          : [],
+        ...(formState.situation === 'switching_adviser'
+          ? {
+              adviser_handover: {
+                firmName: formState.previousAdviserFirm.trim(),
+                contact: formState.previousAdviserContact.trim(),
+                consent: true,
+              },
+            }
+          : {}),
+      };
+
+      if (activeRecord) {
+        const prevHistory = Array.isArray(activeRecord.data?.history) ? activeRecord.data.history : [];
+        await updateAdminCompanyDetailsRecord(activeRecord.id, {
+          status: activeRecord.status === 'draft' ? 'submitted' : (activeRecord.status as AdminCompanyDetailsStatus),
+          data: {
+            ...payloadData,
+            history: [
+              ...prevHistory,
+              { at: now, actor: actorName, toStatus: activeItem?.status || 'Neu', note: 'Company details updated by FinTax' },
+            ],
+          },
+        });
+      } else {
+        const res = await fetchWithBackendFallback('/api/client/areas/staff/stamm/records', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            client_folder: selectedClientFolder,
+            record_type: 'company_details',
+            status: 'submitted',
+            data: {
+              ...payloadData,
+              history: [
+                { at: now, actor: actorName, toStatus: 'Neu', note: 'Company details entered by FinTax' },
+              ],
+            },
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: 'Could not save company details.' }));
+          throw new Error(err.detail || 'Could not save company details.');
+        }
+      }
+
+      setNotice(`Company details saved for ${formState.companyName.trim()} and synced to the client portal.`);
+      await refreshItems(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Failed to save company details.');
+    } finally {
+      setSavingForm(false);
+    }
+  };
 
   const persistWorkflowUpdate = async (
     nextStatus: ItemWorkflowStatus,
     messageToClient?: string,
     patch?: { assignee?: string; checklist?: Record<string, boolean> },
   ) => {
-    if (!selectedItem || !selectedRecord) return;
+    if (!activeItem || !activeRecord) return;
     setUpdating(true);
     setError('');
     const now = new Date().toISOString();
     const history = [
-      ...selectedItem.history,
+      ...activeItem.history,
       {
         at: now,
         actor: actorName,
-        fromStatus: selectedItem.status,
+        fromStatus: activeItem.status,
         toStatus: nextStatus,
         note: messageToClient || (patch?.assignee !== undefined ? `Assignee changed to ${patch.assignee || 'unassigned'}.` : 'Review checklist updated.'),
       },
     ];
     const data: Record<string, unknown> = {
-      ...selectedRecord.data,
+      ...activeRecord.data,
       history,
       ...(patch?.assignee !== undefined ? { assignee: patch.assignee } : {}),
       ...(patch?.checklist ? { staff_checklist: patch.checklist } : {}),
@@ -407,13 +521,12 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
       return;
     }
     try {
-      await updateAdminCompanyDetailsRecord(selectedItem.id, {
+      await updateAdminCompanyDetailsRecord(activeItem.id, {
         status: backendStatus(nextStatus),
         ...(messageToClient ? { query_text: messageToClient } : {}),
         data,
       });
       setNotice(nextStatus === 'Rückfrage' ? 'Question sent to the client app.' : `Company details updated to ${nextStatus}.`);
-      setError('');
       setQueryText('');
       await refreshItems(true);
     } catch (reason) {
@@ -428,14 +541,14 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   };
 
   const handleAssigneeChange = (assignee: string) => {
-    if (!selectedItem) return;
-    void persistWorkflowUpdate(selectedItem.status, undefined, { assignee });
+    if (!activeItem) return;
+    void persistWorkflowUpdate(activeItem.status, undefined, { assignee });
   };
 
   const handleChecklistChange = (checkId: string, checked: boolean) => {
-    if (!selectedItem) return;
-    const checklist = { ...selectedItem.staffChecklist, [checkId]: checked };
-    void persistWorkflowUpdate(selectedItem.status, undefined, { checklist });
+    if (!activeItem) return;
+    const checklist = { ...activeItem.staffChecklist, [checkId]: checked };
+    void persistWorkflowUpdate(activeItem.status, undefined, { checklist });
   };
 
   const sendQuestion = (event: FormEvent<HTMLFormElement>) => {
@@ -445,257 +558,564 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
     handleStatusChange('Rückfrage', message);
   };
 
-  const matchingStatusCounts = {
-    open: items.filter((item) => item.status !== 'Erledigt').length,
-    all: items.length,
+  const downloadMasterDataCsv = () => {
+    const rows: Array<[string, string]> = [
+      ['Client Folder', selectedClientFolder],
+      ['Company Name', formState.companyName],
+      ['Legal Form', formState.legalForm],
+      ['Industry', formState.industry],
+      ['Business Address', formState.address],
+      ['Tax Number', formState.taxNumber],
+      ['Tax Office', formState.taxOffice],
+      ['VAT ID', formState.vatId],
+      ['IBAN', formState.iban],
+      ['Business Situation', formState.situation],
+      ['Has Employees', formState.hasEmployees ? 'Yes' : 'No'],
+      ['Contact Person', formState.contactName],
+      ['Contact Role', formState.contactRole],
+      ['Contact Phone', formState.contactPhone],
+      ['Contact Email', formState.contactEmail],
+      ['Power of Attorney Signed', formState.poaSigned ? 'Yes' : 'No'],
+      ['POA Signer Name', formState.poaSignerName],
+    ];
+    const csv = '\uFEFF' + rows.map(([k, v]) => `"${k.replace(/"/g, '""')}";"${v.replace(/"/g, '""')}"`).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedClientFolder || 'company'}_Stammdaten.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice('Company master-data CSV downloaded.');
+  };
+
+  const downloadMasterDataSheet = () => {
+    const entries: Array<[string, string]> = [
+      ['Client Folder / No.', selectedClientFolder],
+      ['Company Name', formState.companyName || '—'],
+      ['Legal Form (Rechtsform)', formState.legalForm || '—'],
+      ['Industry (Branche)', formState.industry || '—'],
+      ['Business Address', formState.address || '—'],
+      ['Tax Number (Steuernummer)', formState.taxNumber || '—'],
+      ['Tax Office (Finanzamt)', formState.taxOffice || '—'],
+      ['VAT ID (USt-IdNr.)', formState.vatId || '—'],
+      ['Primary IBAN', formState.iban || '—'],
+      ['Business Situation', formState.situation === 'switching_adviser' ? 'Switching adviser' : formState.situation === 'existing_no_adviser' ? 'Existing company without adviser' : 'New business'],
+      ['Employees', formState.hasEmployees ? 'Yes' : 'No'],
+      ['Contact Person', [formState.contactName, formState.contactRole].filter(Boolean).join(' · ') || '—'],
+      ['Contact Phone / Email', [formState.contactPhone, formState.contactEmail].filter(Boolean).join(' · ') || '—'],
+      ['Power of Attorney (Vollmacht)', formState.poaSigned ? `Signed${formState.poaSignerName ? ` (${formState.poaSignerName})` : ''}` : 'Not signed'],
+    ];
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Stammdatenblatt — ${formState.companyName || selectedClientFolder}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 32px; max-width: 780px; margin: 0 auto; }
+  .hdr { background: #13332B; color: #fff; padding: 20px 24px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .hdr h1 { margin: 0; font-size: 20px; }
+  .hdr p { margin: 4px 0 0; font-size: 12px; opacity: 0.85; }
+  table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; }
+  th { width: 36%; color: #475569; font-weight: 600; background: #f8fafc; }
+  .ft { margin-top: 24px; font-size: 11px; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>Company Master Data (Stammdatenblatt)</h1>
+      <p>${(formState.companyName || selectedClientFolder).replace(/</g, '&lt;')} · ${selectedClientFolder}</p>
+    </div>
+    <div style="font-size:12px;">Exported ${new Date().toLocaleDateString('en-GB')}</div>
+  </div>
+  <table>
+    <tbody>
+      ${entries.map(([k, v]) => `<tr><th>${k.replace(/</g, '&lt;')}</th><td>${v.replace(/</g, '&lt;')}</td></tr>`).join('')}
+    </tbody>
+  </table>
+  <p class="ft">Generated by FinTax Office Portal</p>
+</body>
+</html>`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedClientFolder || 'company'}_Stammdatenblatt.html`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice('Stammdatenblatt downloaded.');
   };
 
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="grid size-9 place-items-center rounded-xl bg-violet-100 text-violet-700"><Building2 className="size-5" /></span>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Company details</h1>
-              <p className="text-xs text-slate-500">App submissions · master data, identity documents, and adviser changes</p>
-            </div>
+        <div className="flex items-center gap-2.5">
+          <span className="grid size-10 place-items-center rounded-xl bg-violet-100 text-violet-700">
+            <Building2 className="size-5" />
+          </span>
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">Company details</h1>
+            <p className="text-xs text-slate-500">
+              View, fill in, or update company master data for any client — synced live with the client app
+            </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
             <span className="size-2 rounded-full bg-emerald-500" />
-            Live client submissions
+            Live synced
           </div>
-          <button type="button" onClick={() => void refreshItems(true)} disabled={refreshing} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />Refresh
+          <button
+            type="button"
+            onClick={() => void refreshItems(true)}
+            disabled={refreshing}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh
           </button>
         </div>
       </header>
 
-      {notice && <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><span>{notice}</span><button type="button" onClick={() => setNotice('')} className="text-xs font-semibold">Dismiss</button></div>}
-      {error && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"><AlertCircle className="mt-0.5 size-4 shrink-0" />{error}</div>}
-      {refreshing && <p role="status" className="text-[11px] text-slate-500">Refreshing client submissions…</p>}
-      {loading && <p role="status" className="rounded-xl border border-slate-200 bg-white px-3 py-4 text-sm text-slate-600">Loading live client submissions…</p>}
-      <p className="rounded-xl border border-slate-200 bg-white/70 px-3 py-2 text-xs text-slate-600">
-        This inbox lists submitted company details. Registered clients without a submission are shown separately in the client directory.
-      </p>
+      {notice && (
+        <div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} className="font-bold">Dismiss</button>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(320px,0.82fr)_minmax(0,1.5fr)]">
-        <Panel className="overflow-hidden p-0">
-          <div className="space-y-3 border-b border-slate-100 p-3">
-            <label className="flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-slate-400 focus-within:border-violet-300 focus-within:ring-2 focus-within:ring-violet-100">
+      <div className="grid gap-4 xl:grid-cols-[minmax(280px,0.72fr)_minmax(0,1.65fr)]">
+        {/* Left Sidebar: Client Selector */}
+        <Panel className="overflow-hidden p-0 h-fit">
+          <div className="space-y-2.5 border-b border-slate-100 p-3">
+            <label className="flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-slate-400 focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-100">
               <Search className="size-4" />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search client name or number" aria-label="Search client name or number" className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400" />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search client name or number"
+                className="min-w-0 flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+              />
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as StatusFilter)} aria-label="Filter by item status" className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs">
-                <option value="open">Open ({matchingStatusCounts.open})</option>
-                <option value="all">All ({matchingStatusCounts.all})</option>
-                {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{status}</option>)}
-              </select>
-              <select value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)} aria-label="Filter by assignee" className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs">
-                <option value="all">All assignees</option>
-                {assigneeOptions.map((assignee) => <option key={assignee} value={assignee}>{assignee}</option>)}
-              </select>
-            </div>
-            <p className="text-[11px] text-slate-500">{filteredItems.length} submission{filteredItems.length === 1 ? '' : 's'} · updates appear automatically</p>
+            <select
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}
+              aria-label="Filter clients"
+              className="min-h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+            >
+              <option value="all">All clients ({clients.length})</option>
+              <option value="open">Open / Needs review</option>
+              {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
           </div>
 
-          <div className="max-h-[70vh] overflow-y-auto p-2">
-            {clientGroups.length === 0 && !loading && <div className="px-3 py-10 text-center text-xs text-slate-500">{items.length ? 'No company details match these filters.' : error ? 'Could not load client submissions. Refresh to try again.' : 'No company details have been submitted by clients yet.'}</div>}
-            <div className="space-y-2">
-              {clientGroups.map((group) => {
-                const collapsed = collapsedClients[group.key] ?? false;
-                const urgentItem = [...group.items].sort((a, b) => deadlineInfo(a.due).rank - deadlineInfo(b.due).rank)[0];
-                const urgency = deadlineInfo(urgentItem?.due);
+          <div className="max-h-[72vh] overflow-y-auto divide-y divide-slate-100">
+            {loading ? (
+              <p className="p-4 text-xs text-slate-500">Loading clients…</p>
+            ) : filteredClients.length === 0 ? (
+              <p className="p-6 text-center text-xs text-slate-500">No clients match your search.</p>
+            ) : (
+              filteredClients.map((client) => {
+                const rec = records.find((r) => r.client_folder === client.client_folder);
+                const item = rec ? items.find((i) => i.id === rec.id) : null;
+                const isSelected = selectedClientFolder === client.client_folder;
                 return (
-                  <section key={group.key} className="overflow-hidden rounded-xl border border-slate-200">
-                    <button type="button" onClick={() => setCollapsedClients((current) => ({ ...current, [group.key]: !collapsed }))} aria-expanded={!collapsed} className="flex min-h-12 w-full items-center justify-between gap-2 bg-slate-50 px-3 text-left">
-                      <span className="min-w-0"><span className="block truncate text-xs font-bold text-slate-900">{group.items[0]?.companyName || 'Client'} · {group.items[0]?.kd ? `KD ${group.items[0].kd}` : group.key}</span><span className="text-[10px] text-slate-500">{group.items.length} submission{group.items.length === 1 ? '' : 's'} · {urgency.label}</span></span>
-                      <span className="grid size-6 shrink-0 place-items-center rounded-md bg-white text-[10px] text-slate-500">{collapsed ? '+' : '−'}</span>
-                    </button>
-                    {!collapsed && <div className="divide-y divide-slate-100">
-                      {group.items.map((item) => {
-                        const deadline = deadlineInfo(item.due);
-                        return (
-                          <button key={item.id} type="button" onClick={() => { setSelectedClientFolder(''); setSelectedId(item.id); }} aria-current={!selectedClientFolder && selectedId === item.id ? 'true' : undefined} className={`w-full border-s-4 px-3 py-3 text-left transition hover:bg-slate-50 ${urgencyBar(item)} ${!selectedClientFolder && selectedId === item.id ? 'bg-violet-50/70' : 'bg-white'}`}>
-                            <span className="flex items-start justify-between gap-2">
-                              <span className="min-w-0">
-                                <span className="block truncate text-[10px] font-semibold text-slate-500">{item.companyName} · Company details</span>
-                                <span className="mt-0.5 block text-xs font-bold text-slate-900">{item.title}</span>
-                              </span>
-                              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold ${deadline.color}`}>{deadline.label}</span>
-                            </span>
-                            <span className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
-                              <span>Received {formatReceived(item.received)}</span>
-                              <span>·</span><span>{item.assignee || 'Unassigned'}</span>
-                              <span className={`rounded-full px-2 py-0.5 font-semibold ${statusStyle(item.status)}`}>{item.status}</span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>}
-                  </section>
-                );
-              })}
-            </div>
-            <section className="mt-4 border-t border-slate-200 pt-3">
-              <div className="mb-2 flex items-center justify-between gap-2 px-1">
-                <h2 className="m-0 text-xs font-bold text-slate-800">Client directory</h2>
-                <span className="text-[10px] text-slate-500">{matchingClients.length} of {clients.length}</span>
-              </div>
-              {matchingClients.length === 0 ? (
-                <p className="m-0 px-2 py-4 text-center text-xs text-slate-500">
-                  {loading ? 'Loading registered clients…' : clients.length ? 'No clients match this search.' : 'No registered clients were returned by the backend.'}
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {matchingClients.map((client) => {
-                    const submissionCount = records.filter((record) => record.client_folder === client.client_folder).length;
-                    const selected = selectedClientFolder === client.client_folder;
-                    return (
-                      <button
-                        key={client.id}
-                        type="button"
-                        onClick={() => setSelectedClientFolder(client.client_folder)}
-                        aria-current={selected ? 'true' : undefined}
-                        className={`w-full rounded-lg border px-3 py-2 text-left transition ${selected ? 'border-violet-200 bg-violet-50' : 'border-transparent hover:border-slate-200 hover:bg-slate-50'}`}
-                      >
-                        <span className="block truncate text-xs font-semibold text-slate-800">{client.company_name}</span>
-                        <span className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
-                          <span>{client.client_folder}</span>
-                          <span>{submissionCount ? `${submissionCount} submission${submissionCount === 1 ? '' : 's'}` : 'No submission yet'}</span>
+                  <button
+                    key={client.id}
+                    type="button"
+                    onClick={() => setSelectedClientFolder(client.client_folder)}
+                    className={`w-full px-3.5 py-3 text-left transition ${
+                      isSelected ? 'bg-violet-50/90 border-s-4 border-violet-600' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold text-slate-900">
+                        {rec?.data?.company_name ? String(rec.data.company_name) : client.company_name}
+                      </span>
+                      {item ? (
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusStyle(item.status)}`}>
+                          {item.status}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                      ) : (
+                        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          Not filled
+                        </span>
+                      )}
+                    </div>
+                    <span className="mt-1 block font-mono text-[10px] text-slate-500">
+                      {client.client_folder}
+                    </span>
+                  </button>
+                );
+              })
+            )}
           </div>
         </Panel>
 
-        <div className="min-w-0">
-          {selectedClient ? (
-            <Panel className="space-y-4 p-4 sm:p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="m-0 text-xs font-semibold uppercase tracking-wide text-slate-500">Registered client account</p>
-                  <h2 className="m-0 mt-1 text-lg font-bold text-slate-900">{selectedClient.company_name}</h2>
-                  <p className="m-0 mt-1 text-xs text-slate-500">{selectedClient.client_folder}</p>
-                </div>
-                <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${selectedClient.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-                  {selectedClient.is_active ? 'Active account' : 'Inactive account'}
-                </span>
-              </div>
-              <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                {[
-                  ['Username', selectedClient.username],
-                  ['Email', selectedClient.email],
-                  ['Country', selectedClient.country],
-                  ['Currency', selectedClient.currency],
-                  ['Account created', formatReceived(selectedClient.created_at)],
-                ].filter(([, value]) => value).map(([label, value]) => (
-                  <div key={label} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-xs">
-                    <dt className="font-medium text-slate-500">{label}</dt>
-                    <dd className="m-0 max-w-[70%] break-words text-right font-semibold text-slate-800">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-700">
-                {selectedClientRecords.length
-                  ? `${selectedClientRecords.length} company-details record${selectedClientRecords.length === 1 ? '' : 's'} from this client.`
-                  : 'No company-details submission has been saved for this client yet. This account is not a submission.'}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button onClick={() => onOpenClient(selectedClient.client_folder)} variant="outline" size="sm">
-                  <ArrowUpRight className="me-1 size-3.5" />Open client workspace
-                </Button>
-                {selectedClientLatestRecord && (
-                  <Button
-                    onClick={() => {
-                      setSelectedClientFolder('');
-                      setStatusFilter('all');
-                      setSelectedId(selectedClientLatestRecord.id);
-                    }}
-                    variant="primary"
-                    size="sm"
-                  >
-                    <FileText className="me-1 size-3.5" />Review latest submission
-                  </Button>
-                )}
-              </div>
-            </Panel>
-          ) : !selectedItem ? (
+        {/* Right Main Area: Always-Visible Editable Company Details Form + Documents & Workflow */}
+        <div className="min-w-0 space-y-4">
+          {!selectedClientFolder ? (
             <Panel className="flex min-h-72 flex-col items-center justify-center p-8 text-center">
-              <FileText className="size-8 text-slate-300" />
-              <p className="mt-3 text-sm font-semibold text-slate-700">Select a client or submission</p>
+              <Building2 className="size-8 text-slate-300" />
+              <p className="mt-3 text-sm font-semibold text-slate-700">Select a client on the left</p>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Choose a client from the directory to view their registered account details, or select a submission to review its submitted data and documents.
+                Choose any client to fill in or edit their company master data directly, review uploaded documents, or download their Stammdatenblatt.
               </p>
             </Panel>
           ) : (
-            <Panel className="space-y-4 p-4 sm:p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <button type="button" onClick={() => onOpenClient(selectedItem.clientKey)} className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700 hover:underline">
-                    {selectedItem.companyName} · {selectedItem.kd ? `KD ${selectedItem.kd}` : selectedItem.clientKey}<ArrowUpRight className="size-3" />
-                  </button>
-                  <h2 className="mt-1 text-base font-bold text-slate-900">{selectedItem.title}</h2>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                    <span>Received: {formatReceived(selectedItem.received)}</span>
-                    <span>Deadline: {selectedItem.due ? formatReceived(selectedItem.due) : 'Not set'} · {deadlineInfo(selectedItem.due).label}</span>
-                    <span className={`rounded-full px-2 py-0.5 font-semibold ${statusStyle(selectedItem.status)}`}>{selectedItem.status}</span>
+            <>
+              {/* Top Action Header */}
+              <Panel className="p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-bold text-slate-900">
+                        {formState.companyName || selectedClient?.company_name || selectedClientFolder}
+                      </h2>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">
+                        {selectedClientFolder}
+                      </span>
+                      {activeItem && (
+                        <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusStyle(activeItem.status)}`}>
+                          {activeItem.status}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {activeRecord
+                        ? `Last updated ${formatReceived(activeRecord.updated_at)} · Shared with client portal`
+                        : 'No submission from client yet — fill in the company details below on behalf of the client'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={downloadMasterDataSheet}>
+                      <Download className="me-1.5 size-3.5" /> Stammdatenblatt
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={downloadMasterDataCsv}>
+                      <FileSpreadsheet className="me-1.5 size-3.5" /> CSV
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => onOpenClient(selectedClientFolder)}>
+                      <ArrowUpRight className="me-1.5 size-3.5" /> Client Workspace
+                    </Button>
                   </div>
                 </div>
-                <label className="flex items-center gap-2 text-[11px] text-slate-500"><UserRound className="size-4" /><span>Assignee</span><select disabled={updating} value={selectedItem.assignee || ''} onChange={(event) => handleAssigneeChange(event.target.value)} className="min-h-8 max-w-40 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800 disabled:opacity-50"><option value="">Unassigned</option>{[...new Set([...assigneeOptions, selectedItem.assignee].filter((value): value is string => Boolean(value)))].map((assignee) => <option key={assignee} value={assignee}>{assignee}</option>)}</select></label>
-              </div>
+              </Panel>
 
-              <section className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Submitted data</h3>
-                {Object.keys(selectedItem.data).length === 0
-                  ? <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No structured data was submitted with this item.</p>
-                  : <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                    {Object.entries(selectedItem.data).map(([key, value]) => <div key={key} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-xs"><dt className="font-medium text-slate-500">{labelForDataKey(key)}</dt><dd className="max-w-[70%] break-words text-right font-semibold text-slate-800">{value === null || value === undefined || value === '' ? '—' : String(value)}</dd></div>)}
-                  </dl>}
-              </section>
+              {/* Direct Company Master-Data Form (Admin OR Client can fill/update) */}
+              <Panel className="p-4 sm:p-5">
+                <form onSubmit={(e) => void handleSaveCompanyForm(e)} className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Company Master Data Form (Stammdaten)</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Changes saved here update the client&apos;s company profile immediately.
+                      </p>
+                    </div>
+                    <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
+                      <Save className="me-1.5 size-3.5" />
+                      {savingForm ? 'Saving…' : 'Save Company Details'}
+                    </Button>
+                  </div>
 
-              <section className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Documents from the app</h3>
-                {selectedItem.files.length === 0
-                  ? <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No files attached to this submission.</p>
-                  : <ul className="flex flex-wrap gap-2">{selectedItem.files.map((file) => <li key={file.id}><a href={file.driveFileId ? driveFileContentUrl(file.driveFileId, false) : undefined} target={file.driveFileId ? '_blank' : undefined} rel={file.driveFileId ? 'noreferrer' : undefined} aria-disabled={!file.driveFileId} className={`inline-flex min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-semibold ${file.driveFileId ? 'border-slate-200 text-slate-700 hover:bg-slate-50' : 'border-slate-100 text-slate-400'}`}><FileText className="size-3.5" />{file.name}{file.driveFileId ? <ArrowUpRight className="size-3" /> : <span className="text-[9px]">No Drive link</span>}</a></li>)}</ul>}
-              </section>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Company Name (Firmenname) *</label>
+                      <input
+                        required
+                        value={formState.companyName}
+                        onChange={(e) => setFormState((p) => ({ ...p, companyName: e.target.value }))}
+                        placeholder="e.g. Muster Gastro GmbH"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
 
-              <section className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Process · {PORTAL_ITEM_TYPES[selectedItem.type]?.en ?? 'Company details'}</h3>
-                <div className="space-y-1.5 rounded-xl border border-slate-200 p-3">
-                  {checks.map((check) => <label key={check.id} className="flex min-h-9 items-center gap-2 text-xs text-slate-700"><input type="checkbox" checked={Boolean(selectedItem.staffChecklist?.[check.id])} disabled={selectedItem.status === 'Erledigt' || updating} onChange={(event) => handleChecklistChange(check.id, event.target.checked)} className="size-4 rounded border-slate-300 text-violet-700 focus:ring-violet-500" />{check.label}</label>)}
-                  {isSwitchingAdviser(selectedItem) && <p className="border-t border-slate-100 pt-2 text-[11px] text-amber-800">Switching adviser: verify the previous adviser’s contact data and the client’s consent to request documents.</p>}
-                </div>
-                <p className="rounded-lg bg-blue-50 px-3 py-2 text-[11px] text-blue-800">Verify the attached files above before completion. Status updates are reflected in the client-facing item preview.</p>
-              </section>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Legal Form (Rechtsform)</label>
+                      <select
+                        value={formState.legalForm}
+                        onChange={(e) => setFormState((p) => ({ ...p, legalForm: e.target.value }))}
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                      >
+                        <option value="Einzelunternehmen">Einzelunternehmen</option>
+                        <option value="GmbH">GmbH</option>
+                        <option value="UG (haftungsbeschränkt)">UG (haftungsbeschränkt)</option>
+                        <option value="GbR">GbR</option>
+                        <option value="OHG">OHG</option>
+                        <option value="KG">KG</option>
+                        <option value="GmbH & Co. KG">GmbH &amp; Co. KG</option>
+                        <option value="Freiberufler">Freiberufler</option>
+                      </select>
+                    </div>
 
-              <section className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">Client status preview</h3>
-                <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5 text-xs leading-5 text-violet-900"><strong>Client sees:</strong> {getClientStatusMessage(selectedItem.type, selectedItem.status, 'en', selectedItem.clientMessage)}</div>
-              </section>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Business Address (Straße, PLZ, Ort)</label>
+                      <input
+                        value={formState.address}
+                        onChange={(e) => setFormState((p) => ({ ...p, address: e.target.value }))}
+                        placeholder="Hauptstraße 1, 63450 Hanau"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
 
-              <section className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">History</h3>
-                <ol className="space-y-2 border-s-2 border-slate-200 ps-3">
-                  {[...selectedItem.history].reverse().map((entry, index) => <li key={`${entry.at}-${index}`} className="relative text-[11px] text-slate-600"><span className="absolute -start-[18px] top-1 size-2 rounded-full bg-emerald-500 ring-2 ring-white" /><span className="font-semibold">{formatReceived(entry.at)} · {entry.actor}</span><span className="block">{entry.fromStatus ? `${entry.fromStatus} → ` : ''}{entry.toStatus}{entry.note ? ` · ${entry.note}` : ''}</span></li>)}
-                </ol>
-              </section>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Industry (Branche)</label>
+                      <input
+                        value={formState.industry}
+                        onChange={(e) => setFormState((p) => ({ ...p, industry: e.target.value }))}
+                        placeholder="Gastronomie, Bau, Handel…"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                {selectedItem.status === 'Neu' && <Button onClick={() => handleStatusChange('In Bearbeitung')} disabled={updating} variant="outline" size="sm"><Clock3 className="me-1 size-3.5" />Start working</Button>}
-                {selectedItem.status !== 'Erledigt' && <Button onClick={() => handleStatusChange('Erledigt')} disabled={!allChecksComplete || updating} variant="primary" size="sm"><Check className="me-1 size-3.5" />Done</Button>}
-                {selectedItem.status !== 'Erledigt' && <form onSubmit={sendQuestion} className="flex min-w-[min(100%,360px)] flex-1 gap-2"><input value={queryText} onChange={(event) => setQueryText(event.target.value)} placeholder="Ask the client a question…" aria-label="Question for the client" className="min-h-9 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs" /><Button type="submit" variant="danger" size="sm" disabled={!queryText.trim() || updating}><Send className="me-1 size-3.5" />Ask client</Button></form>}
-                {!allChecksComplete && selectedItem.status !== 'Erledigt' && <span className="text-[10px] text-slate-500">Complete the process checks before Done.</span>}
-              </div>
-            </Panel>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Tax Number (Steuernummer)</label>
+                      <input
+                        value={formState.taxNumber}
+                        onChange={(e) => setFormState((p) => ({ ...p, taxNumber: e.target.value }))}
+                        placeholder="035 228 61234"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Tax Office (Finanzamt)</label>
+                      <input
+                        value={formState.taxOffice}
+                        onChange={(e) => setFormState((p) => ({ ...p, taxOffice: e.target.value }))}
+                        placeholder="Finanzamt Hanau"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">VAT ID (USt-IdNr.)</label>
+                      <input
+                        value={formState.vatId}
+                        onChange={(e) => setFormState((p) => ({ ...p, vatId: e.target.value }))}
+                        placeholder="DE123456789"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">Primary Business IBAN</label>
+                      <input
+                        value={formState.iban}
+                        onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
+                        placeholder="DE44 5001 0517 5407 3249 31"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Onboarding Situation</label>
+                      <select
+                        value={formState.situation}
+                        onChange={(e) => setFormState((p) => ({ ...p, situation: e.target.value as CompanyFormState['situation'] }))}
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                      >
+                        <option value="new">New business (Neugründung)</option>
+                        <option value="existing_no_adviser">Existing without adviser</option>
+                        <option value="switching_adviser">Switching adviser (Kanzleiwechsel)</option>
+                      </select>
+                    </div>
+
+                    {formState.situation === 'switching_adviser' && (
+                      <>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Previous Tax Adviser</label>
+                          <input
+                            value={formState.previousAdviserFirm}
+                            onChange={(e) => setFormState((p) => ({ ...p, previousAdviserFirm: e.target.value }))}
+                            placeholder="Previous firm name"
+                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block font-semibold text-slate-700 mb-1">Previous Adviser Contact</label>
+                          <input
+                            value={formState.previousAdviserContact}
+                            onChange={(e) => setFormState((p) => ({ ...p, previousAdviserContact: e.target.value }))}
+                            placeholder="Email / phone of previous adviser"
+                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Contact Person</label>
+                      <input
+                        value={formState.contactName}
+                        onChange={(e) => setFormState((p) => ({ ...p, contactName: e.target.value }))}
+                        placeholder="Full name"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Contact Phone</label>
+                      <input
+                        value={formState.contactPhone}
+                        onChange={(e) => setFormState((p) => ({ ...p, contactPhone: e.target.value }))}
+                        placeholder="+49 ..."
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Contact Email</label>
+                      <input
+                        type="email"
+                        value={formState.contactEmail}
+                        onChange={(e) => setFormState((p) => ({ ...p, contactEmail: e.target.value }))}
+                        placeholder="info@company.de"
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-6 border-t border-slate-100 pt-3 text-xs">
+                    <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formState.hasEmployees}
+                        onChange={(e) => setFormState((p) => ({ ...p, hasEmployees: e.target.checked }))}
+                        className="size-4 rounded border-slate-300 text-violet-700"
+                      />
+                      Has employees (Lohnbuchhaltung)
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={formState.poaSigned}
+                        onChange={(e) => setFormState((p) => ({ ...p, poaSigned: e.target.checked }))}
+                        className="size-4 rounded border-slate-300 text-violet-700"
+                      />
+                      Power of attorney (Vollmacht) signed
+                    </label>
+                    {formState.poaSigned && (
+                      <input
+                        value={formState.poaSignerName}
+                        onChange={(e) => setFormState((p) => ({ ...p, poaSignerName: e.target.value }))}
+                        placeholder="Signer name"
+                        className="h-8 rounded-lg border border-slate-200 px-2.5 text-xs"
+                      />
+                    )}
+                  </div>
+                </form>
+              </Panel>
+
+              {/* Documents, Review Checklist & Client Query (shown when a record exists) */}
+              {activeItem && (
+                <Panel className="space-y-4 p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Documents &amp; Verification · {PORTAL_ITEM_TYPES[activeItem.type]?.en ?? 'Company details'}
+                    </h3>
+                    <label className="flex items-center gap-2 text-xs text-slate-600">
+                      <UserRound className="size-3.5" />
+                      <span>Assignee:</span>
+                      <select
+                        disabled={updating}
+                        value={activeItem.assignee || ''}
+                        onChange={(event) => handleAssigneeChange(event.target.value)}
+                        className="min-h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800"
+                      >
+                        <option value="">Unassigned</option>
+                        {[...new Set([...assigneeOptions, activeItem.assignee].filter((v): v is string => Boolean(v)))].map((assignee) => (
+                          <option key={assignee} value={assignee}>{assignee}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Attached Files */}
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Attached Documents</h4>
+                    {activeItem.files.length === 0 ? (
+                      <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No files attached yet.</p>
+                    ) : (
+                      <ul className="flex flex-wrap gap-2">
+                        {activeItem.files.map((file) => (
+                          <li key={file.id}>
+                            <a
+                              href={file.driveFileId ? driveFileContentUrl(file.driveFileId, false) : undefined}
+                              target={file.driveFileId ? '_blank' : undefined}
+                              rel={file.driveFileId ? 'noreferrer' : undefined}
+                              className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Download className="size-3.5 text-blue-600" />
+                              {file.name}
+                              <ArrowUpRight className="size-3" />
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* Checklist */}
+                  <div className="space-y-1.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Staff Checklist</h4>
+                    <div className="space-y-1 rounded-xl border border-slate-200 p-3">
+                      {checks.map((check) => (
+                        <label key={check.id} className="flex min-h-8 items-center gap-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(activeItem.staffChecklist?.[check.id])}
+                            disabled={activeItem.status === 'Erledigt' || updating}
+                            onChange={(event) => handleChecklistChange(check.id, event.target.checked)}
+                            className="size-4 rounded border-slate-300 text-violet-700"
+                          />
+                          {check.label}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+                    <strong>Client sees:</strong> {getClientStatusMessage(activeItem.type, activeItem.status, 'en', activeItem.clientMessage)}
+                  </div>
+
+                  {/* Workflow Actions */}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    {activeItem.status === 'Neu' && (
+                      <Button onClick={() => handleStatusChange('In Bearbeitung')} disabled={updating} variant="outline" size="sm">
+                        <Clock3 className="me-1 size-3.5" /> Start working
+                      </Button>
+                    )}
+                    {activeItem.status !== 'Erledigt' && (
+                      <Button onClick={() => handleStatusChange('Erledigt')} disabled={!allChecksComplete || updating} variant="primary" size="sm">
+                        <Check className="me-1 size-3.5" /> Mark Done
+                      </Button>
+                    )}
+                    {activeItem.status !== 'Erledigt' && (
+                      <form onSubmit={sendQuestion} className="flex min-w-[min(100%,340px)] flex-1 gap-2">
+                        <input
+                          value={queryText}
+                          onChange={(event) => setQueryText(event.target.value)}
+                          placeholder="Ask the client for missing info or documents…"
+                          className="min-h-9 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs"
+                        />
+                        <Button type="submit" variant="danger" size="sm" disabled={!queryText.trim() || updating}>
+                          <Send className="me-1 size-3.5" /> Ask client
+                        </Button>
+                      </form>
+                    )}
+                  </div>
+                </Panel>
+              )}
+            </>
           )}
         </div>
       </div>

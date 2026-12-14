@@ -5,7 +5,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { useSearchParams } from '@/lib/navigation';
 import { createPortal } from 'react-dom';
 import {
-  ArrowDownToLine, ArrowRight, BadgeCheck, Banknote, Building2, CalendarDays,
+  ArrowDownToLine, ArrowLeft, ArrowRight, BadgeCheck, Banknote, Building2, CalendarDays,
   Check, CheckCircle2, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileClock, MoreHorizontal,
   FileSpreadsheet, FileText, FileUp, Filter, LayoutDashboard, Link2, LockKeyhole, Menu, MessageSquareText,
   Plus, Search, Settings2, ShieldCheck, Trash2, Upload, Users, Wallet, X, LogOut,
@@ -138,6 +138,11 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
         const records = await fetchAdminCompanyDetailsRecords();
         setOpenCompanyDetailsCount(records.filter((record) => !['approved', 'done'].includes(record.status)).length);
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('Staff account is inactive or invalid') || msg.includes('Staff authentication is required')) {
+          onSignOut();
+          return;
+        }
         console.warn('Company details count could not be refreshed:', error);
         setOpenCompanyDetailsCount(0);
       }
@@ -153,6 +158,11 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
         const appointments = await fetchAdminCalendarAppointments();
         setTodayAppointmentCount(countTodaysAppointments(appointments, viewer));
       } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('Staff account is inactive or invalid') || msg.includes('Staff authentication is required')) {
+          onSignOut();
+          return;
+        }
         console.warn('Shared calendar count could not be refreshed:', error);
         setTodayAppointmentCount(0);
       }
@@ -522,15 +532,33 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     const assignee = effectiveRoleAssignments.find((assignment) => assignment.id === item.assignedStaffId || assignment.name === item.assignedStaffId)?.name;
     return !query || `${item.name} ${labelFor(item.category)} ${item.fields.counterparty} ${client?.name ?? ''} ${client?.email ?? ''} ${assignee ?? ''}`.toLowerCase().includes(query);
   }), [documents, effectiveRoleAssignments, search]);
+  const [screenHistory, setScreenHistory] = useState<Screen[]>([]);
   const navigateTo = (nextScreen: Screen, tab?: 'monitoring' | 'clients' | 'staff' | 'drive' | 'skr03') => {
+    if (nextScreen !== screen) {
+      setScreenHistory((prev) => [...prev.slice(-19), screen]);
+    }
     if (nextScreen === 'review') setSelectedId(reviewDocuments[0]?.id ?? '');
     if (nextScreen === 'clients') setAdminClientPageTarget(null);
     if (nextScreen === 'admin' && tab && tab !== 'clients') setAdminInitialTab(tab);
     setScreen(nextScreen);
   };
   const openAdminClientPage = (clientId?: string | number) => {
+    if (screen !== 'clients') {
+      setScreenHistory((prev) => [...prev.slice(-19), screen]);
+    }
     setAdminClientPageTarget(clientId == null ? null : String(clientId));
     setScreen('clients');
+  };
+  const handleGoBack = () => {
+    if (screenHistory.length > 0) {
+      const prev = screenHistory[screenHistory.length - 1];
+      setScreenHistory((hist) => hist.slice(0, -1));
+      setScreen(prev);
+      return;
+    }
+    if (screen !== 'overview') {
+      setScreen('overview');
+    }
   };
 
   useLayoutEffect(() => {
@@ -831,6 +859,18 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       <header className={`workspace-topbar sticky top-0 z-20 ${role === 'admin' ? 'border-0 bg-transparent px-2 pt-2 sm:px-4' : 'border-b hairline bg-bg2/95'}`}>
         <div className={`workspace-topbar-card mx-auto flex max-w-[1500px] items-center gap-2 px-3 py-2 sm:gap-3 sm:px-5 sm:py-2.5 ${role === 'admin' ? 'flex-nowrap rounded-[1.4rem] border border-white/90 bg-white/90 shadow-[0_18px_45px_-34px_rgba(30,41,59,.45)] backdrop-blur-xl' : ''}`}>
           <button type="button" className="grid size-10 shrink-0 place-items-center rounded-xl border hairline lg:hidden" aria-label="Open navigation" aria-controls="demo-mobile-navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}><Menu className="size-4" /></button>
+          {(screenHistory.length > 0 || screen !== 'overview') && (
+            <button
+              type="button"
+              onClick={handleGoBack}
+              aria-label="Go back"
+              title="Go back"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border hairline bg-white/80 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+            >
+              <ArrowLeft className="size-3.5" />
+              <span className="hidden sm:inline">Back</span>
+            </button>
+          )}
           <img src={(fintaxLogo as any)?.src || fintaxLogo} alt="FinTax Consulting" className="brand-logo h-auto w-32 shrink-0 object-contain sm:w-36" />
           <div className="workspace-topbar-brand min-w-0 flex-1"><p className="truncate text-sm font-semibold leading-tight">Client operations workspace</p></div>
           {role === 'admin' && <nav aria-label="Quick workspace navigation" className="hidden shrink-0 items-center gap-0.5 rounded-full bg-slate-100/80 p-1 whitespace-nowrap xl:flex">

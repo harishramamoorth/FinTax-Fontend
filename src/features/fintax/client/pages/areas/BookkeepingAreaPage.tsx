@@ -50,6 +50,7 @@ import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { subscribeLiveEvents } from '@/services/liveEvents';
 import StatementUploadWizard from '../../components/StatementUploadWizard';
 
 type SubRoute = 'start' | 'bank' | 'kasse';
@@ -127,6 +128,13 @@ function strVal(v: JsonValue | undefined): string {
   return typeof v === 'string' || typeof v === 'number' ? String(v) : '';
 }
 
+function cleanClientCounterparty(raw: string): string {
+  return (raw || '')
+    .replace(/\b(?:SecureGo\s*plus|IBAN|BIC|BLZ|Konto|Auslandszahlung|REF)\b[\s:]*.*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim() || raw;
+}
+
 export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
 
@@ -142,6 +150,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [moneySummary, setMoneySummary] = useState<ClientMoneySummary | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showArchiveMobile, setShowArchiveMobile] = useState(false);
+  const [showActionRequests, setShowActionRequests] = useState(false);
 
   // Query Reply State
   const [queryReply, setQueryReply] = useState('');
@@ -166,6 +175,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [statementUpload, setStatementUpload] = useState<StatementUploadState | null>(null);
   const [bankNote, setBankNote] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [ibanMismatchAlert, setIbanMismatchAlert] = useState<{
+    expectedIban: string;
+    detectedIban: string;
+    detectedBankName: string;
+    message: string;
+  } | null>(null);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -190,15 +205,29 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   useEffect(() => {
     if (!clientFolderKey) return;
     let active = true;
-    fetchClientMoneySummary(clientFolderKey)
-      .then((res) => {
-        if (active && res) setMoneySummary(res);
-      })
-      .catch(() => {});
+    const refreshSummary = () => {
+      fetchClientMoneySummary(clientFolderKey)
+        .then((res) => {
+          if (active && res) setMoneySummary(res);
+        })
+        .catch(() => {});
+    };
+    refreshSummary();
+    const unsub = subscribeLiveEvents((evt) => {
+      if (
+        evt.type === 'money_tracking_updated' ||
+        evt.type === 'client_area_updated' ||
+        evt.type === 'files_updated'
+      ) {
+        refreshSummary();
+        void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+      }
+    });
     return () => {
       active = false;
+      unsub();
     };
-  }, [clientFolderKey, periodKey, records.length]);
+  }, [clientFolderKey, periodKey, records.length, queryClient]);
 
   // Derive Live Bank Accounts, Period Submissions & Office Queries from Backend Records
   const bankAccounts = useMemo<BankAccountItem[]>(() => {
@@ -254,8 +283,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         return (sIban && sIban === acc.ibanClean) || (acc.moneyAccountId && s.account_id === acc.moneyAccountId);
       });
       const periodStmts = matchingStmts.filter((s) => s.month === periodKey);
+      const nonZeroStmt = matchingStmts.find(
+        (s) => Number(s.total_in) > 0 || Number(s.total_out) > 0 || Number(s.closing_balance) !== 0,
+      );
       const periodStmt = periodStmts[0] || null;
-      const latestStmt = periodStmt || matchingStmts[0] || null;
+      const latestStmt =
+        (periodStmt && (Number(periodStmt.total_in) > 0 || Number(periodStmt.total_out) > 0 || Number(periodStmt.closing_balance) !== 0)
+          ? periodStmt
+          : null) ||
+        nonZeroStmt ||
+        periodStmt ||
+        matchingStmts[0] ||
+        null;
       stats[acc.id] = {
         hasStatement: Boolean(periodStmt),
         receipts: 0,
@@ -373,9 +412,49 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
   // Live "Query from FinTax" banner item (status === 'needs_information')
   const openQueryRecord = useMemo(
-    () => records.find((r) => r.status === 'needs_information') || null,
+    () => records.find((r) => r.status === 'needs_information' && r.record_type !== 'action_request') || null,
     [records],
   );
+
+  // Structured itemized Action Requests from Admin Money Tracking
+  const openActionRequestItems = useMemo(() => {
+    const out: Array<{
+      recordId: string;
+      transaction_id?: string;
+      statement_id?: string;
+      date: string;
+      clean_counterparty: string;
+      amount: string;
+      currency: string;
+      account_label: string;
+      month: string;
+      reason: string;
+      admin_note: string;
+    }> = [];
+    for (const r of records) {
+      if (r.record_type !== 'action_request' || r.status !== 'needs_information') continue;
+      const rdata = (r.data || {}) as Record<string, any>;
+      const adminNote = String(rdata.admin_note || rdata.message || '');
+      const items = Array.isArray(rdata.items) ? rdata.items : [];
+      for (const it of items) {
+        if (!it || it.resolved) continue;
+        out.push({
+          recordId: r.id,
+          transaction_id: it.transaction_id ? String(it.transaction_id) : undefined,
+          statement_id: it.statement_id ? String(it.statement_id) : undefined,
+          date: String(it.date || ''),
+          clean_counterparty: String(it.clean_counterparty || 'Missing document'),
+          amount: String(it.amount || ''),
+          currency: String(it.currency || 'EUR'),
+          account_label: String(it.account_label || ''),
+          month: String(it.month || ''),
+          reason: String(it.reason || 'missing_receipt'),
+          admin_note: adminNote,
+        });
+      }
+    }
+    return out;
+  }, [records]);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -401,6 +480,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
     const bankName = resolveBankName(cleaned);
     let createdId: string | null = null;
+    let createdMoneyAccountId = '';
     try {
       const created = await createRecord.mutateAsync({
         record_type: 'bank_account',
@@ -414,6 +494,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       });
       if (created && typeof created === 'object' && 'id' in created && typeof created.id === 'string') {
         createdId = created.id;
+        const createdData = (created as { data?: { money_account_id?: string } }).data;
+        createdMoneyAccountId = createdData?.money_account_id || '';
       }
     } catch (error) {
       setIbanError(error instanceof Error ? error.message : 'Could not save this bank account.');
@@ -426,8 +508,17 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     setAddOpen(false);
     if (createdId) {
       setSelectedBankAccountId(createdId);
+      setTargetAccountId(createdId);
     }
     notify(t3(lang, `${bankName} ···· ${cleaned.slice(-4)} added.`, `${bankName} hinzugefügt.`, `تمت إضافة ${bankName}.`));
+    if (createdId && pendingDocs.length > 0 && ibanMismatchAlert && ibanMismatchAlert.detectedIban.toUpperCase() === cleaned.toUpperCase()) {
+      setIbanMismatchAlert(null);
+      await uploadPendingDocsToAccount(createdId, {
+        id: createdId,
+        moneyAccountId: createdMoneyAccountId,
+        ibanClean: cleaned,
+      });
+    }
   };
 
   const uploadReceiptsDirectly = async (files: File[]) => {
@@ -494,7 +585,15 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       setUploadStep('format');
       return;
     }
-    void uploadReceiptsDirectly(files);
+    setPendingDocs(
+      files.map((f, idx) => ({
+        id: `doc-${Date.now()}-${idx}`,
+        name: f.name,
+        kind: /kontoauszug|auszug|statement|umsatz|\.csv$/i.test(f.name) ? 'statement' : 'receipt',
+        file: f,
+      })),
+    );
+    setUploadStep('classify');
   };
 
   const handleCameraPagesSelected = (list: FileList | null) => {
@@ -506,8 +605,36 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     if (cameraRef.current) cameraRef.current.value = '';
   };
 
-  const handleConfirmUpload = async () => {
-    if (!targetAccountId || !pendingDocs.length) return;
+  const isActiveUploadedFilename = (name: string, accountIdOverride?: string, ibanOverride?: string) => {
+    const target = name.trim().toLowerCase();
+    if (!target) return false;
+    const activeAccId = accountIdOverride || targetAccountId || selectedBankAccountId || '';
+    const targetAcc = bankAccounts.find((a) => a.id === activeAccId);
+    const activeIban = (ibanOverride || targetAcc?.ibanClean || '').trim().toUpperCase();
+    return (
+      records.some((rec) => {
+        if (rec.record_type === 'action_request') return false;
+        const d = rec.data as Record<string, JsonValue>;
+        if (strVal(d.file_name).trim().toLowerCase() !== target) return false;
+        const recAccId = strVal(d.account_id);
+        return !activeAccId || !recAccId || recAccId === activeAccId;
+      }) ||
+      (moneySummary?.statements ?? []).some((st) => {
+        if (st.filename.trim().toLowerCase() !== target) return false;
+        if (activeIban) {
+          return cleanIban(st.iban || '').toUpperCase() === activeIban;
+        }
+        if (!targetAcc) return true;
+        return cleanIban(st.iban || '') === targetAcc.ibanClean || st.account_id === targetAcc.moneyAccountId;
+      })
+    );
+  };
+
+  const uploadPendingDocsToAccount = async (
+    effectiveAccountId: string,
+    accountOverride?: { id: string; moneyAccountId?: string; ibanClean?: string },
+  ) => {
+    if (!effectiveAccountId || !pendingDocs.length) return;
     const clientFolder = props.clientKey?.trim();
     if (!clientFolder) {
       setUploadError(
@@ -524,6 +651,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     setUploadingFiles(true);
     setUploadError(null);
     try {
+      const targetAcc = accountOverride || bankAccounts.find((a) => a.id === effectiveAccountId) || selectedBankAccount;
       const statementDocs = pendingDocs.filter((doc) => doc.kind === 'statement');
       if (statementDocs.length > 1) {
         throw new Error('Upload one bank statement at a time so each statement can be reconciled correctly.');
@@ -532,9 +660,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         if (!doc.file) {
           throw new Error(`The selected page for "${doc.name}" is unavailable. Please select it again.`);
         }
-        const alreadyExists =
-          docs.some((df) => df.name.toLowerCase() === doc.file!.name.toLowerCase()) ||
-          records.some((rec) => strVal((rec.data as Record<string, JsonValue>).file_name).toLowerCase() === doc.file!.name.toLowerCase());
+        const alreadyExists = isActiveUploadedFilename(doc.file.name);
         if (alreadyExists) {
           throw new Error(
             t3(
@@ -554,14 +680,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             year: periodDate.getFullYear(),
             month: periodDate.getMonth() + 1,
           }),
-          { allowLocalFallback: false, createDemoOcrRecord: false },
+          {
+            allowLocalFallback: false,
+            createDemoOcrRecord: false,
+            accountId: targetAcc?.moneyAccountId || targetAcc?.id,
+            expectedIban: targetAcc?.ibanClean,
+            documentGroup: 'receipt',
+          },
         );
         await createRecord.mutateAsync({
           record_type: 'bookkeeping_submission',
           status: 'submitted',
           data: {
             period: periodKey,
-            account_id: targetAccountId,
+            account_id: effectiveAccountId,
+            money_account_id: targetAcc?.moneyAccountId || '',
+            account_iban: targetAcc?.ibanClean || '',
             document_group: 'receipt',
             file_id: uploaded.id,
             file_name: uploaded.filename,
@@ -574,34 +708,136 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         if (!statementFile) {
           throw new Error(`The selected statement "${statementDocs[0].name}" is unavailable. Please select it again.`);
         }
-        const account = bankAccounts.find((item) => item.id === targetAccountId);
-        setStatementUpload({
-          type: 'bank',
-          accountId: account?.moneyAccountId,
-          iban: account?.ibanClean,
-          bankName: account?.bankName,
-          file: statementFile,
+        const alreadyExists = isActiveUploadedFilename(statementFile.name, effectiveAccountId, targetAcc?.ibanClean);
+        if (alreadyExists) {
+          throw new Error(
+            t3(
+              lang,
+              `Duplicate file blocked: "${statementFile.name}" has already been uploaded.`,
+              `Duplikat blockiert: "${statementFile.name}" wurde bereits hochgeladen.`,
+              `تم حظر الملف المكرر: تم رفع "${statementFile.name}" مسبقاً.`,
+            ),
+          );
+        }
+        const uploadedStmt = await uploadAccountingDriveFile(
+          statementFile,
+          clientFolder,
+          'Accounting',
+          'Bank statements',
+          resolveClientUploadPeriod({
+            year: periodDate.getFullYear(),
+            month: periodDate.getMonth() + 1,
+          }),
+          {
+            allowLocalFallback: false,
+            createDemoOcrRecord: false,
+            accountId: targetAcc?.moneyAccountId || targetAcc?.id,
+            expectedIban: targetAcc?.ibanClean,
+            documentGroup: 'bank_statement',
+          },
+        );
+        await createRecord.mutateAsync({
+          record_type: 'bookkeeping_submission',
+          status: 'submitted',
+          data: {
+            period: periodKey,
+            account_id: effectiveAccountId,
+            money_account_id: targetAcc?.moneyAccountId || '',
+            account_iban: targetAcc?.ibanClean || '',
+            document_group: 'bank_statement',
+            file_id: uploadedStmt.id,
+            file_name: uploadedStmt.filename,
+            drive_path: `FiBu/Bank/${periodKey}/`,
+          },
         });
-        setUploadStep('closed');
-        setPendingDocs([]);
-        setScanFiles([]);
-        setScanPages([]);
-        return;
+        fetchClientMoneySummary(clientFolder)
+          .then((res) => {
+            if (res) setMoneySummary(res);
+          })
+          .catch(() => {});
       }
       setUploadStep('closed');
       setTargetAccountId(null);
+      setSelectedBankAccountId(effectiveAccountId);
       setPendingDocs([]);
       setScanFiles([]);
       setScanPages([]);
-      notify(t3(lang, 'Files classified & saved.', 'Dateien klassifiziert und gespeichert.', 'تم تصنيف الملفات وحفظها.'));
+      const names = pendingDocs.map((d) => d.name).join(', ');
+      notify(
+        t3(
+          lang,
+          `Uploaded ${names || 'files'} to account.`,
+          `${names || 'Dateien'} im Konto gespeichert.`,
+          `تم حفظ ${names || 'الملفات'} في الحساب.`,
+        ),
+      );
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
-      setUploadError(
-        t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
-      );
+      const ibanMatch = reason.match(/IBAN\s+([A-Z]{2}\d{2}[A-Z0-9]{10,30}).*?\(([A-Z]{2}\d{2}[A-Z0-9]{10,30})\)/i);
+      if (ibanMatch) {
+        const detIban = ibanMatch[1].toUpperCase();
+        const expIban = ibanMatch[2].toUpperCase();
+        const detBank = detectBankFromIban(detIban)?.bank || '';
+        const existingMatch = bankAccounts.find((a) => a.ibanClean.toUpperCase() === detIban);
+        if (existingMatch && !accountOverride) {
+          setSelectedBankAccountId(existingMatch.id);
+          setTargetAccountId(existingMatch.id);
+          setIbanMismatchAlert(null);
+          notify(
+            t3(
+              lang,
+              `You already have this account (${existingMatch.bankName} ···· ${existingMatch.last4}). Placing your uploaded statement in that account now.`,
+              `Sie haben dieses Konto bereits (${existingMatch.bankName} ···· ${existingMatch.last4}). Der Auszug wird direkt in dieses Konto hochgeladen.`,
+              `لديك هذا الحساب بالفعل (${existingMatch.bankName} ···· ${existingMatch.last4}). يتم الآن وضع الكشف في هذا الحساب.`,
+            ),
+          );
+          await uploadPendingDocsToAccount(existingMatch.id, existingMatch);
+          return;
+        }
+        setUploadStep('closed');
+        if (existingMatch) {
+          setSelectedBankAccountId(existingMatch.id);
+          setIbanMismatchAlert({
+            detectedIban: detIban,
+            expectedIban: expIban,
+            detectedBankName: detBank,
+            message: `${reason} Switched to ${existingMatch.bankName} (···· ${existingMatch.last4}).`,
+          });
+        } else {
+          const cc = detIban.slice(0, 2);
+          setIbanMismatchAlert({
+            detectedIban: detIban,
+            expectedIban: expIban,
+            detectedBankName: detBank,
+            message: reason,
+          });
+          setIbanCountry(IBAN_LENGTH_MAP[cc] ? cc : 'DE');
+          setIbanInput(formatIbanGroups(detIban, cc));
+          setLabelInput(detBank || '');
+          setIbanError(
+            t3(
+              lang,
+              `This statement belongs to IBAN ${detIban}, not ${expIban}. Create this account to upload it.`,
+              `Dieser Auszug gehört zu IBAN ${detIban}, nicht ${expIban}. Konto anlegen, um hochzuladen.`,
+              `هذا الكشف يخص الآيبان ${detIban} وليس ${expIban}. أنشئ الحساب للرفع.`,
+            ),
+          );
+          setAddTab('iban');
+          setAddOpen(true);
+        }
+      } else {
+        setUploadError(
+          t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
+        );
+      }
     } finally {
       setUploadingFiles(false);
     }
+  };
+
+  const handleConfirmUpload = async () => {
+    if (!targetAccountId) return;
+    await uploadPendingDocsToAccount(targetAccountId);
   };
 
   const handleSendBankMonth = async () => {
@@ -678,10 +914,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       return;
     }
 
-    const alreadyUploaded =
-      docs.some((df) => df.name.toLowerCase() === file.name.toLowerCase()) ||
-      records.some((rec) => strVal((rec.data as Record<string, JsonValue>).file_name).toLowerCase() === file.name.toLowerCase()) ||
-      (moneySummary?.statements ?? []).some((st) => st.filename.toLowerCase() === file.name.toLowerCase());
+    const alreadyUploaded = isActiveUploadedFilename(file.name);
     if (alreadyUploaded) {
       const msg = t3(
         lang,
@@ -716,9 +949,104 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       if (!saved) throw new Error('The file uploaded but its bookkeeping record could not be saved.');
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
-      setUploadError(
-        t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
-      );
+      const ibanMatch = reason.match(/IBAN\s+([A-Z]{2}\d{2}[A-Z0-9]{10,30}).*?\(([A-Z]{2}\d{2}[A-Z0-9]{10,30})\)/i);
+      if (ibanMatch) {
+        const detIban = ibanMatch[1].toUpperCase();
+        const expIban = ibanMatch[2].toUpperCase();
+        const detBank = detectBankFromIban(detIban)?.bank || '';
+        const existingMatch = bankAccounts.find((a) => a.ibanClean.toUpperCase() === detIban);
+        setUploadStep('closed');
+        if (existingMatch) {
+          setSelectedBankAccountId(existingMatch.id);
+          setTargetAccountId(existingMatch.id);
+          setIbanMismatchAlert(null);
+          if (isActiveUploadedFilename(file.name, existingMatch.id, existingMatch.ibanClean)) {
+            const dupMsg = t3(
+              lang,
+              `Duplicate file blocked: "${file.name}" is already uploaded in ${existingMatch.bankName} (···· ${existingMatch.last4}).`,
+              `Duplikat blockiert: "${file.name}" ist bereits in ${existingMatch.bankName} (···· ${existingMatch.last4}) hochgeladen.`,
+              `تم حظر الملف المكرر: "${file.name}" مرفوع بالفعل في ${existingMatch.bankName}.`,
+            );
+            setUploadError(dupMsg);
+            notify(dupMsg);
+            return;
+          }
+          notify(
+            t3(
+              lang,
+              `You already have this account (${existingMatch.bankName} ···· ${existingMatch.last4}). Placing your uploaded statement in that account now.`,
+              `Sie haben dieses Konto bereits (${existingMatch.bankName} ···· ${existingMatch.last4}). Der Auszug wird direkt in dieses Konto hochgeladen.`,
+              `لديك هذا الحساب بالفعل (${existingMatch.bankName} ···· ${existingMatch.last4}). يتم الآن وضع الكشف في هذا الحساب.`,
+            ),
+          );
+          const uploadedStmt = await uploadAccountingDriveFile(
+            file,
+            clientFolder,
+            'Accounting',
+            'Bank statements',
+            resolveClientUploadPeriod({
+              year: periodDate.getFullYear(),
+              month: periodDate.getMonth() + 1,
+            }),
+            {
+              allowLocalFallback: false,
+              createDemoOcrRecord: false,
+              accountId: existingMatch.moneyAccountId || existingMatch.id,
+              expectedIban: existingMatch.ibanClean,
+              documentGroup: 'bank_statement',
+            },
+          );
+          await createRecord.mutateAsync({
+            record_type: 'bookkeeping_submission',
+            status: 'submitted',
+            data: {
+              period: periodKey,
+              account_id: existingMatch.id,
+              money_account_id: existingMatch.moneyAccountId || '',
+              account_iban: existingMatch.ibanClean || '',
+              document_group: 'bank_statement',
+              file_id: uploadedStmt.id,
+              file_name: uploadedStmt.filename,
+              drive_path: `FiBu/Bank/${periodKey}/`,
+            },
+          });
+          notify(
+            t3(
+              lang,
+              `Uploaded ${file.name} to ${existingMatch.bankName} (···· ${existingMatch.last4}).`,
+              `${file.name} in ${existingMatch.bankName} (···· ${existingMatch.last4}) gespeichert.`,
+              `تم رفع ${file.name} في ${existingMatch.bankName}.`,
+            ),
+          );
+          return;
+        } else {
+          setPendingDocs([{ id: `stmt-${Date.now()}`, name: file.name, kind: 'statement', file }]);
+          const cc = detIban.slice(0, 2);
+          setIbanMismatchAlert({
+            detectedIban: detIban,
+            expectedIban: expIban,
+            detectedBankName: detBank,
+            message: reason,
+          });
+          setIbanCountry(IBAN_LENGTH_MAP[cc] ? cc : 'DE');
+          setIbanInput(formatIbanGroups(detIban, cc));
+          setLabelInput(detBank || '');
+          setIbanError(
+            t3(
+              lang,
+              `This statement belongs to IBAN ${detIban}, not ${expIban}. Create this account to upload it.`,
+              `Dieser Auszug gehört zu IBAN ${detIban}, nicht ${expIban}. Konto anlegen, um hochzuladen.`,
+              `هذا الكشف يخص الآيبان ${detIban} وليس ${expIban}. أنشئ الحساب للرفع.`,
+            ),
+          );
+          setAddTab('iban');
+          setAddOpen(true);
+        }
+      } else {
+        setUploadError(
+          t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
+        );
+      }
     } finally {
       setUploadingFiles(false);
     }
@@ -782,6 +1110,89 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
           {/* LEFT 7 COLUMNS: ACTIVE WORKFLOW */}
           <div className="lg:col-span-7 space-y-4">
+            {openActionRequestItems.length > 0 && (
+              <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 shadow-2xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-extrabold text-amber-950">
+                      {t3(
+                        lang,
+                        `Action Required from Tax Office (${openActionRequestItems.length})`,
+                        `Handlungsbedarf vom Steuerbüro (${openActionRequestItems.length})`,
+                        `إجراء مطلوب من مكتب الضرائب (${openActionRequestItems.length})`,
+                      )}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-amber-900">
+                      {openActionRequestItems[0]?.admin_note &&
+                      !openActionRequestItems[0].admin_note.startsWith('Missing documents requested for:')
+                        ? openActionRequestItems[0].admin_note
+                        : t3(
+                            lang,
+                            'Please upload the missing receipts or invoices for the requested payments.',
+                            'Bitte laden Sie die fehlenden Belege oder Rechnungen für die angeforderten Zahlungen hoch.',
+                            'يرجى رفع الإيصالات أو الفواتير المفقودة للمدفوعات المطلوبة.',
+                          )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowActionRequests((prev) => !prev)}
+                    className="shrink-0 rounded-xl border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100 transition"
+                  >
+                    {showActionRequests
+                      ? t3(lang, 'Hide', 'Ausblenden', 'إخفاء')
+                      : t3(lang, `Review (${openActionRequestItems.length})`, `Prüfen (${openActionRequestItems.length})`, `مراجعة (${openActionRequestItems.length})`)}
+                  </button>
+                </div>
+
+                {showActionRequests && (
+                <div className="max-h-72 overflow-y-auto divide-y divide-amber-200/80 rounded-xl border border-amber-200 bg-white">
+                  {openActionRequestItems.map((item, idx) => (
+                    <div key={`${item.recordId}-${item.transaction_id || item.statement_id || idx}`} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-slate-900 truncate">{cleanClientCounterparty(item.clean_counterparty)}</p>
+                        <p className="text-[11px] text-slate-500 font-mono truncate">
+                          {item.date || item.month || '—'} · {item.account_label || 'Account'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        {item.amount && item.amount !== '0.00' && (
+                          <span className="font-mono font-bold text-rose-700">
+                            {formatMoneyLocale(item.amount, item.currency)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (/^\d{4}-\d{2}$/.test(item.month)) {
+                              const [yy, mm] = item.month.split('-').map(Number);
+                              setPeriodDate(new Date(yy, mm - 1, 1));
+                            }
+                            const last4Match = item.account_label.match(/(\d{4})$/);
+                            const matchedAcc =
+                              (last4Match && bankAccounts.find((a) => a.last4 === last4Match[1])) ||
+                              bankAccounts[0] ||
+                              null;
+                            const isCash = item.account_label.toLowerCase().includes('cash') || item.account_label.toLowerCase().includes('kasse');
+                            if (isCash) {
+                              setRoute('kasse');
+                            } else {
+                              if (matchedAcc) setSelectedBankAccountId(matchedAcc.id);
+                              setRoute('bank');
+                            }
+                            setUploadStep('source');
+                          }}
+                          className="rounded-xl bg-[#13332B] px-3 py-1.5 text-[11px] font-bold text-white hover:opacity-90"
+                        >
+                          {t3(lang, 'Upload Proof', 'Beleg hochladen', 'رفع الإثبات')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                )}
+              </div>
+            )}
             {/* ==================== ROUTE: #start ==================== */}
             {route === 'start' && (
               <>
@@ -1020,6 +1431,62 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             {/* ==================== ROUTE: #bank ==================== */}
             {route === 'bank' && (
               <div className="space-y-4">
+                {ibanMismatchAlert && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-2xs space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-amber-950">
+                          {t3(lang, 'Statement IBAN does not match this account', 'IBAN des Kontoauszugs stimmt nicht überein', 'رقم الآيبان غير مطابق للحساب المحدد')}
+                        </p>
+                        <p className="mt-1 text-xs text-amber-900">{ibanMismatchAlert.message}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIbanMismatchAlert(null)}
+                        className="text-amber-700 hover:text-amber-950"
+                      >
+                        <X className="size-4" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(() => {
+                        const existingMatch = bankAccounts.find(
+                          (a) => a.ibanClean.toUpperCase() === ibanMismatchAlert.detectedIban,
+                        );
+                        if (existingMatch) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedBankAccountId(existingMatch.id);
+                                setIbanMismatchAlert(null);
+                              }}
+                              className="rounded-xl bg-[#13332B] px-3 py-1.5 text-xs font-bold text-white hover:opacity-90"
+                            >
+                              Switch to Account ({ibanMismatchAlert.detectedIban})
+                            </button>
+                          );
+                        }
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cc = ibanMismatchAlert.detectedIban.slice(0, 2);
+                              setIbanCountry(IBAN_LENGTH_MAP[cc] ? cc : 'DE');
+                              setIbanInput(formatIbanGroups(ibanMismatchAlert.detectedIban, cc));
+                              setLabelInput(ibanMismatchAlert.detectedBankName || '');
+                              setAddTab('iban');
+                              setAddOpen(true);
+                            }}
+                            className="rounded-xl bg-[#13332B] px-3 py-1.5 text-xs font-bold text-white hover:opacity-90"
+                          >
+                            Create Bank Account ({ibanMismatchAlert.detectedIban})
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
                 {selectedBankAccount ? (
                   <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1073,13 +1540,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         (sum, stmt) => sum + (Number.parseFloat(stmt.total_out || '0') || 0),
                         0,
                       );
-                      const accountMoneyStmts = (moneySummary?.statements ?? []).filter((s) => {
+                      const rawAccountMoneyStmts = (moneySummary?.statements ?? []).filter((s) => {
                         if (s.type !== 'bank') return false;
                         const sIban = cleanIban(s.iban || '');
                         return (
                           (sIban && sIban === selectedBankAccount.ibanClean) ||
                           (selectedBankAccount.moneyAccountId && s.account_id === selectedBankAccount.moneyAccountId)
                         );
+                      });
+                      const seenStmtKeys = new Set<string>();
+                      const accountMoneyStmts = rawAccountMoneyStmts.filter((s) => {
+                        const key = `${(s.filename || '').trim().toLowerCase()}|${s.month || ''}`;
+                        if (seenStmtKeys.has(key)) return false;
+                        seenStmtKeys.add(key);
+                        return true;
                       });
                       const accRecords = periodRecords.filter(
                         (r) => strVal((r.data as Record<string, JsonValue>).account_id) === selectedBankAccount.id,
@@ -1147,87 +1621,50 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             </div>
                           )}
 
-                          {/* Plain-English 2-Card Upload Guide for Clients */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 flex flex-col justify-between gap-3">
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-extrabold text-indigo-950">
-                                    {t3(lang, '1. Monthly Bank Statement', '1. Monatlicher Kontoauszug', '1. كشف الحساب الشهري')}
+                          {/* Unified Upload Button (Source Sheet: Camera / Gallery / File -> Auto-classify Statement or Receipt) */}
+                          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 flex flex-wrap items-center justify-between gap-3">
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-extrabold text-indigo-950">
+                                  {t3(lang, 'Upload statements & receipts', 'Kontoauszüge & Belege hochladen', 'رفع كشوف الحساب والإيصالات')}
+                                </span>
+                                {st.hasStatement ? (
+                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    {t3(lang, 'Statement ✓', 'Kontoauszug ✓', 'الكشف ✓')}
                                   </span>
-                                  {st.hasStatement ? (
-                                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                      {t3(lang, 'Uploaded ✓', 'Vorhanden ✓', 'تم الرفع ✓')}
-                                    </span>
-                                  ) : (
-                                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                      {t3(lang, 'Needed once/month', '1× pro Monat', 'مطلوب شهرياً')}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] leading-relaxed text-slate-600">
-                                  {t3(
-                                    lang,
-                                    'Download the monthly PDF or CSV summary from your bank app (shows opening & closing balance).',
-                                    'Laden Sie die monatliche PDF- oder CSV-Übersicht aus Ihrer Bank-App hoch (mit Anfangs- & Endsaldo).',
-                                    'قم برفع ملخص كشف الحساب الشهري (PDF أو CSV) من تطبيق البنك.',
-                                  )}
-                                </p>
+                                ) : (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                    {t3(lang, 'Statement missing', 'Kontoauszug fehlt', 'الكشف مفقود')}
+                                  </span>
+                                )}
+                                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                  {t3(lang, 'Receipts:', 'Belege:', 'الإيصالات:')} {st.receipts}
+                                </span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTargetAccountId(selectedBankAccount.id);
-                                  setUploadError(null);
-                                  setStatementUpload({
-                                    type: 'bank',
-                                    accountId: selectedBankAccount.moneyAccountId,
-                                    iban: selectedBankAccount.ibanClean,
-                                    bankName: selectedBankAccount.bankName,
-                                  });
-                                }}
-                                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs"
-                              >
-                                <FileSpreadsheet className="size-3.5" />
-                                <span>{t3(lang, 'Upload Bank Statement', 'Kontoauszug hochladen', 'رفع كشف الحساب')}</span>
-                              </button>
+                              <p className="text-[11px] leading-relaxed text-slate-600">
+                                {t3(
+                                  lang,
+                                  'Upload via Camera, Gallery, or File (PDF/CSV). Statements and receipts are classified automatically for you to confirm.',
+                                  'Per Kamera, Galerie oder Datei (PDF/CSV) hochladen. Kontoauszüge und Belege werden automatisch erkannt.',
+                                  'ارفع عبر الكاميرا أو المعرض أو ملف (PDF/CSV). يتم تصنيف كشوف الحساب والإيصالات تلقائياً.',
+                                )}
+                              </p>
                             </div>
-
-                            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3">
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-extrabold text-slate-900">
-                                    {t3(lang, '2. Bills & Receipts', '2. Rechnungen & Belege', '2. الفواتير والإيصالات')}
-                                  </span>
-                                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                                    {st.receipts} {t3(lang, 'uploaded', 'hochgeladen', 'مرفوع')}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] leading-relaxed text-slate-600">
-                                  {t3(
-                                    lang,
-                                    'Upload photos or PDFs of invoices, bills, and receipts paid from this bank account.',
-                                    'Laden Sie Fotos oder PDFs von Rechnungen und Belegen hoch, die von diesem Konto bezahlt wurden.',
-                                    'قم برفع صور أو ملفات PDF للفواتير والإيصالات المدفوعة من هذا الحساب.',
-                                  )}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTargetAccountId(selectedBankAccount.id);
-                                  setScanPages([]);
-                                  setScanFiles([]);
-                                  setPendingDocs([]);
-                                  setUploadError(null);
-                                  setUploadStep('source');
-                                }}
-                                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-bold text-slate-800 shadow-xs"
-                              >
-                                <Receipt className="size-3.5 text-indigo-600" />
-                                <span>{t3(lang, 'Add Receipt / Bill', 'Beleg / Rechnung hinzufügen', 'إضافة إيصال / فاتورة')}</span>
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTargetAccountId(selectedBankAccount.id);
+                                setScanPages([]);
+                                setScanFiles([]);
+                                setPendingDocs([]);
+                                setUploadError(null);
+                                setUploadStep('source');
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs shrink-0"
+                            >
+                              <Upload className="size-4" />
+                              <span>{t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
+                            </button>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1489,6 +1926,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTargetAccountId(acc.id);
+                                  setScanPages([]);
+                                  setScanFiles([]);
+                                  setPendingDocs([]);
+                                  setUploadError(null);
+                                  setUploadStep('source');
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3 py-2 text-xs font-bold text-white shadow-2xs"
+                              >
+                                <Upload className="size-3.5" />
+                                <span>{t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
+                              </button>
                               <span className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700">
                                 <span>{t3(lang, 'Open', 'Öffnen', 'فتح')}</span>
                                 <ChevronRight className="size-3.5" />
@@ -1982,21 +2435,49 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               <AreaDocumentPage
                 {...props}
                 subFilter={route === 'bank' ? 'bank' : route === 'kasse' ? 'cash' : undefined}
+                onSelectActionDocument={(doc) => {
+                  const isCash = `${doc.category || ''} ${doc.name || ''} ${doc.note || ''}`
+                    .toLowerCase()
+                    .match(/\b(cash|kasse|z-report)\b/);
+                  if (isCash) {
+                    setRoute('kasse');
+                    setCashMode('paper');
+                    setUploadStep('source');
+                  } else {
+                    const matchedAcc =
+                      bankAccounts.find((acc) =>
+                        `${doc.name || ''} ${doc.note || ''}`.toLowerCase().includes(acc.last4.toLowerCase()),
+                      ) || bankAccounts[0] || null;
+                    if (matchedAcc) setSelectedBankAccountId(matchedAcc.id);
+                    setRoute('bank');
+                    setUploadStep('source');
+                  }
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 documents={
                   route === 'bank'
                     ? selectedBankAccount
-                      ? bankDocs.filter((doc) =>
-                          `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`
-                            .toLowerCase()
-                            .includes(selectedBankAccount.last4.toLowerCase()),
-                        )
-                      : bankDocs.filter((doc) =>
-                          bankAccounts.some((acc) =>
-                            `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`
-                              .toLowerCase()
-                              .includes(acc.last4.toLowerCase()),
-                          ),
-                        )
+                      ? (() => {
+                          const accFileIds = new Set(
+                            records
+                              .filter(
+                                (r) =>
+                                  r.record_type === 'bookkeeping_submission' &&
+                                  strVal((r.data as Record<string, JsonValue>).account_id) === selectedBankAccount.id,
+                              )
+                              .map((r) => strVal((r.data as Record<string, JsonValue>).file_id))
+                              .filter(Boolean),
+                          );
+                          return bankDocs.filter(
+                            (doc) =>
+                              accFileIds.has(doc.id) ||
+                              (bankAccounts.length === 1 && !doc.isDeleted) ||
+                              `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`
+                                .toLowerCase()
+                                .includes(selectedBankAccount.last4.toLowerCase()),
+                          );
+                        })()
+                      : bankDocs
                     : route === 'kasse'
                       ? cashDocs
                       : props.documents

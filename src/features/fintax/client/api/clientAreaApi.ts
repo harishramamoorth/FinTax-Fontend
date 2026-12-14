@@ -47,7 +47,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let detail = `Request failed (${response.status}).`;
     try {
       const body = await response.json() as { detail?: unknown };
-      if (typeof body.detail === 'string') detail = body.detail;
+      if (typeof body.detail === 'string') {
+        detail = body.detail;
+      } else if (body.detail && typeof body.detail === 'object' && 'message' in body.detail && typeof (body.detail as { message?: unknown }).message === 'string') {
+        detail = (body.detail as { message: string }).message;
+      }
     } catch {
       // Keep the HTTP status message when the server does not return JSON.
     }

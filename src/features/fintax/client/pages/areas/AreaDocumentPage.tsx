@@ -16,6 +16,7 @@ export interface AreaDocumentPageProps {
   documents: DemoDocument[];
   description: string;
   subFilter?: 'bank' | 'cash';
+  onSelectActionDocument?: (document: DemoDocument) => void;
 }
 
 /* ---------- constants: created once, not on every filter call ---------- */
@@ -80,7 +81,7 @@ const DocumentRow = memo(function DocumentRow({ document, dateLabel, lang }: Doc
 
 /* ---------- page ---------- */
 
-export default function AreaDocumentPage({ area, lang, documents, description, subFilter }: AreaDocumentPageProps) {
+export default function AreaDocumentPage({ area, lang, documents, description, subFilter, onSelectActionDocument }: AreaDocumentPageProps) {
   const { areaDocuments, attentionDocuments } = useMemo(() => {
     const matches = AREA_MATCHERS[area];
     const list = documents.filter((d) => !d.sample && !d.isDeleted && matches(d));
@@ -105,8 +106,9 @@ export default function AreaDocumentPage({ area, lang, documents, description, s
         title: document.name,
         detail: document.clientRequest?.reason || document.status,
         targetId: `area-document-${document.id}`,
+        onSelect: onSelectActionDocument ? () => onSelectActionDocument(document) : undefined,
       })),
-    [attentionDocuments],
+    [attentionDocuments, onSelectActionDocument],
   );
 
   return (

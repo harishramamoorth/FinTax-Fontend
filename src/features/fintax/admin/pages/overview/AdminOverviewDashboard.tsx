@@ -25,17 +25,20 @@ import {
   AdminInvoicesPanel,
   AdminScreenDescriptionBanner,
 } from '../../components/KanzleiAdminModules';
-import { createBackendClientAccount } from '@/services/driveFiles';
-import type { DemoRoleAssignment } from '@/stores/demoDocumentsStore';
-import type { DemoDocument } from '../../../shared/demoWorkflow';
 import {
-  markSubmissionReviewed,
-  PORTAL_SYNC_EVENT,
-  pushAdminQuery,
-  readClientSubmissions,
-  type ClientPortalSubmission,
-  type SyncArea,
-} from '../../../shared/portalSync';
+  createBackendClientAccount,
+  getBackendClientAccounts,
+  updateBackendClientAccount,
+  type BackendClientAccount,
+} from '@/services/driveFiles';
+import {
+  askClientAboutSubmission,
+  fetchAdminPortalSubmissions,
+  markAdminPortalSubmissionReviewed,
+  type AdminPortalArea,
+} from '@/services/adminPortalSubmissions';
+import { subscribeLiveEvents } from '@/services/liveEvents';
+import type { ClientPortalSubmission } from '../../../shared/portalSync';
 
 interface KanzleiDocDef {
   key: string;
@@ -99,7 +102,8 @@ const OVERVIEW_COLS = [
 ];
 
 interface KanzleiClientRecord {
-  kd: number;
+  id: string;
+  kd: string;
   clientFolder: string;
   name: string;
   art: 'kunde' | 'eigene';
@@ -118,141 +122,83 @@ interface KanzleiClientRecord {
   bnr: string;
   team: string;
   status: 'aktiv' | 'archiv';
-  overdueInvoices: number;
-  openInvoiceEur: number;
+  overdueInvoices: number | null;
+  openInvoiceEur: number | null;
   comment: string;
-  checks: Record<string, boolean>;
+  checks: Record<string, boolean | undefined>;
   values: Record<string, string>;
   sources: Record<string, 'mandant' | 'intern' | ''>;
 }
 
-function buildInitialClients(roleAssignments: DemoRoleAssignment[]): KanzleiClientRecord[] {
-  const realClients = roleAssignments.filter((a) => a.role === 'client');
-  if (realClients.length > 0) {
-    return realClients.map((c, idx) => {
-      const anyC = c as any;
-      const folder = anyC.client_folder || anyC.clientFolder || c.id;
-      return {
-        kd: 750 + idx,
-        clientFolder: folder,
-        name: c.name,
-        art: 'kunde',
-        rf: 'GmbH',
-        branch: 'Business',
-        street: '',
-        plz: '',
-        ort: '',
-        fa: 'Finanzamt',
-        stnr: '',
-        mail: c.email || '',
-        mob: '',
-        grd: '2026',
-        sofort: true,
-        lead: 24,
-        bnr: '',
-        team: 'M. Niazi',
-        status: c.active === false ? 'archiv' : 'aktiv',
-        overdueInvoices: idx === 0 ? 2 : 0,
-        openInvoiceEur: idx === 0 ? 1666 : 0,
-        comment: '',
-        checks: {
-          d_ausweis: true,
-          d_iban: idx === 0,
-          t_agenda: idx === 0,
-        },
-        values: {},
-        sources: {},
-      };
-    });
-  }
-  return [
-    {
-      kd: 750,
-      clientFolder: '07_002_haris',
-      name: 'Muster Gastro GmbH',
-      art: 'kunde',
-      rf: 'GmbH',
-      branch: 'Hospitality',
-      street: 'Hauptstraße 1',
-      plz: '63450',
-      ort: 'Hanau',
-      fa: 'Finanzamt Hanau',
-      stnr: '035 228 61234',
-      mail: 'info@muster-gastro.de',
-      mob: '0151 1111111',
-      grd: '01.03.2022',
-      sofort: true,
-      lead: 24,
-      bnr: '12345678',
-      team: 'M. Niazi',
-      status: 'aktiv',
-      overdueInvoices: 2,
-      openInvoiceEur: 1666.0,
-      comment: '',
-      checks: {
-        d_ausweis: true,
-        d_hrb: true,
-        d_gewerbe: true,
-        d_steuerid: true,
-        d_steuernr: true,
-        d_iban: true,
-        d_kk: true,
-        d_bg: true,
-        t_agenda: true,
-        t_elster: true,
-        t_finanzamt: true,
-        t_steuernr: true,
-        t_bg: true,
-      },
-      values: { d_steuernr: '035 228 61234', d_hrb: 'HRB 98765' },
-      sources: { steuernr: 'mandant', bg: 'intern' },
-    },
-  ];
+function clientProgress(c: KanzleiClientRecord): number | null {
+  const knownChecks = OVERVIEW_COLS.filter((col) => c.checks[col.key] !== undefined);
+  if (knownChecks.length === 0) return null;
+  const done = knownChecks.filter((col) => Boolean(c.checks[col.key])).length;
+  return Math.round((done / knownChecks.length) * 100);
 }
 
-function clientProgress(c: KanzleiClientRecord): number {
-  const done = OVERVIEW_COLS.filter((col) => Boolean(c.checks[col.key])).length;
-  return Math.round((done / OVERVIEW_COLS.length) * 100);
+function mapBackendClient(client: BackendClientAccount): KanzleiClientRecord {
+  return {
+    id: client.id,
+    kd: client.client_number || client.username || client.id,
+    clientFolder: client.client_folder,
+    name: client.company_name,
+    art: 'kunde',
+    rf: '',
+    branch: '',
+    street: '',
+    plz: '',
+    ort: '',
+    fa: '',
+    stnr: '',
+    mail: client.email || '',
+    mob: '',
+    grd: client.created_at || '',
+    sofort: false,
+    lead: 0,
+    bnr: '',
+    team: '',
+    status: client.is_active ? 'aktiv' : 'archiv',
+    overdueInvoices: null,
+    openInvoiceEur: null,
+    comment: '',
+    checks: {},
+    values: {},
+    sources: {},
+  };
 }
 
 export default function AdminOverviewDashboard({
-  documents,
-  roleAssignments,
-  reviewCount,
-  openQuestions,
   onNavigate,
 }: {
-  documents: DemoDocument[];
-  roleAssignments: DemoRoleAssignment[];
-  reviewCount: number;
-  openQuestions: number;
+  documents?: any[];
+  roleAssignments?: any[];
+  reviewCount?: number;
+  openQuestions?: number;
   onNavigate: (screen: any, tab?: any) => void;
 }) {
-  const [clients, setClients] = useState<KanzleiClientRecord[]>(() => buildInitialClients(roleAssignments));
+  const [clients, setClients] = useState<KanzleiClientRecord[]>([]);
+  const [clientsLoading, setClientsLoading] = useState(true);
+  const [clientsError, setClientsError] = useState<string | null>(null);
+  const [clientRefreshKey, setClientRefreshKey] = useState(0);
   const [subView, setSubView] = useState<'clients' | 'settings'>('clients');
-  const [clientTab, setClientTab] = useState<'master' | 'crm' | 'invoices' | 'app'>('master');
+  const [clientTab, setClientTab] = useState<'master' | 'app'>('master');
   const [adminTab, setAdminTab] = useState<'settings' | 'invoices' | 'crm' | 'app'>('settings');
-  const [selectedKd, setSelectedKd] = useState<number | null>(null);
+  const [selectedKd, setSelectedKd] = useState<string | null>(null);
   const [highlightField, setHighlightField] = useState<string | null>(null);
 
   // Filters & sorting
   const [search, setSearch] = useState('');
-  const [progressFilter, setProgressFilter] = useState<'all' | 'ok' | 'warn' | 'bad' | 'dunning'>('all');
   const [sortBy, setSortBy] = useState<{ col: 'kd' | 'name' | 'pc'; dir: 1 | -1 }>({ col: 'kd', dir: 1 });
-  const [showArchive, setShowArchive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   // + New Client Modal state
   const [newClientOpen, setNewClientOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newKd, setNewKd] = useState('');
-  const [newArt, setNewArt] = useState<'kunde' | 'eigene'>('kunde');
-  const [newStreet, setNewStreet] = useState('');
-  const [newPlz, setNewPlz] = useState('');
-  const [newOrt, setNewOrt] = useState('');
   const [newMail, setNewMail] = useState('');
-  const [newMob, setNewMob] = useState('');
   const [creatingClient, setCreatingClient] = useState(false);
+  const [clientActionId, setClientActionId] = useState<string | null>(null);
 
   // Firm-wide settings state
   const [stageDays, setStageDays] = useState({
@@ -268,23 +214,98 @@ export default function AdminOverviewDashboard({
   const [fridayCutoff, setFridayCutoff] = useState('12:00');
 
   // Portal sync & quick query state
-  const [portalSubmissions, setPortalSubmissions] = useState<ClientPortalSubmission[]>(() => readClientSubmissions());
+  const [portalSubmissions, setPortalSubmissions] = useState<ClientPortalSubmission[]>([]);
+  const [portalLoading, setPortalLoading] = useState(true);
+  const [portalRefreshKey, setPortalRefreshKey] = useState(0);
+  const [portalError, setPortalError] = useState<string | null>(null);
+  const [portalActionId, setPortalActionId] = useState<string | null>(null);
   const [askClientKey, setAskClientKey] = useState<string>('');
-  const [askClientArea, setAskClientArea] = useState<SyncArea>('fibu');
+  const [askClientArea, setAskClientArea] = useState<AdminPortalArea>('fibu');
   const [askClientText, setAskClientText] = useState<string>('');
+  const activeClients = useMemo(() => clients.filter((c) => c.status === 'aktiv'), [clients]);
 
   useEffect(() => {
-    const refreshSubmissions = () => setPortalSubmissions(readClientSubmissions());
-    window.addEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
-    window.addEventListener('storage', refreshSubmissions);
+    const refreshClients = () => setClientRefreshKey((current) => current + 1);
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'clients_updated' || event.type === 'client_accounts_updated') {
+        refreshClients();
+      }
+    });
+    const interval = window.setInterval(refreshClients, 30_000);
+    window.addEventListener('focus', refreshClients);
     return () => {
-      window.removeEventListener(PORTAL_SYNC_EVENT, refreshSubmissions);
-      window.removeEventListener('storage', refreshSubmissions);
+      unsubscribe();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshClients);
     };
   }, []);
 
-  const activeClients = useMemo(() => clients.filter((c) => c.status === 'aktiv'), [clients]);
-  const archivedClients = useMemo(() => clients.filter((c) => c.status === 'archiv'), [clients]);
+  useEffect(() => {
+    let active = true;
+    setClientsLoading(true);
+    getBackendClientAccounts()
+      .then((accounts) => {
+        if (active) {
+          setClients(accounts.map(mapBackendClient));
+          setClientsError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setClientsError(error instanceof Error ? error.message : 'Could not load clients from the backend.');
+        }
+      })
+      .finally(() => {
+        if (active) setClientsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [clientRefreshKey]);
+
+  useEffect(() => {
+    const refresh = () => setPortalRefreshKey((current) => current + 1);
+    const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'client_area_updated' && (!event.area || ['fibu', 'lohn', 'stamm', 'post', 'vert'].includes(event.area))) {
+        refresh();
+      }
+    });
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      unsubscribe();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+
+  const portalClientFolders = useMemo(
+    () => activeClients.map((client) => client.clientFolder).filter(Boolean),
+    [activeClients],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setPortalLoading(true);
+    setPortalError(null);
+    fetchAdminPortalSubmissions(portalClientFolders, controller.signal)
+      .then((submissions) => {
+        if (active) setPortalSubmissions(submissions);
+      })
+      .catch((error: unknown) => {
+        if (active && !(error instanceof Error && error.name === 'AbortError')) {
+          setPortalError(error instanceof Error ? error.message : 'Could not load client portal submissions.');
+        }
+      })
+      .finally(() => {
+        if (active) setPortalLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [portalClientFolders, portalRefreshKey]);
 
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -292,52 +313,36 @@ export default function AdminOverviewDashboard({
       if (
         q &&
         !c.name.toLowerCase().includes(q) &&
-        !String(c.kd).includes(q) &&
+        !c.kd.toLowerCase().includes(q) &&
+        !c.clientFolder.toLowerCase().includes(q) &&
         !c.stnr.toLowerCase().includes(q) &&
         !c.fa.toLowerCase().includes(q)
       ) {
         return false;
       }
-      const p = clientProgress(c);
-      if (progressFilter === 'ok') return p === 100;
-      if (progressFilter === 'warn') return p > 0 && p < 100;
-      if (progressFilter === 'bad') return p === 0;
-      if (progressFilter === 'dunning') return c.overdueInvoices >= flagMin;
       return true;
     });
     return [...list].sort((a, b) => {
-      const va = sortBy.col === 'kd' ? a.kd : sortBy.col === 'pc' ? clientProgress(a) : a.name.toLowerCase();
-      const vb = sortBy.col === 'kd' ? b.kd : sortBy.col === 'pc' ? clientProgress(b) : b.name.toLowerCase();
+      const va = sortBy.col === 'kd' ? a.kd.toLowerCase() : sortBy.col === 'pc' ? clientProgress(a) ?? -1 : a.name.toLowerCase();
+      const vb = sortBy.col === 'kd' ? b.kd.toLowerCase() : sortBy.col === 'pc' ? clientProgress(b) ?? -1 : b.name.toLowerCase();
       return (va > vb ? 1 : va < vb ? -1 : 0) * sortBy.dir;
     });
-  }, [activeClients, search, progressFilter, sortBy, flagMin]);
+  }, [activeClients, search, sortBy]);
 
   const kpiStats = useMemo(() => {
-    const complete = activeClients.filter((c) => clientProgress(c) === 100).length;
-    const inProg = activeClients.filter((c) => {
-      const p = clientProgress(c);
-      return p > 0 && p < 100;
-    }).length;
-    const open = activeClients.filter((c) => clientProgress(c) === 0).length;
-    const dunningFlagged = activeClients.filter((c) => c.overdueInvoices >= flagMin).length;
-    return { active: activeClients.length, complete, inProg, open, dunningFlagged, reviewCount };
-  }, [activeClients, flagMin, reviewCount]);
+    const linked = activeClients.filter((c) => clientProgress(c) !== null).length;
+    return { active: activeClients.length, linked };
+  }, [activeClients]);
 
   const appItemsForClient = (c: KanzleiClientRecord) => {
-    const email = c.mail.toLowerCase().trim();
     const folder = c.clientFolder.toLowerCase().trim();
-    const docMatches = documents.filter((d) => {
-      const cid = (d.clientId || '').toLowerCase().trim();
-      const open = ['review', 'action_required', 'needs_information', 'password_required', 'rejected'].includes(d.status);
-      return open && ((email && cid === email) || (folder && cid === folder));
-    }).length;
     const subMatches = portalSubmissions.filter(
       (s) => s.status === 'new' && folder && s.clientKey.toLowerCase() === folder,
     ).length;
-    return docMatches + subMatches;
+    return subMatches;
   };
 
-  const toggleDocCheck = (kd: number, key: string) => {
+  const toggleDocCheck = (kd: string, key: string) => {
     setClients((prev) =>
       prev.map((c) => {
         if (c.kd !== kd) return c;
@@ -369,7 +374,7 @@ export default function AdminOverviewDashboard({
     );
   };
 
-  const toggleTaskCheck = (kd: number, key: string) => {
+  const toggleTaskCheck = (kd: string, key: string) => {
     setClients((prev) =>
       prev.map((c) => {
         if (c.kd !== kd) return c;
@@ -395,61 +400,37 @@ export default function AdminOverviewDashboard({
   const handleCreateNewClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newKd.trim()) {
-      setNotice('Please fill in the required fields (Name and Client No.).');
+      setNotice('Please enter both the client name and username.');
       return;
     }
+    const slug = newKd.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '').slice(0, 40);
+    if (!slug) {
+      setNotice('Enter a valid client username.');
+      return;
+    }
+    const password = `${crypto.randomUUID()}A!`;
     setCreatingClient(true);
-    const slug = newName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 12) || 'client';
-    const folder = `07_${newKd.trim()}_${slug}`;
     try {
-      await createBackendClientAccount({
+      const created = await createBackendClientAccount({
         company_name: newName.trim(),
-        email: newMail.trim() || `${slug}@client.fintax.demo`,
-        client_folder: folder,
+        email: newMail.trim() || undefined,
+        client_folder: `07_${slug}`,
         username: slug,
-        password: `${slug}123!`,
-      }).catch(() => null);
+        password,
+      });
+      setClientRefreshKey((current) => current + 1);
+      setClients((prev) => [mapBackendClient(created), ...prev.filter((client) => client.id !== created.id)]);
+      setClientsError(null);
+      setNotice(`Client "${created.company_name}" created.`);
+      setNewClientOpen(false);
+      setNewName('');
+      setNewKd('');
+      setNewMail('');
+    } catch (error: unknown) {
+      setClientsError(error instanceof Error ? error.message : 'Could not create the client.');
     } finally {
       setCreatingClient(false);
     }
-
-    const created: KanzleiClientRecord = {
-      kd: Number(newKd) || Math.max(750, ...clients.map((c) => c.kd)) + 1,
-      clientFolder: folder,
-      name: newName.trim(),
-      art: newArt,
-      rf: 'GmbH',
-      branch: 'Business',
-      street: newStreet.trim(),
-      plz: newPlz.trim(),
-      ort: newOrt.trim(),
-      fa: 'Finanzamt',
-      stnr: '',
-      mail: newMail.trim(),
-      mob: newMob.trim(),
-      grd: new Date().toISOString().slice(0, 10),
-      sofort: false,
-      lead: 24,
-      bnr: '',
-      team: 'M. Niazi',
-      status: 'aktiv',
-      overdueInvoices: 0,
-      openInvoiceEur: 0,
-      comment: '',
-      checks: {},
-      values: {},
-      sources: {},
-    };
-    setClients((prev) => [created, ...prev]);
-    setNewClientOpen(false);
-    setNewName('');
-    setNewKd('');
-    setNewStreet('');
-    setNewPlz('');
-    setNewOrt('');
-    setNewMail('');
-    setNewMob('');
-    setNotice(`Client "${created.name}" created (KdNr ${created.kd}) with Drive template folders.`);
   };
 
   const selectedClient = useMemo(
@@ -460,8 +441,8 @@ export default function AdminOverviewDashboard({
   // ==================== CLIENT DETAIL VIEW ====================
   if (selectedClient) {
     const pct = clientProgress(selectedClient);
-    const barColor = pct === 100 ? 'bg-emerald-600' : pct > 0 ? 'bg-amber-500' : 'bg-rose-600';
-    const isFlagged = selectedClient.overdueInvoices >= flagMin;
+    const barColor = pct === null ? 'bg-slate-300' : pct === 100 ? 'bg-emerald-600' : pct > 0 ? 'bg-amber-500' : 'bg-rose-600';
+    const isFlagged = selectedClient.overdueInvoices !== null && selectedClient.overdueInvoices >= flagMin;
 
     return (
       <div className="space-y-4">
@@ -489,19 +470,19 @@ export default function AdminOverviewDashboard({
                 <h2 className={`text-lg sm:text-xl font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>
                   {selectedClient.name}
                 </h2>
-                {isFlagged && (
+                {isFlagged && selectedClient.overdueInvoices !== null && (
                   <button
                     type="button"
-                    onClick={() => setClientTab('invoices')}
+                    onClick={() => setClientTab('app')}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 hover:bg-rose-100"
                   >
                     <AlertTriangle className="size-3.5 text-rose-600" />
-                    Dunning: please clarify ({selectedClient.overdueInvoices} overdue · €{selectedClient.openInvoiceEur.toFixed(2)})
+                    Dunning: please clarify ({selectedClient.overdueInvoices} overdue · €{(selectedClient.openInvoiceEur ?? 0).toFixed(2)})
                   </button>
                 )}
               </div>
               <div className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
-                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700">KdNr {selectedClient.kd}</span>
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-700">Account {selectedClient.kd}</span>
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-slate-600">{selectedClient.clientFolder}</span>
                 <span className={`rounded-md px-2 py-0.5 font-semibold ${selectedClient.status === 'aktiv' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
                   {selectedClient.status === 'aktiv' ? 'Active' : 'Archived'}
@@ -511,9 +492,9 @@ export default function AdminOverviewDashboard({
               </div>
             </div>
             <div className="text-right ml-auto sm:ml-0">
-              <span className="text-2xl sm:text-3xl font-bold tabular-nums text-slate-900">{pct}%</span>
+              <span className="text-2xl sm:text-3xl font-bold tabular-nums text-slate-900">{pct === null ? '—' : `${pct}%`}</span>
               <div className="mt-1 h-2 w-24 sm:w-28 rounded-full bg-slate-100 overflow-hidden">
-                <div className={`h-full ${barColor}`} style={{ width: `${pct}%` }} />
+                <div className={`h-full ${barColor}`} style={{ width: `${pct ?? 0}%` }} />
               </div>
             </div>
           </div>
@@ -522,12 +503,12 @@ export default function AdminOverviewDashboard({
           <div className="flex flex-wrap items-center gap-1.5 border-t hairline pt-3 text-xs">
             <span className="font-semibold text-muted mr-1">App items:</span>
             {([
-              ['a_stamm', 'Company details', 1, 'red', () => onNavigate('company-details')],
-              ['a_vert', 'Contracts', 1, 'blue', () => onNavigate('contracts')],
-              ['a_post', 'Correspondence', 1, 'red', () => onNavigate('correspondence')],
-              ['a_fibu', 'Bookkeeping', 1, 'blue', () => onNavigate('bookkeeping')],
-              ['a_lohn', 'Payroll', 1, 'blue', () => onNavigate('payroll')],
-            ] as const).map(([key, label, count, tone, action]) => (
+              ['a_stamm', 'Company details', () => onNavigate('company-details')],
+              ['a_vert', 'Contracts', () => onNavigate('contracts')],
+              ['a_post', 'Correspondence', () => onNavigate('correspondence')],
+              ['a_fibu', 'Bookkeeping', () => onNavigate('bookkeeping')],
+              ['a_lohn', 'Payroll', () => onNavigate('payroll')],
+            ] as const).map(([key, label, action]) => (
               <button
                 key={key}
                 type="button"
@@ -535,9 +516,6 @@ export default function AdminOverviewDashboard({
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <span>{label}</span>
-                <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold text-white ${tone === 'red' ? 'bg-[#B8372B]' : 'bg-[#2B5FA8]'}`}>
-                  {count}
-                </span>
               </button>
             ))}
           </div>
@@ -555,7 +533,7 @@ export default function AdminOverviewDashboard({
               Google Drive ↗
             </Button>
             <Button size="sm" variant="outline" icon={<ClipboardCheck className="size-3.5" />} onClick={() => onNavigate('review')}>
-              Review Queue ({reviewCount})
+              Review Queue ({portalSubmissions.filter((submission) => submission.status === 'new').length})
             </Button>
             <Button size="sm" variant="outline" onClick={() => onNavigate('tasks')}>
               To-dos &amp; Deadlines
@@ -566,26 +544,22 @@ export default function AdminOverviewDashboard({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={clientActionId === selectedClient.id}
                   onClick={() => {
-                    setClients((prev) => prev.map((c) => (c.kd === selectedClient.kd ? { ...c, status: 'archiv' } : c)));
-                    setSelectedKd(null);
-                    setNotice(`Archived ${selectedClient.name}.`);
+                    setClientActionId(selectedClient.id);
+                    void updateBackendClientAccount(selectedClient.id, { is_active: false })
+                      .then(() => {
+                        setClientRefreshKey((current) => current + 1);
+                        setSelectedKd(null);
+                        setNotice(`Archived ${selectedClient.name}.`);
+                      })
+                      .catch((error: unknown) => setClientsError(error instanceof Error ? error.message : 'Could not archive client.'))
+                      .finally(() => setClientActionId(null));
                   }}
                 >
-                  Archive
+                  {clientActionId === selectedClient.id ? 'Archiving…' : 'Archive'}
                 </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    setClients((prev) => prev.map((c) => (c.kd === selectedClient.kd ? { ...c, status: 'aktiv' } : c)));
-                    setNotice(`Reactivated ${selectedClient.name}.`);
-                  }}
-                >
-                  Reactivate
-                </Button>
-              )}
+              ) : <span className="text-xs text-muted">Inactive account</span>}
             </div>
           </div>
         </Panel>
@@ -595,8 +569,6 @@ export default function AdminOverviewDashboard({
           <div className="flex flex-wrap gap-1">
             {([
               ['master', 'Company details & Master Data'],
-              ['crm', 'CRM & Timeline'],
-              ['invoices', 'Invoices'],
               ['app', 'App Items'],
             ] as const).map(([id, label]) => (
               <button
@@ -629,8 +601,6 @@ export default function AdminOverviewDashboard({
           </div>
         </div>
 
-        {clientTab === 'crm' && <AdminCrmPanel clientKd={selectedClient.kd} clientName={selectedClient.name} />}
-        {clientTab === 'invoices' && <AdminInvoicesPanel filterKd={selectedClient.kd} />}
         {clientTab === 'app' && <ReceivedFromAppLinks onNavigate={onNavigate} />}
 
         {clientTab === 'master' && (
@@ -642,7 +612,8 @@ export default function AdminOverviewDashboard({
                 </div>
                 <div className="divide-y divide-slate-100">
                   {K_DOCS.map((doc) => {
-                    const checked = Boolean(selectedClient.checks[doc.key]);
+                    const check = selectedClient.checks[doc.key];
+                    const checked = check === true;
                     const sk = doc.linkedTask ? doc.linkedTask.replace('t_', '') : '';
                     const src = sk ? selectedClient.sources[sk] : '';
                     return (
@@ -675,24 +646,21 @@ export default function AdminOverviewDashboard({
                             <input
                               type="text"
                               value={selectedClient.values[doc.key] || ''}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setClients((prev) =>
-                                  prev.map((c) => (c.kd === selectedClient.kd ? { ...c, values: { ...c.values, [doc.key]: val } } : c)),
-                                );
-                              }}
+                              disabled
                               placeholder={doc.nrLabel}
                               aria-label={doc.label}
                               className="h-8 w-32 sm:w-36 rounded-lg border border-slate-200 px-2 text-xs"
                             />
                           )}
-                          <span className="w-14 text-right text-[11px] text-muted">{checked ? 'Present' : 'Missing'}</span>
+                          <span className="w-24 text-right text-[11px] text-muted">
+                            {check === undefined ? 'Not connected' : checked ? 'Present' : 'Missing'}
+                          </span>
                           <button
                             type="button"
                             role="switch"
+                            disabled
                             aria-checked={checked}
-                            onClick={() => toggleDocCheck(selectedClient.kd, doc.key)}
-                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'}`}
+                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'} opacity-60`}
                           >
                             <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
                           </button>
@@ -709,7 +677,8 @@ export default function AdminOverviewDashboard({
                 </div>
                 <div className="divide-y divide-slate-100">
                   {K_TASKS.map((task) => {
-                    const checked = Boolean(selectedClient.checks[task.key]);
+                    const check = selectedClient.checks[task.key];
+                    const checked = check === true;
                     const sk = task.linkedDoc ? task.key.replace('t_', '') : '';
                     const lockedByClient = Boolean(task.linkedDoc && checked && selectedClient.sources[sk] === 'mandant');
                     return (
@@ -728,14 +697,15 @@ export default function AdminOverviewDashboard({
                           )}
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="w-12 text-right text-[11px] text-muted">{checked ? 'Done' : 'Open'}</span>
+                          <span className="w-24 text-right text-[11px] text-muted">
+                            {check === undefined ? 'Not connected' : checked ? 'Done' : 'Open'}
+                          </span>
                           <button
                             type="button"
                             role="switch"
-                            disabled={lockedByClient}
+                            disabled
                             aria-checked={checked}
-                            onClick={() => toggleTaskCheck(selectedClient.kd, task.key)}
-                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'} ${lockedByClient ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            className={`relative h-5 w-9 rounded-full transition ${checked ? 'bg-emerald-600' : 'bg-slate-200'} opacity-60`}
                           >
                             <span className={`absolute top-0.5 size-4 rounded-full bg-white transition ${checked ? 'left-4' : 'left-0.5'}`} />
                           </button>
@@ -774,17 +744,12 @@ export default function AdminOverviewDashboard({
               <textarea
                 id="kanzlei-client-comment"
                 rows={3}
-                value={selectedClient.comment}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setClients((prev) => prev.map((c) => (c.kd === selectedClient.kd ? { ...c, comment: val } : c)));
-                }}
-                placeholder="Notes about this client..."
+                value=""
+                disabled
+                placeholder="Client notes are not connected to the backend."
                 className="w-full rounded-xl border border-slate-200 p-2.5 text-xs"
               />
-              <Button size="sm" variant="primary" onClick={() => setNotice('Saved client comment and checklist.')}>
-                Save
-              </Button>
+              <p className="text-[11px] text-slate-500">Master-data checks and notes will appear when their backend fields are available.</p>
             </Panel>
           </>
         )}
@@ -1032,27 +997,37 @@ export default function AdminOverviewDashboard({
         <>
           <AdminScreenDescriptionBanner screenKey="clients" />
 
-          {/* 5 Kanzlei KPI Cards */}
+          {clientsError && (
+            <Panel role="alert" className="border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+              Could not load live client data: {clientsError}
+            </Panel>
+          )}
+
+          {/* Live client and submission counts */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <Panel className="p-4">
               <p className="text-2xl font-bold text-slate-900 tabular-nums">{kpiStats.active}</p>
               <p className="text-xs text-muted">Active clients</p>
             </Panel>
             <Panel className="p-4">
-              <p className="text-2xl font-bold text-emerald-700 tabular-nums">{kpiStats.complete}</p>
-              <p className="text-xs text-muted">Complete (100%)</p>
+              <p className="text-2xl font-bold text-emerald-700 tabular-nums">{kpiStats.linked}</p>
+              <p className="text-xs text-muted">Clients with linked checklist</p>
             </Panel>
             <Panel className="p-4">
-              <p className="text-2xl font-bold text-amber-700 tabular-nums">{kpiStats.inProg}</p>
-              <p className="text-xs text-muted">In progress</p>
+              <p className="text-2xl font-bold text-amber-700 tabular-nums">{portalSubmissions.length}</p>
+              <p className="text-xs text-muted">Portal submissions</p>
             </Panel>
             <Panel className="p-4">
-              <p className="text-2xl font-bold text-rose-700 tabular-nums">{kpiStats.open}</p>
-              <p className="text-xs text-muted">Open (0%)</p>
+              <p className="text-2xl font-bold text-rose-700 tabular-nums">
+                {portalSubmissions.filter((submission) => submission.status === 'new').length}
+              </p>
+              <p className="text-xs text-muted">New submissions</p>
             </Panel>
-            <Panel className="p-4 cursor-pointer hover:border-violet-300" onClick={() => onNavigate('review')}>
-              <p className="text-2xl font-bold text-violet-700 tabular-nums">{kpiStats.reviewCount + openQuestions}</p>
-              <p className="text-xs text-muted">Pending review &amp; queries</p>
+            <Panel className="p-4">
+              <p className="text-2xl font-bold text-violet-700 tabular-nums">
+                {clientsLoading ? '…' : clientsError ? 'Offline' : 'Live'}
+              </p>
+              <p className="text-xs text-muted">Client directory</p>
             </Panel>
           </div>
 
@@ -1061,7 +1036,7 @@ export default function AdminOverviewDashboard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Client Portal Sync &amp; Quick Query</h3>
-                <p className="text-xs text-muted">Live submissions from client portal and direct &quot;Ask client&quot; queries</p>
+                <p className="text-xs text-muted">Submissions loaded from the backend and refreshed when client data changes</p>
               </div>
               <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
                 {portalSubmissions.filter((s) => s.status === 'new').length} new submissions
@@ -1081,7 +1056,7 @@ export default function AdminOverviewDashboard({
               </select>
               <select
                 value={askClientArea}
-                onChange={(e) => setAskClientArea(e.target.value as SyncArea)}
+                onChange={(e) => setAskClientArea(e.target.value as AdminPortalArea)}
                 className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
               >
                 <option value="fibu">Bookkeeping</option>
@@ -1102,20 +1077,50 @@ export default function AdminOverviewDashboard({
                 variant="primary"
                 onClick={() => {
                   if (!askClientText.trim()) return;
-                  pushAdminQuery({
-                    clientKey: askClientKey,
-                    area: askClientArea,
-                    refLabel: `Office query (${askClientArea.toUpperCase()})`,
-                    from: 'FinTax Admin',
-                    text: askClientText.trim(),
+                  const candidates = portalSubmissions
+                    .filter((submission) => submission.area === askClientArea)
+                    .filter((submission) => !askClientKey || submission.clientKey === askClientKey)
+                    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+                  const targetClientKeys = new Set<string>();
+                  const targets = candidates.filter((submission) => {
+                    if (targetClientKeys.has(submission.clientKey)) return false;
+                    targetClientKeys.add(submission.clientKey);
+                    return true;
                   });
-                  setAskClientText('');
-                  setNotice('Query sent to Client Portal.');
+                  if (targets.length === 0) {
+                    setPortalError('No client submission is available for this area. Select a client with a submission first.');
+                    return;
+                  }
+                  setPortalError(null);
+                  setPortalActionId('query');
+                  void Promise.all(
+                    targets.map((submission) =>
+                      askClientAboutSubmission(askClientArea, submission.id, askClientText.trim()),
+                    ),
+                  )
+                    .then(() => {
+                      setAskClientText('');
+                      setNotice(`Query sent to ${targets.length} client${targets.length === 1 ? '' : 's'}.`);
+                      setPortalRefreshKey((current) => current + 1);
+                    })
+                    .catch((error: unknown) => {
+                      setPortalError(error instanceof Error ? error.message : 'Could not send the client query.');
+                    })
+                    .finally(() => setPortalActionId(null));
                 }}
+                disabled={portalActionId !== null}
               >
                 Ask client
               </Button>
             </div>
+
+            {portalError && <p role="alert" className="text-xs font-medium text-rose-700">{portalError}</p>}
+
+            {portalSubmissions.length === 0 && !portalError && (
+              <p className="text-xs text-slate-500">
+                {portalLoading ? 'Loading live submissions…' : 'No client submissions yet.'}
+              </p>
+            )}
 
             {portalSubmissions.length > 0 && (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/50">
@@ -1142,10 +1147,23 @@ export default function AdminOverviewDashboard({
                     {sub.status === 'new' ? (
                       <button
                         type="button"
-                        onClick={() => setPortalSubmissions(markSubmissionReviewed(sub.id))}
+                        disabled={portalActionId !== null}
+                        onClick={() => {
+                          setPortalError(null);
+                          setPortalActionId(sub.id);
+                          void markAdminPortalSubmissionReviewed(
+                            sub.area as AdminPortalArea,
+                            sub.id,
+                          )
+                            .then(() => setPortalRefreshKey((current) => current + 1))
+                            .catch((error: unknown) => {
+                              setPortalError(error instanceof Error ? error.message : 'Could not mark the submission reviewed.');
+                            })
+                            .finally(() => setPortalActionId(null));
+                        }}
                         className="rounded-lg bg-[#1E7A4F] px-2.5 py-1 text-[11px] font-bold text-white"
                       >
-                        Mark reviewed
+                        {portalActionId === sub.id ? 'Saving…' : 'Mark reviewed'}
                       </button>
                     ) : (
                       <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Reviewed</span>
@@ -1164,30 +1182,10 @@ export default function AdminOverviewDashboard({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search: name, client no., tax no., tax office..."
+                placeholder="Search company, username, client folder, or email..."
                 className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3"
               />
             </label>
-            <div className="flex flex-wrap gap-1.5">
-              {([
-                ['all', 'All'],
-                ['ok', 'Complete'],
-                ['warn', 'In progress'],
-                ['bad', 'Open'],
-                ['dunning', `Dunning (${kpiStats.dunningFlagged})`],
-              ] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setProgressFilter(key)}
-                  className={`min-h-[34px] rounded-full px-3 py-1 font-semibold transition ${
-                    progressFilter === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
             <Button size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setNewClientOpen(true)}>
               New client
             </Button>
@@ -1198,7 +1196,7 @@ export default function AdminOverviewDashboard({
             {filteredClients.map((c) => {
               const p = clientProgress(c);
               const appCount = appItemsForClient(c);
-              const isFlagged = c.overdueInvoices >= flagMin;
+              const isFlagged = c.overdueInvoices !== null && c.overdueInvoices >= flagMin;
               return (
                 <Panel
                   key={c.kd}
@@ -1211,14 +1209,14 @@ export default function AdminOverviewDashboard({
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-slate-500">#{c.kd}</span>
+                        <span className="font-mono text-xs font-bold text-slate-500">{c.kd}</span>
                         <h3 className={`text-sm font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>
                           {c.name}
                         </h3>
                       </div>
-                      <p className="text-[11px] text-muted mt-0.5">{c.fa} · {c.clientFolder}</p>
+                      <p className="text-[11px] text-muted mt-0.5">{c.clientFolder}</p>
                     </div>
-                    {isFlagged && (
+                    {isFlagged && c.overdueInvoices !== null && (
                       <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
                         ⚠ {c.overdueInvoices} overdue
                       </span>
@@ -1228,24 +1226,24 @@ export default function AdminOverviewDashboard({
                   <div className="flex items-center gap-2">
                     <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden">
                       <div
-                        className={`h-full ${p === 100 ? 'bg-emerald-600' : p > 0 ? 'bg-amber-500' : 'bg-rose-600'}`}
-                        style={{ width: `${p}%` }}
+                        className={`h-full ${p === null ? 'bg-slate-300' : p === 100 ? 'bg-emerald-600' : p > 0 ? 'bg-amber-500' : 'bg-rose-600'}`}
+                        style={{ width: `${p ?? 0}%` }}
                       />
                     </div>
-                    <span className="font-mono text-xs font-bold">{p}%</span>
+                    <span className="font-mono text-xs font-bold">{p === null ? '—' : `${p}%`}</span>
                   </div>
 
                   <div className="flex flex-wrap gap-1">
                     {OVERVIEW_COLS.map((col) => {
-                      const ok = Boolean(c.checks[col.key]);
+                      const check = c.checks[col.key];
                       return (
                         <span
                           key={col.key}
                           className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                            ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                            check === undefined ? 'bg-slate-100 text-slate-500' : check ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                           }`}
                         >
-                          {col.short}: {ok ? '✓' : '✗'}
+                          {col.short}: {check === undefined ? '—' : check ? '✓' : '✗'}
                         </span>
                       );
                     })}
@@ -1276,7 +1274,7 @@ export default function AdminOverviewDashboard({
                       className="px-3 py-2.5 cursor-pointer"
                       onClick={() => setSortBy((s) => ({ col: 'kd', dir: s.col === 'kd' ? (s.dir === 1 ? -1 : 1) : 1 }))}
                     >
-                      No. {sortBy.col === 'kd' ? (sortBy.dir === 1 ? '▲' : '▼') : ''}
+                      Account {sortBy.col === 'kd' ? (sortBy.dir === 1 ? '▲' : '▼') : ''}
                     </th>
                     <th
                       className="px-3 py-2.5 cursor-pointer"
@@ -1303,7 +1301,7 @@ export default function AdminOverviewDashboard({
                   {filteredClients.map((c) => {
                     const p = clientProgress(c);
                     const appCount = appItemsForClient(c);
-                    const isFlagged = c.overdueInvoices >= flagMin;
+                    const isFlagged = c.overdueInvoices !== null && c.overdueInvoices >= flagMin;
                     return (
                       <tr
                         key={c.kd}
@@ -1319,7 +1317,7 @@ export default function AdminOverviewDashboard({
                         <td className="px-3 py-2.5">
                           <div className="flex items-center gap-1.5">
                             <p className={`font-bold ${isFlagged ? 'text-rose-700' : 'text-slate-900'}`}>{c.name}</p>
-                            {isFlagged && (
+                            {isFlagged && c.overdueInvoices !== null && (
                               <span className="rounded bg-rose-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
                                 ⚠ {c.overdueInvoices}
                               </span>
@@ -1327,9 +1325,9 @@ export default function AdminOverviewDashboard({
                           </div>
                           <p className="text-[11px] text-muted font-mono">{c.clientFolder}</p>
                         </td>
-                        <td className="px-3 py-2.5 text-slate-600">{c.fa.replace('Finanzamt ', '')}</td>
+                        <td className="px-3 py-2.5 text-slate-600">{c.fa || '—'}</td>
                         {OVERVIEW_COLS.map((col) => {
-                          const ok = Boolean(c.checks[col.key]);
+                          const check = c.checks[col.key];
                           return (
                             <td
                               key={col.key}
@@ -1340,8 +1338,8 @@ export default function AdminOverviewDashboard({
                               }}
                               className={`px-1.5 py-2.5 text-center font-bold ${col.isTask ? 'bg-slate-50/70' : ''}`}
                             >
-                              <span className={ok ? 'text-emerald-700' : 'text-rose-600 opacity-80'}>
-                                {ok ? '✓' : '✗'}
+                              <span className={check === undefined ? 'text-slate-400' : check ? 'text-emerald-700' : 'text-rose-600 opacity-80'}>
+                                {check === undefined ? '—' : check ? '✓' : '✗'}
                               </span>
                             </td>
                           );
@@ -1350,11 +1348,11 @@ export default function AdminOverviewDashboard({
                           <div className="flex items-center gap-2">
                             <div className="h-1.5 w-14 rounded-full bg-slate-100 overflow-hidden">
                               <div
-                                className={`h-full ${p === 100 ? 'bg-emerald-600' : p > 0 ? 'bg-amber-500' : 'bg-rose-600'}`}
-                                style={{ width: `${p}%` }}
+                                className={`h-full ${p === null ? 'bg-slate-300' : p === 100 ? 'bg-emerald-600' : p > 0 ? 'bg-amber-500' : 'bg-rose-600'}`}
+                                style={{ width: `${p ?? 0}%` }}
                               />
                             </div>
-                            <span className="font-mono text-[11px]">{p}%</span>
+                            <span className="font-mono text-[11px]">{p === null ? '—' : `${p}%`}</span>
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-center">
@@ -1372,7 +1370,7 @@ export default function AdminOverviewDashboard({
                   {filteredClients.length === 0 && (
                     <tr>
                       <td colSpan={15} className="px-4 py-8 text-center text-muted">
-                        No clients match your search.
+                        {clientsLoading ? 'Loading clients…' : clientsError ? 'Client data could not be loaded.' : search ? 'No clients match your search.' : 'No clients found in the backend.'}
                       </td>
                     </tr>
                   )}
@@ -1381,43 +1379,6 @@ export default function AdminOverviewDashboard({
             </div>
           </Panel>
 
-          {/* Archive Section */}
-          <Panel className="overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowArchive((v) => !v)}
-              className="flex w-full items-center justify-between px-4 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              <span>Archive ({archivedClients.length})</span>
-              <span>{showArchive ? '▾' : '▸'}</span>
-            </button>
-            {showArchive && (
-              <div className="divide-y divide-slate-100 border-t hairline">
-                {archivedClients.length === 0 ? (
-                  <p className="px-4 py-3 text-xs text-muted">No archived clients.</p>
-                ) : (
-                  archivedClients.map((c) => (
-                    <div key={c.kd} className="flex items-center justify-between px-4 py-2.5 text-xs">
-                      <span>
-                        <span className="font-mono text-muted mr-2">{c.kd}</span>
-                        <strong className="text-slate-900">{c.name}</strong>
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setClients((prev) => prev.map((x) => (x.kd === c.kd ? { ...x, status: 'aktiv' } : x)));
-                          setNotice(`Reactivated ${c.name}.`);
-                        }}
-                      >
-                        Reactivate
-                      </Button>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </Panel>
         </>
       )}
 
@@ -1445,80 +1406,26 @@ export default function AdminOverviewDashboard({
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Client No. *</label>
+                <label className="block font-semibold mb-1">Username *</label>
                 <input
                   type="text"
                   required
                   value={newKd}
                   onChange={(e) => setNewKd(e.target.value)}
-                  placeholder={String(Math.max(750, ...clients.map((c) => c.kd)) + 1)}
+                  placeholder="client.username"
                   className="h-9 w-full rounded-xl border border-slate-200 px-3 font-mono"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block font-semibold mb-1">Kind</label>
-              <select
-                value={newArt}
-                onChange={(e) => setNewArt(e.target.value as 'kunde' | 'eigene')}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-              >
-                <option value="kunde">Client</option>
-                <option value="eigene">Own</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold mb-1">Street</label>
+              <label className="block font-semibold mb-1">Email</label>
               <input
-                type="text"
-                value={newStreet}
-                onChange={(e) => setNewStreet(e.target.value)}
+                type="email"
+                value={newMail}
+                onChange={(e) => setNewMail(e.target.value)}
                 className="h-9 w-full rounded-xl border border-slate-200 px-3"
               />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold mb-1">Postcode</label>
-                <input
-                  type="text"
-                  value={newPlz}
-                  onChange={(e) => setNewPlz(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">City</label>
-                <input
-                  type="text"
-                  value={newOrt}
-                  onChange={(e) => setNewOrt(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold mb-1">Email</label>
-                <input
-                  type="email"
-                  value={newMail}
-                  onChange={(e) => setNewMail(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Mobile</label>
-                <input
-                  type="text"
-                  value={newMob}
-                  onChange={(e) => setNewMob(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2 border-t hairline">

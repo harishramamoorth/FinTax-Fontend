@@ -17,6 +17,13 @@ const listeners = new Set<(msg: LiveEventMessage) => void>();
 
 function buildWsUrl(): string {
   const httpUrl = getBackendBaseUrl().replace(/\/+$/, '');
+  if (!httpUrl || httpUrl.startsWith('/')) {
+    if (typeof window !== 'undefined') {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${window.location.host}/ws/events`;
+    }
+    return 'ws://127.0.0.1:8000/ws/events';
+  }
   const wsBase = httpUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   return `${wsBase}/ws/events`;
 }

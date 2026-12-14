@@ -25,7 +25,9 @@ import { Button, Panel } from '@/components/ui/primitives';
 import StatementUploadWizard from '../../../client/components/StatementUploadWizard';
 import { formatMoneyLocale, maskIban } from '@/lib/ibanAndCurrency';
 import {
+  approveMoneyAccount,
   bulkRequestMissingDocuments,
+  cleanupClientMoneyData,
   decideSuggestedMatch,
   editTransactionRow,
   downloadAdminMoneyExport,
@@ -36,6 +38,7 @@ import {
   manualMatchTransaction,
   markTransactionExplained,
   requestMissingDocumentForAlert,
+  requestMissingStatement,
   type AdminClientBookkeepingRecord,
   type AdminClientMoneyDetail,
   type AdminMoneyClientSummary,
@@ -44,6 +47,18 @@ import {
 } from '@/services/moneyTracking';
 import { getBackendBaseUrl } from '@/services/driveFiles';
 import { subscribeLiveEvents } from '@/services/liveEvents';
+
+const TX_SEPA_PREFIX_RE = /^(?:EURO-UEBERWEISUNG|UEBERWEISUNG|AUSLANDSGESCHAEFT|LASTSCHRIFT|SEPA-LASTSCHRIFT|BASISLASTSCHRIFT|GUTSCHRIFT|KARTENZAHLUNG)(?:\s+PN\s*:\s*\d+)?\s*/i;
+
+function formatTxTitle(tx: MoneyTransactionItem): { title: string; subtitle: string } {
+  const raw = (tx.description || '').trim();
+  const cpRaw = (tx.counterparty || '').trim();
+  const cleanCp = cpRaw.replace(TX_SEPA_PREFIX_RE, '').trim();
+  const cleanDesc = raw.replace(TX_SEPA_PREFIX_RE, '').trim();
+  const title = cleanCp || cleanDesc.split(/\s{2,}|\s·\s|\s\|\s/)[0] || raw || 'Transaction';
+  const subtitle = raw && raw !== title ? raw : '';
+  return { title, subtitle };
+}
 
 const STATEMENT_ALERT_TYPES = new Set(['balance_mismatch', 'balance_continuity', 'iban_mismatch']);
 const ALERT_SEVERITY_ORDER = { red: 0, yellow: 1, info: 2 } as const;
@@ -270,6 +285,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [lastPdfExportVersion, setLastPdfExportVersion] = useState<string | null>(null);
 
   // Master Table Filters
   const [clientSearch, setClientSearch] = useState('');
@@ -279,7 +295,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
   // Detail Tabs & Filters
   const [detailTab, setDetailTab] = useState<
-    'overview' | 'statements' | 'transactions' | 'documents' | 'client_bookkeeping' | 'alerts'
+    'overview' | 'statements' | 'cash' | 'transactions' | 'documents' | 'client_bookkeeping' | 'alerts'
   >('overview');
   const [statementNavigation, setStatementNavigation] = useState<{ id: string | null; request: number }>({
     id: null,
@@ -314,6 +330,15 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const [clientBookkeepingLoading, setClientBookkeepingLoading] = useState(false);
   const [clientBookkeepingError, setClientBookkeepingError] = useState<string | null>(null);
   const [downloadingClientFileId, setDownloadingClientFileId] = useState<string | null>(null);
+  const [requestPreviewModal, setRequestPreviewModal] = useState<{
+    mode: 'alert' | 'bulk';
+    alertId?: string;
+    title: string;
+    items: Array<{ id: string; date: string; counterparty: string; amount: string; currency: string; reason: string }>;
+    txIds: string[];
+    note: string;
+    presets: string[];
+  } | null>(null);
 
   const loadClients = useCallback(async () => {
     setLoading(true);
@@ -381,7 +406,19 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const downloadMoneyReport = async (format: 'xlsx' | 'pdf') => {
     setError(null);
     try {
-      await downloadAdminMoneyExport(selectedClientId, filterMonth, format);
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
+      const meta = await downloadAdminMoneyExport(
+        selectedClientId,
+        { month: filterMonth, iban: filterIban, type: filterType, tz },
+        format,
+      );
+      if (format === 'pdf') {
+        const ver = meta.dataVersion || detail?.data_version || null;
+        if (ver) setLastPdfExportVersion(ver);
+        if (meta.isProvisional || detail?.is_provisional) {
+          setNotice('Provisional PDF downloaded — some files are still processing. Totals may update once OCR & matching complete.');
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to download money report.');
     }
@@ -399,15 +436,21 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     if (selectedClientId) void loadClientBookkeeping(selectedClientId);
   }, [selectedClientId, loadClientBookkeeping]);
 
-  useEffect(() => subscribeLiveEvents((event) => {
-    if (event.type !== 'money_tracking_updated') return;
-    void loadClients();
-    if (!selectedClientId || (event.client_folder && event.client_folder !== selectedClientId)) return;
-    if (selectedClientId) {
+  useEffect(() => {
+    const unsub = subscribeLiveEvents((event) => {
+      const isMoneyEvt = event.type === 'money_tracking_updated';
+      const isFibuEvt = event.type === 'client_area_updated' && (!event.area || event.area === 'fibu');
+      const isFileEvt = event.type === 'files_updated';
+      if (!isMoneyEvt && !isFibuEvt && !isFileEvt) return;
+      void loadClients();
+      if (!selectedClientId || (event.client_folder && event.client_folder !== selectedClientId)) return;
       void loadClientDetail(selectedClientId);
       void loadClientBookkeeping(selectedClientId);
-    }
-  }), [loadClients, loadClientBookkeeping, loadClientDetail, selectedClientId]);
+    });
+    return () => {
+      unsub();
+    };
+  }, [loadClients, loadClientBookkeeping, loadClientDetail, selectedClientId]);
 
   useEffect(() => {
     if (detailTab !== 'statements' || !statementNavigation.id) return;
@@ -457,6 +500,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       if (filterStatus === 'receipt_matched' && category !== 'receipt_matched') return false;
       if (filterStatus === 'partial' && category !== 'partial') return false;
       if (filterStatus === 'needs_proof' && category !== 'missing' && category !== 'partial') return false;
+      if (filterStatus === 'suggested' && t.suggested_matches.length === 0) return false;
       if (filterStatus === 'missing' && category !== 'missing') return false;
       if (filterStatus === 'manually_explained' && category !== 'manually_explained') return false;
       if (filterStatus === 'excluded' && category !== 'excluded') return false;
@@ -613,43 +657,121 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     }
   };
 
-  const handleRequestMissingDoc = async (alertId: string) => {
+  const openAlertRequestPreview = (alertId: string) => {
+    const alert = detail?.alerts.find((item) => item.id === alertId);
+    if (!alert) return;
+    const isStmt = STATEMENT_ALERT_TYPES.has(alert.type);
+    const matchingTxs = isStmt
+      ? []
+      : (detail?.transactions || []).filter((tx) => {
+          if (!canRequestTransactionEvidence(tx)) return false;
+          if (alert.transaction_id) return tx.id === alert.transaction_id;
+          if (alert.statement_id) return tx.statement_id === alert.statement_id;
+          return true;
+        });
+    const items = isStmt
+      ? [{
+          id: alert.statement_id || alert.id,
+          date: alert.month || '',
+          counterparty: alert.message,
+          amount: '—',
+          currency: detail?.currency || 'EUR',
+          reason: alert.type,
+        }]
+      : matchingTxs.map((tx) => ({
+          id: tx.id,
+          date: tx.date,
+          counterparty: tx.counterparty || tx.description,
+          amount: tx.amount_out,
+          currency: tx.currency,
+          reason: tx.status === 'partial' ? 'Partial receipt' : 'Missing receipt',
+        }));
+    const presets = isStmt
+      ? [
+          'Please upload a complete bank statement for this period.',
+          'Please upload a corrected statement with matching opening and closing balances.',
+        ]
+      : [
+          'Please upload the missing invoices/receipts for these payments.',
+          'Please clarify or provide proof for these expenses.',
+        ];
+    setRequestPreviewModal({
+      mode: 'alert',
+      alertId,
+      title: isStmt ? 'Request Corrected Statement' : 'Request Missing Receipts',
+      items,
+      txIds: matchingTxs.map((t) => t.id),
+      note: presets[0],
+      presets,
+    });
+  };
+
+  const openBulkRequestPreview = (candidateIds: string[]) => {
+    if (!selectedClientId || candidateIds.length === 0) return;
+    const requestable = (detail?.transactions || []).filter(
+      (tx) => candidateIds.includes(tx.id) && canRequestTransactionEvidence(tx),
+    );
+    if (requestable.length === 0) {
+      setError('Select an account expense that still needs a receipt or explanation.');
+      return;
+    }
+    const presets = [
+      'Please upload the missing invoices/receipts for these payments.',
+      'Please clarify or provide proof for these expenses.',
+    ];
+    setRequestPreviewModal({
+      mode: 'bulk',
+      title: `Request Receipts (${requestable.length} item${requestable.length === 1 ? '' : 's'})`,
+      items: requestable.map((tx) => ({
+        id: tx.id,
+        date: tx.date,
+        counterparty: tx.counterparty || tx.description,
+        amount: tx.amount_out,
+        currency: tx.currency,
+        reason: tx.status === 'partial' ? 'Partial receipt' : 'Missing receipt',
+      })),
+      txIds: requestable.map((t) => t.id),
+      note: presets[0],
+      presets,
+    });
+  };
+
+  const confirmSendRequestPreview = async () => {
+    if (!requestPreviewModal || !selectedClientId) return;
     setActionBusy(true);
     try {
-      const res = await requestMissingDocumentForAlert(alertId, '', adminName);
-      const alert = detail?.alerts.find((item) => item.id === alertId);
-      const requestName = alert && STATEMENT_ALERT_TYPES.has(alert.type)
-        ? 'Corrected statement request'
-        : 'Receipt request';
-      setNotice(`${requestName} sent to client: ${res.message_sent}`);
-      if (selectedClientId) await loadClientDetail(selectedClientId);
+      if (requestPreviewModal.mode === 'alert' && requestPreviewModal.alertId) {
+        const res = await requestMissingDocumentForAlert(
+          requestPreviewModal.alertId,
+          requestPreviewModal.note,
+          adminName,
+        );
+        setNotice(`Action request sent to client (${requestPreviewModal.items.length} item(s)): ${res.message_sent}`);
+      } else {
+        const res = await bulkRequestMissingDocuments(
+          selectedClientId,
+          requestPreviewModal.txIds,
+          requestPreviewModal.note,
+          adminName,
+        );
+        setNotice(`Sent action request for ${res.count} expense(s) to the client portal.`);
+        setSelectedTxIds([]);
+      }
+      setRequestPreviewModal(null);
+      await loadClientDetail(selectedClientId);
     } catch (err: any) {
-      setError(err?.message || 'Failed to send missing document request.');
+      setError(err?.message || 'Failed to send action request to client.');
     } finally {
       setActionBusy(false);
     }
   };
 
-  const handleBulkRequest = async () => {
-    if (!selectedClientId || selectedTxIds.length === 0) return;
-    const requestableIds = selectedTxIds.filter((id) =>
-      detail?.transactions.some((tx) => tx.id === id && canRequestTransactionEvidence(tx)),
-    );
-    if (requestableIds.length === 0) {
-      setError('Select an account expense that still needs a receipt or explanation.');
-      return;
-    }
-    setActionBusy(true);
-    try {
-      const res = await bulkRequestMissingDocuments(selectedClientId, requestableIds, '', adminName);
-      setNotice(`Sent receipt request for ${res.count} account expense(s).`);
-      setSelectedTxIds([]);
-      await loadClientDetail(selectedClientId);
-    } catch (err: any) {
-      setError(err?.message || 'Bulk request failed.');
-    } finally {
-      setActionBusy(false);
-    }
+  const handleRequestMissingDoc = (alertId: string) => {
+    openAlertRequestPreview(alertId);
+  };
+
+  const handleBulkRequest = () => {
+    openBulkRequestPreview(selectedTxIds);
   };
 
   const backendBase = getBackendBaseUrl();
@@ -990,16 +1112,29 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             <Button
               size="sm"
               variant="primary"
+              title="Upload a bank or cash statement for this client"
               icon={<UploadCloud className="size-3.5" />}
               onClick={() => {
                 setUploadModalType('bank');
                 setUploadModalOpen(true);
               }}
             >
-              Upload Statement
+              + Upload Bank / Cash Statement
             </Button>
+            {requestableTransactions.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                title="Request missing receipts from the client"
+                icon={<Mail className="size-3.5" />}
+                onClick={() => openBulkRequestPreview(requestableTransactions.map((t) => t.id))}
+              >
+                Request Receipts
+              </Button>
+            )}
             <button
               type="button"
+              title="Download styled Excel reconciliation workbook"
               onClick={() => void downloadMoneyReport('xlsx')}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
             >
@@ -1007,22 +1142,65 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             </button>
             <button
               type="button"
+              title="Download structured PDF reconciliation report"
               onClick={() => void downloadMoneyReport('pdf')}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-100"
             >
               <FileText className="size-3.5" /> PDF Report
+              {detail?.is_provisional && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                  Provisional
+                </span>
+              )}
             </button>
+            {lastPdfExportVersion && detail?.data_version && lastPdfExportVersion !== detail.data_version && (
+              <span
+                className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800"
+                title="Data has changed since your last PDF download. Click PDF Report to download the latest version."
+              >
+                Newer data available
+              </span>
+            )}
             <Button
               size="sm"
               variant="outline"
-              icon={<RefreshCw className={`size-3.5 ${detailLoading ? 'animate-spin' : ''}`} />}
+              title="Remove stale alerts, orphan rows, and re-sync OCR receipts"
+              disabled={actionBusy}
+              onClick={async () => {
+                if (!selectedClientId) return;
+                try {
+                  setActionBusy(true);
+                  const res = await cleanupClientMoneyData(selectedClientId);
+                  setNotice(
+                    `Cleaned up stale alerts (${res.unresolved_alerts_cleared ?? 0} cleared, ${res.orphans_deleted ?? 0} orphan row(s) removed).`,
+                  );
+                  await Promise.all([loadClientDetail(selectedClientId), loadClients()]);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Cleanup failed.');
+                } finally {
+                  setActionBusy(false);
+                }
+              }}
+            >
+              Clean Up Alerts
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              title="Refresh live data"
+              icon={<RefreshCw className={`size-3.5 ${detailLoading || actionBusy ? 'animate-spin' : ''}`} />}
               onClick={() => {
                 void loadClientDetail(selectedClientId);
                 void loadClientBookkeeping(selectedClientId);
               }}
             >
-              Refresh
+              {detailLoading || actionBusy ? 'Processing…' : 'Refresh'}
             </Button>
+            {detail?.last_updated && (
+              <span className="text-[10px] text-slate-500 font-mono whitespace-nowrap" title={detail.last_updated}>
+                Updated {new Date(detail.last_updated).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1057,19 +1235,67 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
         {/* Detail Navigation Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pt-2 border-t hairline text-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {[
-            { id: 'overview', label: 'Overview' },
-            { id: 'statements', label: `Statements (${detail?.statements.length ?? 0})` },
-            { id: 'transactions', label: `Transactions (${detail?.transactions.length ?? 0})` },
-            { id: 'documents', label: `Receipts & Invoices (${detail?.documents.length ?? 0})` },
-            { id: 'client_bookkeeping', label: `Client Files (${clientBookkeepingView.uniqueFileCount})` },
-            { id: 'alerts', label: `Issues & Log (${detail?.alerts.length ?? 0})` },
+            {
+              id: 'overview',
+              label: 'Overview',
+              active: detailTab === 'overview',
+              onClick: () => setDetailTab('overview'),
+            },
+            {
+              id: 'statements',
+              label: `1. Bank Statements (${detail?.bank?.statements_count ?? detail?.statements.filter((s) => s.type === 'bank').length ?? 0})`,
+              active: detailTab === 'statements',
+              onClick: () => setDetailTab('statements'),
+            },
+            {
+              id: 'cash',
+              label: `2. Cash Book (${detail?.cash?.entries_count ?? 0})`,
+              active: detailTab === 'cash',
+              onClick: () => setDetailTab('cash'),
+            },
+            {
+              id: 'documents',
+              label: `3. Receipts & Invoices (${detail?.receipts?.total_count ?? detail?.documents.length ?? 0})`,
+              active: detailTab === 'documents',
+              onClick: () => setDetailTab('documents'),
+            },
+            {
+              id: 'needs_receipt',
+              label: `4. Needs Receipt (${txStatusCounts.needsProof})`,
+              active: detailTab === 'transactions' && filterStatus === 'needs_proof',
+              onClick: () => {
+                setFilterStatus('needs_proof');
+                setDetailTab('transactions');
+              },
+            },
+            {
+              id: 'transactions',
+              label: `5. All Transactions (${detail?.transactions.length ?? 0})`,
+              active: detailTab === 'transactions' && filterStatus !== 'needs_proof',
+              onClick: () => {
+                if (filterStatus === 'needs_proof') setFilterStatus('all');
+                setDetailTab('transactions');
+              },
+            },
+            {
+              id: 'alerts',
+              label: `Audit Log (${detail?.alerts.length ?? 0})`,
+              active: detailTab === 'alerts',
+              onClick: () => setDetailTab('alerts'),
+            },
+            {
+              id: 'client_bookkeeping',
+              label: `Client Files (${clientBookkeepingView.uniqueFileCount})`,
+              active: detailTab === 'client_bookkeeping',
+              onClick: () => setDetailTab('client_bookkeeping'),
+            },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
-              onClick={() => setDetailTab(t.id as any)}
+              onClick={t.onClick}
               className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 font-bold transition ${
-                detailTab === t.id ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                t.active ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {t.label}
@@ -1165,8 +1391,10 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               <p className="font-bold">
                 {detail.summary.progress_pct >= 100 && detail.alerts.every((a) => a.resolved)
                   ? 'Reconciliation Complete — Ready to Export'
-                  : detail.transactions.length === 0
-                    ? 'Next Step: Waiting for client bank or cash statements'
+                  : detail.transactions.length === 0 && detail.documents.length > 0
+                    ? `Next Step: ${detail.documents.length} receipt(s) uploaded (${formatMoneyLocale(detail.receipts?.total_amount ?? 0, detail.currency)}) — Waiting for bank or cash statement to match`
+                    : detail.transactions.length === 0
+                      ? 'Next Step: Ready for uploads — Upload a bank/cash statement or client receipts to begin tracking'
                     : detail.documents.length === 0
                     ? `Next Step: ${txStatusCounts.accountUnmatched} account expense(s) still need a receipt or explanation${txStatusCounts.excludedUnmatched > 0 ? ` · ${txStatusCounts.excludedUnmatched} excluded expense(s) remain reviewable` : ''} — Review the ledger or request receipts`
                     : `Next Step: ${txStatusCounts.suggested > 0 ? `${txStatusCounts.suggested} suggested match(es) ready · ` : ''}${txStatusCounts.accountUnmatched} account expense(s) still need proof${txStatusCounts.excludedUnmatched > 0 ? ` · ${txStatusCounts.excludedUnmatched} excluded expense(s) remain reviewable` : ''}`}
@@ -1176,6 +1404,63 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {detail.statements.length === 0 && detail.documents.length > 0 && (
+                <>
+                  <Button size="sm" variant="primary" onClick={() => setDetailTab('documents')}>
+                    View Receipts ({detail.documents.length})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      const months = Array.from(
+                        new Set(
+                          detail.documents
+                            .map((d) => (d.month || (d.date ? d.date.slice(0, 7) : '')).trim())
+                            .filter((m) => m && m !== 'Unknown'),
+                        ),
+                      ).sort((a, b) => b.localeCompare(a));
+                      if (months.length === 0) {
+                        setUploadModalOpen(true);
+                        return;
+                      }
+                      setError(null);
+                      try {
+                        for (const m of months) {
+                          const cnt = detail.documents.filter((d) => (d.month || (d.date ? d.date.slice(0, 7) : '')).trim() === m).length;
+                          await requestMissingStatement(detail.client_id, {
+                            month: m,
+                            note: `Please upload the bank statement for ${m} to match ${cnt} uploaded receipt(s).`,
+                          });
+                        }
+                        setNotice(`Statement request sent to client for ${months.join(', ')}.`);
+                        await loadClientDetail(detail.client_id);
+                      } catch (err: any) {
+                        setError(err?.message || 'Failed to send statement request.');
+                      }
+                    }}
+                  >
+                    Request Missing Statement
+                  </Button>
+                </>
+              )}
+              {detail.statements.length === 0 && detail.documents.length === 0 && (
+                <Button size="sm" variant="primary" onClick={() => setUploadModalOpen(true)}>
+                  + Upload Statement
+                </Button>
+              )}
+              {txStatusCounts.suggested > 0 && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setFilterStatus('suggested');
+                    setDetailTab('transactions');
+                  }}
+                >
+                  Review Suggested ({txStatusCounts.suggested})
+                </Button>
+              )}
               {txStatusCounts.needsProof > 0 && (
                 <Button
                   size="sm"
@@ -1208,35 +1493,207 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             </div>
           </div>
 
-          {/* Header KPI Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <Panel className="p-3.5 border-emerald-200/80 bg-emerald-50/30">
-              <span className="text-[11px] font-semibold text-emerald-800">Money In (Income)</span>
-              <p className="mt-1 text-lg font-extrabold text-emerald-700 tabular-nums">+{formatMoneyLocale(detail.summary.total_in, detail.currency)}</p>
-            </Panel>
-            <Panel className="p-3.5">
-              <span className="text-[11px] font-semibold text-slate-600">Money Out (Expenses)</span>
-              <p className="mt-1 text-lg font-extrabold text-slate-900 tabular-nums">-{formatMoneyLocale(detail.summary.total_out, detail.currency)}</p>
-            </Panel>
-            <Panel className="p-3.5 border-blue-200/80 bg-blue-50/30">
-              <span className="text-[11px] font-semibold text-blue-800">Receipts Matched</span>
-              <p className="mt-1 text-lg font-extrabold text-blue-700 tabular-nums">{formatMoneyLocale(txStatusCounts.receiptLinkedTotal, detail.currency)}</p>
-              <p className="mt-0.5 text-[10px] text-slate-500">{txStatusCounts.receiptLinkedExpenses} expense(s) matched</p>
-            </Panel>
-            <Panel className="p-3.5 border-rose-200/80 bg-rose-50/30">
-              <span className="text-[11px] font-semibold text-rose-800">Missing Receipts</span>
-              <p className="mt-1 text-lg font-extrabold text-rose-700 tabular-nums">{formatMoneyLocale(detail.summary.unexplained, detail.currency)}</p>
-              <p className="mt-0.5 text-[10px] text-slate-500">Expenses needing a receipt</p>
-            </Panel>
-            <Panel className="p-3.5 col-span-2 sm:col-span-1">
-              <span className="text-[11px] font-semibold text-slate-600">Completion</span>
-              <p className="mt-1 text-lg font-extrabold text-slate-900 tabular-nums">{detail.summary.progress_pct}%</p>
-              <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                <div className="h-full bg-emerald-600" style={{ width: `${Math.min(100, detail.summary.progress_pct)}%` }} />
+          {/* 4 Equal-Height High-Contrast KPI Cards */}
+          {(() => {
+            const activeBankStmts = detail.statements.filter((s) => s.type === 'bank' && !s.iban_mismatch);
+            const openTotal = Number(detail.bank?.opening_balance ?? activeBankStmts.reduce((acc, s) => acc + Number(s.opening_balance || 0), 0));
+            const closeTotal = Number(detail.bank?.closing_balance ?? activeBankStmts.reduce((acc, s) => acc + Number(s.closing_balance || 0), 0));
+            const bankIn = Number(detail.bank?.total_in ?? 0);
+            const bankOut = Number(detail.bank?.total_out ?? 0);
+            const hasMismatch = detail.bank?.has_mismatch ?? activeBankStmts.some((s) => s.balance_status === 'mismatch');
+
+            const cashClose = Number(detail.cash?.closing_balance ?? 0);
+            const cashIn = Number(detail.cash?.total_in ?? 0);
+            const cashOut = Number(detail.cash?.total_out ?? 0);
+            const cashEntries = detail.cash?.entries_count ?? 0;
+            const cashStmtsCount = detail.cash?.statements_count ?? 0;
+
+            const linkedCount = detail.receipts?.linked_count ?? detail.documents.filter((d) => d.is_linked).length;
+            const unlinkedCount = detail.receipts?.unlinked_count ?? detail.documents.filter((d) => !d.is_linked).length;
+            const totalDocs = detail.receipts?.total_count ?? detail.documents.length;
+            const uploadedDocsTotal = Number(detail.receipts?.total_amount ?? detail.documents.reduce((acc, d) => acc + Number(d.amount || 0), 0));
+            const bankAccounts = detail.accounts.filter((a) => a.type === 'bank');
+            const missingStatementMonths = Array.from(
+              new Set(
+                detail.documents
+                  .map((d) => (d.month || (d.date ? d.date.slice(0, 7) : '')).trim())
+                  .filter(Boolean),
+              ),
+            );
+
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-stretch">
+                <Panel className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Bank Accounts</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        activeBankStmts.length === 0
+                          ? totalDocs > 0
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
+                          : hasMismatch
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-emerald-100 text-emerald-700'
+                      }`}>
+                        {activeBankStmts.length === 0 ? 'Awaiting Statement' : hasMismatch ? 'Mismatch' : 'Verified'}
+                      </span>
+                    </div>
+                    {activeBankStmts.length === 0 ? (
+                      <p className="mt-1.5 text-sm font-extrabold text-slate-900">
+                        {bankAccounts.length > 0 ? `${bankAccounts.length} account(s) connected` : 'No account linked'}
+                      </p>
+                    ) : (
+                      <p className="mt-1.5 text-sm font-extrabold text-slate-900 font-mono tabular-nums">
+                        {formatMoneyLocale(openTotal, detail.currency)} → {formatMoneyLocale(closeTotal, detail.currency)}
+                      </p>
+                    )}
+                  </div>
+                  {activeBankStmts.length === 0 ? (
+                    <p className="mt-2 text-[10px] text-slate-500 truncate">
+                      {bankAccounts.length > 0
+                        ? `${bankAccounts[0].bank_name || 'Bank'} ${bankAccounts[0].iban ? maskIban(bankAccounts[0].iban) : ''}`.trim()
+                        : 'Upload a statement or add an IBAN in client portal'}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-[10px] text-slate-500 font-mono tabular-nums">
+                      +{formatMoneyLocale(bankIn, detail.currency)} · -{formatMoneyLocale(bankOut, detail.currency)}
+                    </p>
+                  )}
+                </Panel>
+
+                <Panel className="p-3.5 border-slate-200 bg-white flex flex-col justify-between">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Cash Book (Kasse)</span>
+                    <p className="mt-1.5 text-lg font-extrabold text-slate-900 font-mono tabular-nums">
+                      {formatMoneyLocale(cashClose, detail.currency)}
+                    </p>
+                  </div>
+                  <div className="mt-2 space-y-0.5">
+                    <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                      +{formatMoneyLocale(cashIn, detail.currency)} · -{formatMoneyLocale(cashOut, detail.currency)}
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {cashEntries} entry(ies) · {cashStmtsCount} period(s)
+                    </p>
+                  </div>
+                </Panel>
+
+                <Panel className="p-3.5 border-blue-200/80 bg-blue-50/30 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-800">
+                        {detail.statements.length === 0 ? 'Uploaded Receipts' : 'Receipts & Coverage'}
+                      </span>
+                      <span className="text-xs font-extrabold text-blue-800 tabular-nums" title="Coverage counts receipt matches only">{detail.summary.progress_pct}%</span>
+                    </div>
+                    <p className="mt-1.5 text-lg font-extrabold text-blue-700 font-mono tabular-nums">
+                      {detail.statements.length === 0
+                        ? formatMoneyLocale(uploadedDocsTotal, detail.currency)
+                        : formatMoneyLocale(detail.summary.receipt_matched ?? detail.summary.documented, detail.currency)}
+                    </p>
+                    {detail.statements.length === 0 ? (
+                      <p className="mt-0.5 text-[10px] text-slate-600">
+                        {totalDocs} uploaded · Waiting for bank statement to match
+                      </p>
+                    ) : (
+                      <>
+                        <p className="mt-0.5 text-[10px] text-slate-600">
+                          Matched to receipt · Explained: {formatMoneyLocale(detail.summary.explained_only ?? '0.00', detail.currency)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-600">
+                          {linkedCount} linked · {unlinkedCount} unlinked out of {totalDocs} uploaded
+                        </p>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-2 h-1.5 w-full rounded-full bg-blue-100 overflow-hidden">
+                    <div className="h-full bg-emerald-600" style={{ width: `${Math.min(100, detail.summary.progress_pct)}%` }} />
+                  </div>
+                </Panel>
+
+                {detail.statements.length === 0 && totalDocs > 0 ? (
+                  <Panel className="p-3.5 flex flex-col justify-between border-amber-200 bg-amber-50/40">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                          Pending Statements
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-lg font-extrabold font-mono tabular-nums text-amber-800">
+                        {missingStatementMonths.length} month(s)
+                      </p>
+                    </div>
+                    <p className="mt-2 text-[10px] text-amber-900">
+                      {totalDocs} uploaded receipt(s) waiting for statement
+                    </p>
+                  </Panel>
+                ) : (
+                  <Panel className={`p-3.5 flex flex-col justify-between ${txStatusCounts.needsProof > 0 ? 'border-rose-200 bg-rose-50/40' : 'border-emerald-200 bg-emerald-50/30'}`}>
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[11px] font-bold uppercase tracking-wider ${txStatusCounts.needsProof > 0 ? 'text-rose-800' : 'text-emerald-800'}`}>
+                          Missing Proof
+                        </span>
+                        {txStatusCounts.needsProof > 0 && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => openBulkRequestPreview(requestableTransactions.map((t) => t.id))}
+                          >
+                            Request Receipts
+                          </Button>
+                        )}
+                      </div>
+                      <p className={`mt-1.5 text-lg font-extrabold font-mono tabular-nums ${txStatusCounts.needsProof > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                        {formatMoneyLocale(detail.summary.unexplained, detail.currency)}
+                      </p>
+                    </div>
+                    <p className="mt-2 text-[10px] text-slate-600">
+                      {txStatusCounts.needsProof} expense(s) missing receipts
+                    </p>
+                  </Panel>
+                )}
               </div>
-              <p className="mt-0.5 text-[10px] text-slate-500">Matched or explained expenses</p>
-            </Panel>
-          </div>
+            );
+          })()}
+
+          {detail.accounts.some((a) => a.needs_admin_check) && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong>New bank account(s) detected automatically — New, please check:</strong>
+                <span className="ml-1.5">
+                  {detail.accounts
+                    .filter((a) => a.needs_admin_check)
+                    .map((a) => `${a.bank_name || 'Bank'} (${a.iban ? maskIban(a.iban) : a.id})`)
+                    .join(', ')}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {detail.accounts
+                  .filter((a) => a.needs_admin_check)
+                  .map((a) => (
+                    <Button
+                      key={a.id}
+                      size="sm"
+                      variant="primary"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          await approveMoneyAccount(a.id);
+                          setNotice(`Approved new account ${a.bank_name || ''} (${a.iban ? maskIban(a.iban) : ''}).`);
+                          await loadClientDetail(detail.client_id);
+                        } catch (err: any) {
+                          setError(err?.message || 'Failed to approve account.');
+                        }
+                      }}
+                    >
+                      Approve {a.iban ? `···· ${a.iban.slice(-4)}` : 'Account'}
+                    </Button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {detail.excluded_iban_mismatch.statements_count > 0 && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
@@ -1252,8 +1709,105 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
           {/* TAB 1: OVERVIEW */}
           {detailTab === 'overview' && (
             <div className="space-y-4">
-              {/* Bank vs Cash Breakdown + Reconciliation & Missing Value Breakdown */}
-              {(() => {
+              {detail.statements.length === 0 && (
+                <>
+                  {detail.documents.length > 0 && (() => {
+                    const byMonth = new Map<string, { count: number; total: number }>();
+                    for (const doc of detail.documents) {
+                      const m = (doc.month || (doc.date ? doc.date.slice(0, 7) : '') || 'Unknown').trim();
+                      const cur = byMonth.get(m) || { count: 0, total: 0 };
+                      cur.count += 1;
+                      cur.total += Number(doc.amount || 0);
+                      byMonth.set(m, cur);
+                    }
+                    const entries = Array.from(byMonth.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+                    return (
+                      <Panel className="p-4 border-sky-200 bg-sky-50/40 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-bold text-slate-900">
+                              Uploaded Receipts Waiting for Bank Statement
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              {detail.documents.length} receipt(s) uploaded, but no bank or cash statement exists yet for their month(s).
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setDetailTab('documents')}
+                            className="text-xs font-semibold text-sky-700 hover:underline"
+                          >
+                            View all receipts →
+                          </button>
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {entries.map(([m, info]) => (
+                            <div
+                              key={m}
+                              className="flex items-center justify-between gap-3 rounded-lg border border-sky-200 bg-white px-3 py-2.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono text-xs font-bold text-slate-900">{m}</div>
+                                <div className="text-[11px] text-slate-600">
+                                  {info.count} receipt(s) · {formatMoneyLocale(info.total, detail.currency)}
+                                </div>
+                              </div>
+                              {m !== 'Unknown' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={async () => {
+                                    setError(null);
+                                    try {
+                                      await requestMissingStatement(detail.client_id, {
+                                        month: m,
+                                        note: `Please upload the bank statement for ${m} to match ${info.count} uploaded receipt(s).`,
+                                      });
+                                      setNotice(`Statement request sent to client for ${m}.`);
+                                      await loadClientDetail(detail.client_id);
+                                    } catch (err: any) {
+                                      setError(err?.message || `Failed to request statement for ${m}.`);
+                                    }
+                                  }}
+                                >
+                                  Request {m} Statement
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </Panel>
+                    );
+                  })()}
+
+                  {detail.accounts.length > 0 && (
+                    <Panel className="p-4 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900">Connected Bank &amp; Cash Accounts</h3>
+                        <span className="text-[11px] text-slate-500">{detail.accounts.length} account(s)</span>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {detail.accounts.map((acc) => (
+                          <div key={acc.id} className="rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2.5 text-xs flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">{acc.bank_name || (acc.type === 'cash' ? 'Cash Book (Kasse)' : 'Bank Account')}</div>
+                              <div className="font-mono text-[11px] text-slate-500 truncate">
+                                {acc.iban ? maskIban(acc.iban) : acc.type.toUpperCase()}
+                              </div>
+                            </div>
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 shrink-0">
+                              Awaiting Statement
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </Panel>
+                  )}
+                </>
+              )}
+
+              {/* Bank vs Cash Breakdown + Reconciliation & Missing Value Breakdown (shown once statements exist) */}
+              {detail.statements.length > 0 && (() => {
                 const cur = detail.statements[0]?.currency || 'EUR';
                 const bankStmtIds = new Set(detail.statements.filter((s) => s.type === 'bank' && !s.iban_mismatch).map((s) => s.id));
                 const cashStmtIds = new Set(detail.statements.filter((s) => s.type === 'cash').map((s) => s.id));
@@ -1473,6 +2027,35 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                 )}
               </Panel>
 
+              {(detail.notices?.length ?? 0) > 0 && (
+                <Panel className="p-4 space-y-3 lg:col-span-2 border-amber-200 bg-amber-50/30">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Notices, Reminders &amp; Court Documents</h3>
+                      <p className="text-[11px] text-muted">Listed separately from regular receipts and invoices with extracted due dates.</p>
+                    </div>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                      {detail.notices!.length} notice(s)
+                    </span>
+                  </div>
+                  <div className="divide-y divide-amber-100 rounded-xl border border-amber-200 bg-white">
+                    {detail.notices!.map((n) => (
+                      <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <span className="font-bold text-slate-900">{n.vendor || n.filename}</span>
+                          <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">{n.document_type}</span>
+                          <p className="text-[11px] text-slate-500 truncate">{n.filename}</p>
+                        </div>
+                        <div className="flex items-center gap-4 font-mono">
+                          <span className="text-[11px] text-slate-600">Due: {n.due_date || '—'}</span>
+                          <span className="font-bold text-slate-900">{formatMoneyLocale(n.amount, n.currency)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Panel>
+              )}
+
               <Panel className="p-4 space-y-3 lg:col-span-2">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -1590,6 +2173,83 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             </div>
           )}
 
+          {/* TAB 2A: CASH BOOK (KASSE) */}
+          {detailTab === 'cash' && (() => {
+            const cashStmtIds = new Set(detail.statements.filter((s) => s.type === 'cash').map((s) => s.id));
+            const cashEntries = detail.transactions.filter((t) => cashStmtIds.has(t.statement_id));
+            const cashDocs = detail.documents.filter((d) => d.document_type.toLowerCase().includes('cash') || d.document_type.toLowerCase().includes('z-report'));
+            return (
+              <div className="space-y-4">
+                <Panel className="p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Cash Book (Kasse)</h3>
+                    <p className="text-xs text-slate-500">
+                      Closing balance: <span className="font-mono font-bold text-slate-900">{formatMoneyLocale(detail.cash?.closing_balance ?? 0, detail.currency)}</span> · {cashEntries.length} cash entry(ies) · {cashDocs.length} Z-report/receipt(s)
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<UploadCloud className="size-3.5" />}
+                    onClick={() => {
+                      setUploadModalType('cash');
+                      setUploadModalOpen(true);
+                    }}
+                  >
+                    + Upload Cash Statement / Z-Report
+                  </Button>
+                </Panel>
+
+                <Panel className="overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-muted border-b hairline">
+                        <tr>
+                          <th className="px-4 py-2.5">K-No.</th>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5">Description</th>
+                          <th className="px-4 py-2.5 text-right">Amount</th>
+                          <th className="px-4 py-2.5">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {cashEntries.map((tx, idx) => {
+                          const isOut = Number(tx.amount_out) > 0;
+                          const amt = isOut ? -Number(tx.amount_out) : Number(tx.amount_in);
+                          return (
+                            <tr
+                              key={tx.id}
+                              onClick={() => {
+                                setActiveTxId(tx.id);
+                                setDetailTab('transactions');
+                              }}
+                              className="cursor-pointer hover:bg-slate-50"
+                            >
+                              <td className="px-4 py-2 font-mono text-slate-500">K-{String(idx + 1).padStart(3, '0')}</td>
+                              <td className="px-4 py-2 font-mono whitespace-nowrap">{tx.date}</td>
+                              <td className="px-4 py-2 font-medium text-slate-900">{tx.description}</td>
+                              <td className={`px-4 py-2 text-right font-mono font-bold ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                {formatMoneyLocale(amt, tx.currency)}
+                              </td>
+                              <td className="px-4 py-2">{txStatusBadge(tx)}</td>
+                            </tr>
+                          );
+                        })}
+                        {cashEntries.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                              No cash book entries recorded yet. Upload a cash statement or Z-report above.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </Panel>
+              </div>
+            );
+          })()}
+
           {/* TAB 2: STATEMENTS */}
           {detailTab === 'statements' && (
             <div className="space-y-4">
@@ -1625,44 +2285,6 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                   </div>
                 </Panel>
               )}
-
-              {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
-              {(() => {
-                const moneyIn = Number(detail.summary.total_in) || 0;
-                const moneyOut = Number(detail.summary.total_out) || 0;
-                const remaining = moneyIn - moneyOut;
-                const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
-                const unmatchedCount = detail.transactions.filter((t) => !t.iban_mismatch && t.status === 'unmatched').length;
-                const cur = detail.statements[0]?.currency || 'EUR';
-                return (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <Panel className="p-3.5 border-emerald-200 bg-emerald-50/50">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Money In</div>
-                      <div className="mt-1 text-lg font-extrabold font-mono text-emerald-900">
-                        +{formatMoneyLocale(moneyIn, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className="p-3.5 border-rose-200 bg-rose-50/50">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Money Out</div>
-                      <div className="mt-1 text-lg font-extrabold font-mono text-rose-900">
-                        -{formatMoneyLocale(moneyOut, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className="p-3.5 border-slate-200 bg-white">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Remaining (Net)</div>
-                      <div className={`mt-1 text-lg font-extrabold font-mono ${remaining >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
-                        {formatMoneyLocale(remaining, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className={`p-3.5 ${mismatchCount + unmatchedCount > 0 ? 'border-amber-300 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/40'}`}>
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Mistakes / Unmatched</div>
-                      <div className="mt-1 text-sm font-extrabold text-slate-900">
-                        {mismatchCount} statement diff · {unmatchedCount} unmatched
-                      </div>
-                    </Panel>
-                  </div>
-                );
-              })()}
 
               <Panel className="overflow-hidden">
                 <div className="overflow-x-auto">
@@ -1925,6 +2547,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                       { id: 'income', label: `Income (${txStatusCounts.income})` },
                       { id: 'receipt_matched', label: `Receipt file matched (${txStatusCounts.receiptMatched})` },
                       { id: 'partial', label: `Partly covered (${txStatusCounts.partial})` },
+                      { id: 'suggested', label: `Suggested (${txStatusCounts.suggested})` },
                       { id: 'needs_proof', label: `Needs proof (${txStatusCounts.needsProof})` },
                       { id: 'missing', label: `No file linked (${txStatusCounts.noFileLinked})` },
                       { id: 'manually_explained', label: `Admin explanation (${txStatusCounts.manuallyExplained})` },
@@ -1946,44 +2569,6 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                     ))}
                   </div>
                 </Panel>
-
-                {/* Client-wise Money In / Money Out / Remaining / Mistakes Summary */}
-              {(() => {
-                const moneyIn = Number(detail.summary.total_in) || 0;
-                const moneyOut = Number(detail.summary.total_out) || 0;
-                const remaining = moneyIn - moneyOut;
-                const mismatchCount = detail.statements.filter((s) => s.balance_status === 'mismatch').length;
-                const unmatchedCount = detail.transactions.filter((t) => !t.iban_mismatch && t.status === 'unmatched').length;
-                const cur = detail.statements[0]?.currency || 'EUR';
-                return (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                    <Panel className="p-3.5 border-emerald-200 bg-emerald-50/50">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Money In</div>
-                      <div className="mt-1 text-lg font-extrabold font-mono text-emerald-900">
-                        +{formatMoneyLocale(moneyIn, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className="p-3.5 border-rose-200 bg-rose-50/50">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700">Money Out</div>
-                      <div className="mt-1 text-lg font-extrabold font-mono text-rose-900">
-                        -{formatMoneyLocale(moneyOut, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className="p-3.5 border-slate-200 bg-white">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Remaining (Net)</div>
-                      <div className={`mt-1 text-lg font-extrabold font-mono ${remaining >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
-                        {formatMoneyLocale(remaining, cur)}
-                      </div>
-                    </Panel>
-                    <Panel className={`p-3.5 ${mismatchCount + unmatchedCount > 0 ? 'border-amber-300 bg-amber-50/60' : 'border-emerald-200 bg-emerald-50/40'}`}>
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700">Mistakes / Unmatched</div>
-                      <div className="mt-1 text-sm font-extrabold text-slate-900">
-                        {mismatchCount} statement diff · {unmatchedCount} unmatched
-                      </div>
-                    </Panel>
-                  </div>
-                );
-              })()}
 
               <Panel className="overflow-hidden">
                   <div className="overflow-auto max-h-[520px]">
@@ -2037,7 +2622,17 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               </td>
                               <td className="px-3 py-2 font-mono whitespace-nowrap">{tx.date}</td>
                               <td className="px-3 py-2 max-w-xs">
-                                <p className="font-medium text-slate-900 truncate">{tx.description}</p>
+                                {(() => {
+                                  const { title, subtitle } = formatTxTitle(tx);
+                                  return (
+                                    <>
+                                      <p className="font-semibold text-slate-900 truncate">{title}</p>
+                                      {subtitle && (
+                                        <span className="block truncate text-[11px] text-slate-500">{subtitle}</span>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                                 {tx.statement_filename && (
                                   <span className="block truncate text-[10px] text-slate-500">
                                     Statement: {tx.statement_filename}
@@ -2049,7 +2644,19 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                                   </span>
                                 )}
                                 {tx.suggested_matches.length > 0 && (
-                                  <span className="text-[10px] font-bold text-blue-700">{tx.suggested_matches.length} suggested match(es)</span>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                    <span className="text-[10px] font-bold text-blue-700">
+                                      {tx.suggested_matches.length} suggested: {tx.suggested_matches[0].filename}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={actionBusy}
+                                      onClick={() => void handleDecideSuggested(tx.suggested_matches[0].match_id, 'confirm')}
+                                      className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                    >
+                                      Accept
+                                    </button>
+                                  </div>
                                 )}
                               </td>
                               <td className={`px-3 py-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
@@ -2268,11 +2875,24 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                           <td className="px-4 py-2.5 font-mono">{d.date || '—'}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">{formatMoneyLocale(d.amount, d.currency)}</td>
                           <td className="px-4 py-2.5">
-                            {d.is_linked ? (
-                              <span className="text-emerald-700 font-bold">Linked</span>
-                            ) : (
-                              <span className="text-amber-700 font-bold">Unlinked</span>
-                            )}
+                            {(() => {
+                              const rs = d.receipt_status || (d.is_linked ? 'Matched' : 'Not found on this statement');
+                              const cls =
+                                rs === 'Matched' || rs === 'Cash book'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : rs === 'Needs review'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : rs === 'Other account'
+                                      ? 'bg-blue-50 text-blue-700'
+                                      : rs === 'Waiting for statement'
+                                        ? 'bg-sky-50 text-sky-700'
+                                        : 'bg-amber-50 text-amber-700';
+                              return (
+                                <span className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${cls}`}>
+                                  {rs}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-2.5">
                             {linkedTransactions.length > 0 ? (
@@ -2495,6 +3115,84 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
       )}
 
       {/* Upload Statement Modal */}
+      {requestPreviewModal && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{requestPreviewModal.title}</h3>
+                <p className="text-[11px] text-slate-500">
+                  Review the itemized list and note before sending to the client portal.
+                </p>
+              </div>
+              <button type="button" onClick={() => setRequestPreviewModal(null)}>
+                <X className="size-4 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 text-xs">
+              {requestPreviewModal.items.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">{item.counterparty}</p>
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      {item.date || '—'} · {item.reason}
+                    </p>
+                  </div>
+                  <span className="font-mono font-bold text-rose-700 shrink-0">
+                    {item.amount === '—' ? '—' : formatMoneyLocale(item.amount, item.currency)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Quick Presets</p>
+              <div className="flex flex-wrap gap-1.5">
+                {requestPreviewModal.presets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setRequestPreviewModal((prev) => (prev ? { ...prev, note: preset } : null))}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      requestPreviewModal.note === preset
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-700">Message to Client</label>
+              <textarea
+                rows={3}
+                value={requestPreviewModal.note}
+                onChange={(e) => setRequestPreviewModal((prev) => (prev ? { ...prev, note: e.target.value } : null))}
+                className="w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button size="sm" variant="outline" onClick={() => setRequestPreviewModal(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={actionBusy}
+                onClick={() => void confirmSendRequestPreview()}
+              >
+                Send Action Request to Client ({requestPreviewModal.items.length})
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {uploadModalOpen && selectedClientId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto">
           <div className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl space-y-4 my-8 max-h-[90vh] overflow-y-auto">

@@ -14,6 +14,7 @@ export interface SavedBankAccount {
   currency: string;
   cash_method: string;
   custodian: string;
+  needs_admin_check?: boolean;
 }
 
 export interface MoneyStatementItem {
@@ -81,6 +82,7 @@ export interface MoneyTransactionItem {
   matched_amount: string;
   difference: string;
   status: 'matched' | 'partial' | 'unmatched' | 'pending';
+  result_label?: string;
   is_cash_withdrawal: boolean;
   duplicate_flag: boolean;
   note: string;
@@ -113,6 +115,7 @@ export interface MoneyDocumentItem {
   month: string;
   file_url: string;
   is_linked: boolean;
+  receipt_status?: string;
 }
 
 export interface MoneyAuditLogItem {
@@ -156,16 +159,59 @@ export interface AdminMoneyClientSummary {
   latest_bookkeeping_update_at: string;
 }
 
+export interface MoneyNoticeItem {
+  id: string;
+  filename: string;
+  document_type: string;
+  vendor: string;
+  due_date: string;
+  amount: string;
+  currency: string;
+  file_url: string;
+}
+
 export interface AdminClientMoneyDetail {
   client_id: string;
+  client_name?: string;
   currency: string;
   health: ClientHealthStatus;
+  is_provisional?: boolean;
+  processing_files_count?: number;
+  data_version?: string;
+  last_updated?: string;
   summary: {
     total_in: string;
     total_out: string;
+    receipt_matched?: string;
+    explained_only?: string;
     documented: string;
     unexplained: string;
     progress_pct: number;
+  };
+  bank?: {
+    accounts_count: number;
+    statements_count: number;
+    opening_balance: string;
+    closing_balance: string;
+    total_in: string;
+    total_out: string;
+    has_mismatch: boolean;
+  };
+  cash?: {
+    accounts_count: number;
+    statements_count: number;
+    entries_count: number;
+    closing_balance: string;
+    total_in: string;
+    total_out: string;
+  };
+  receipts?: {
+    total_count: number;
+    linked_count: number;
+    unlinked_count: number;
+    needs_review_count?: number;
+    notices_count?: number;
+    total_amount: string;
   };
   excluded_iban_mismatch: {
     statements_count: number;
@@ -181,6 +227,7 @@ export interface AdminClientMoneyDetail {
   transactions: MoneyTransactionItem[];
   alerts: MoneyAlertItem[];
   documents: MoneyDocumentItem[];
+  notices?: MoneyNoticeItem[];
   audit_logs: MoneyAuditLogItem[];
 }
 
@@ -485,6 +532,31 @@ export async function requestMissingDocumentForAlert(alertId: string, note = '',
   return await res.json();
 }
 
+export async function requestMissingStatement(
+  clientId: string,
+  payload: {
+    month: string;
+    account_id?: string;
+    bank_name?: string;
+    iban?: string;
+    note?: string;
+  },
+): Promise<{ ok: boolean }> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/client/${encodeURIComponent(clientId)}/request-statement`,
+    {
+      method: 'POST',
+      headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not send statement request.' }));
+    throw new Error(error.detail || 'Could not send statement request.');
+  }
+  return res.json();
+}
+
 export async function bulkRequestMissingDocuments(
   clientId: string,
   transactionIds: string[],
@@ -515,12 +587,101 @@ export function getAdminMoneyPdfExportUrl(clientId: string, month?: string): str
   return `${base}/api/money/admin/client/${encodeURIComponent(clientId)}/export.pdf${qs}`;
 }
 
+export async function deleteMoneyAccountCascade(accountId: string): Promise<void> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: 'DELETE',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not delete bank account.' }));
+    throw new Error(error.detail || 'Could not delete bank account.');
+  }
+}
+
+export async function deleteMoneyDocumentCascade(docId: string): Promise<void> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/documents/${encodeURIComponent(docId)}?entire_file=true`,
+    {
+      method: 'DELETE',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not delete receipt.' }));
+    throw new Error(error.detail || 'Could not delete receipt.');
+  }
+}
+
+export async function deleteMoneyStatementCascade(statementId: string): Promise<void> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/statements/${encodeURIComponent(statementId)}`,
+    {
+      method: 'DELETE',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not delete statement.' }));
+    throw new Error(error.detail || 'Could not delete statement.');
+  }
+}
+
+export async function generateAgendaCsv(
+  clientId: string,
+  month: string,
+  scope: 'bank' | 'cash',
+  accountId?: string,
+): Promise<{ ok: boolean; filename: string; rows: number; csv: string }> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/client/${encodeURIComponent(clientId)}/generate-csv`,
+    {
+      method: 'POST',
+      headers: moneyAuthHeaders({ 'Content-Type': 'application/json', 'x-user-role': 'admin' }),
+      body: JSON.stringify({ month, scope, account_id: accountId || null }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not generate CSV.' }));
+    throw new Error(error.detail || 'Could not generate CSV.');
+  }
+  return res.json();
+}
+
+export async function cleanupClientMoneyData(
+  clientId: string,
+  resetAll = false,
+): Promise<{ ok: boolean; orphans_deleted?: number; unresolved_alerts_cleared?: number }> {
+  const qs = resetAll ? '?reset_all=true' : '';
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/client/${encodeURIComponent(clientId)}/cleanup${qs}`,
+    {
+      method: 'POST',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Cleanup failed.' }));
+    throw new Error(error.detail || 'Cleanup failed.');
+  }
+  return res.json();
+}
+
 export async function downloadAdminMoneyExport(
   clientId: string,
-  month: string | undefined,
+  filtersOrMonth: string | { month?: string; iban?: string; type?: string; tz?: string } | undefined,
   format: 'xlsx' | 'pdf',
-): Promise<void> {
-  const query = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
+): Promise<{ dataVersion: string; isProvisional: boolean }> {
+  const params = new URLSearchParams();
+  const opts = typeof filtersOrMonth === 'string' ? { month: filtersOrMonth } : (filtersOrMonth || {});
+  if (opts.month && opts.month !== 'all') params.set('month', opts.month);
+  if (opts.iban && opts.iban !== 'all') params.set('iban', opts.iban);
+  if (opts.type && opts.type !== 'all') params.set('type', opts.type);
+  if (opts.tz) params.set('tz', opts.tz);
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : '';
   const res = await fetchWithBackendFallback(
     `/api/money/admin/client/${encodeURIComponent(clientId)}/export.${format}${query}`,
     {
@@ -531,6 +692,8 @@ export async function downloadAdminMoneyExport(
     const error = await res.json().catch(() => ({ detail: 'Money report download failed.' }));
     throw new Error(error.detail || 'Money report download failed.');
   }
+  const dataVersion = res.headers.get('X-Money-Data-Version') || '';
+  const isProvisional = res.headers.get('X-Money-Provisional') === '1';
   const blobUrl = URL.createObjectURL(await res.blob());
   const link = document.createElement('a');
   link.href = blobUrl;
@@ -539,4 +702,20 @@ export async function downloadAdminMoneyExport(
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+  return { dataVersion, isProvisional };
+}
+
+export async function approveMoneyAccount(accountId: string): Promise<{ ok: boolean }> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/accounts/${encodeURIComponent(accountId)}/approve`,
+    {
+      method: 'POST',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Failed to approve account.' }));
+    throw new Error(error.detail || 'Failed to approve account.');
+  }
+  return res.json();
 }
