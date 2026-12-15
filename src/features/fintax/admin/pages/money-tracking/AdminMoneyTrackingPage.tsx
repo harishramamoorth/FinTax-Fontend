@@ -309,6 +309,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [txSearch, setTxSearch] = useState<string>('');
   const [unlinkedDocsOnly, setUnlinkedDocsOnly] = useState<boolean>(false);
+  const [ibanOptionsByClient, setIbanOptionsByClient] = useState<Record<string, string[]>>({});
 
   // Side Panel & Selection
   const [activeTxId, setActiveTxId] = useState<string | null>(null);
@@ -365,6 +366,16 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
         type: filterType,
         status: 'all',
       });
+      if (filterIban === 'all') {
+        const ibans = [
+          ...data.accounts.map((account) => account.iban).filter(Boolean),
+          ...data.statements.map((statement) => statement.iban).filter(Boolean),
+        ];
+        setIbanOptionsByClient((previous) => ({
+          ...previous,
+          [data.client_id]: Array.from(new Set([...(previous[data.client_id] || []), ...ibans])).sort(),
+        }));
+      }
       setDetail(data);
     } catch (err: any) {
       setError(err?.message || 'Failed to load client detail.');
@@ -597,10 +608,12 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
   );
 
   const availableIbans = useMemo(() => {
-    const s = new Set<string>();
-    (detail?.statements || []).forEach((st) => st.iban && s.add(st.iban));
+    const clientId = detail?.client_id;
+    const s = new Set(ibanOptionsByClient[clientId || ''] || []);
+    (detail?.accounts || []).forEach((account) => account.iban && s.add(account.iban));
+    (detail?.statements || []).forEach((statement) => statement.iban && s.add(statement.iban));
     return Array.from(s).sort();
-  }, [detail]);
+  }, [detail, ibanOptionsByClient]);
 
   const handleExplainSubmit = async () => {
     if (!explainTx || !explainNote.trim() || !selectedClientId) return;
