@@ -465,15 +465,32 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       resolved: latestRecord.status !== 'needs_information',
     }] : []);
 
-    if (hydratedRecordId === latestRecord.id) return;
+    const hydrateKey = `${latestRecord.id}:${latestRecord.updated_at || ''}`;
+    if (hydratedRecordId === hydrateKey) return;
     const data = latestRecord.data;
+    const fieldSources = isObject(data.field_sources) ? data.field_sources : {};
+    const defaultSrc: 'by_you' | 'from_document' | 'by_fintax' = stringValue(data.created_by_admin) ? 'by_fintax' : 'by_you';
+    const pickSource = (
+      key: string,
+      fallback: 'by_you' | 'from_document' | 'by_fintax',
+    ): 'by_you' | 'from_document' | 'by_fintax' => {
+      const s = stringValue(fieldSources[key]);
+      return s === 'from_document' || s === 'by_fintax' || s === 'by_you' ? s : fallback;
+    };
     setCompanyMeta({
-      name: { value: stringValue(data.company_name) || props.companyName || '', source: 'by_you' },
-      address: { value: stringValue(data.address), source: 'by_you' },
-      industry: { value: stringValue(data.industry), source: 'by_you' },
-      vatId: { value: stringValue(data.vat_id), source: 'by_fintax' },
+      name: { value: stringValue(data.company_name) || props.companyName || '', source: pickSource('company_name', defaultSrc) },
+      address: { value: stringValue(data.address), source: pickSource('address', defaultSrc) },
+      industry: { value: stringValue(data.industry), source: pickSource('industry', defaultSrc) },
+      vatId: { value: stringValue(data.vat_id), source: pickSource('vat_id', 'by_fintax') },
     });
-    setLegalForm(data.legal_form === 'sole_proprietorship' || data.legal_form === 'gmbh_ug' ? data.legal_form : '');
+    const rawLegal = stringValue(data.legal_form).toLowerCase();
+    setLegalForm(
+      rawLegal === 'sole_proprietorship' || rawLegal.includes('einzel') || rawLegal.includes('freiberuf')
+        ? 'sole_proprietorship'
+        : rawLegal === 'gmbh_ug' || rawLegal.includes('gmbh') || rawLegal.includes('ug') || rawLegal === 'gbr' || rawLegal === 'ohg' || rawLegal === 'kg'
+          ? 'gmbh_ug'
+          : '',
+    );
     setSituation(data.situation === 'new' || data.situation === 'existing_no_adviser' || data.situation === 'switching_adviser'
       ? data.situation
       : '');
@@ -507,6 +524,23 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         typedValue: stringValue(answer.typedValue) || undefined,
       };
     }
+    const adminPrefillMap: Array<[string, string]> = [
+      ['tax_number', stringValue(data.tax_number)],
+      ['bank_account', stringValue(data.iban)],
+      ['shareholders_tax_ids', stringValue(data.shareholders_tax_ids)],
+      ['company_number', stringValue(data.company_number)],
+      ['bg_data', stringValue(data.bg_data)],
+    ];
+    for (const [itemId, val] of adminPrefillMap) {
+      if (val && !restoredAnswers[itemId]?.done) {
+        restoredAnswers[itemId] = {
+          done: true,
+          summary: val,
+          typedValue: val,
+          source: 'by_fintax',
+        };
+      }
+    }
     setAnswers(restoredAnswers);
     const handover = isObject(data.adviser_handover) ? data.adviser_handover : {};
     setAdviserHandover({
@@ -517,7 +551,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     setPoaSigned(data.poa_signed === true);
     setPoaSignerName(stringValue(data.poa_signer_name));
     setPoaSignedDate(stringValue(data.poa_signed_date) || null);
-    setHydratedRecordId(latestRecord.id);
+    setHydratedRecordId(hydrateKey);
   }, [hydratedClientKey, hydratedRecordId, latestRecord, props.clientKey, props.companyName, recordsQuery.isSuccess]);
 
   const recordDataForSave = (): JsonObject => {

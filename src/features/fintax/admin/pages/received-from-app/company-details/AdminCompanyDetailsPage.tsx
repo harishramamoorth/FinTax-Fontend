@@ -8,16 +8,21 @@ import {
   Check,
   Clock3,
   Download,
+  Edit3,
   FileSpreadsheet,
   FileText,
+  Lock,
+  Plus,
   RefreshCw,
   Save,
   Search,
   Send,
+  Trash2,
+  UploadCloud,
   UserRound,
 } from 'lucide-react';
 import { Button, Panel } from '@/components/ui/primitives';
-import { driveFileContentUrl, fetchWithBackendFallback, getClientAuthToken } from '@/services/driveFiles';
+import { driveFileContentUrl, fetchWithBackendFallback, getClientAuthToken, uploadAccountingDriveFile } from '@/services/driveFiles';
 import { getClientStatusMessage } from '../../../../client/domain/clientMessages';
 import type { ItemWorkflowStatus } from '../../../../client/domain/clientStatus';
 import { PORTAL_ITEM_TYPES } from '../../../../client/domain/itemTypes';
@@ -240,6 +245,16 @@ function statusStyle(status: ItemWorkflowStatus) {
   }
 }
 
+interface ContactPersonForm {
+  id: string;
+  name: string;
+  role: string;
+  phone: string;
+  email: string;
+  whatsappConsent: boolean;
+  whatsappConsentDate?: string;
+}
+
 interface CompanyFormState {
   companyName: string;
   legalForm: string;
@@ -255,10 +270,16 @@ interface CompanyFormState {
   contactRole: string;
   contactPhone: string;
   contactEmail: string;
+  contactsList: ContactPersonForm[];
   poaSigned: boolean;
   poaSignerName: string;
+  shareholdersTaxIds: string;
+  companyNumber: string;
+  bgData: string;
   previousAdviserFirm: string;
   previousAdviserContact: string;
+  previousAdviserConsent: boolean;
+  contactWhatsappConsent: boolean;
 }
 
 function buildCompanyForm(
@@ -266,11 +287,36 @@ function buildCompanyForm(
   existing?: AdminCompanyDetailsRecord | null,
 ): CompanyFormState {
   const d = existing?.data || {};
-  const contacts = Array.isArray(d.contacts) && isRecord(d.contacts[0]) ? d.contacts[0] : {};
+  const rawContacts = Array.isArray(d.contacts) ? d.contacts.filter(isRecord) : [];
+  const contacts = rawContacts[0] || {};
+  const contactsList: ContactPersonForm[] = rawContacts.map((c, idx) => ({
+    id: asString(c.id) || `contact-${idx + 1}`,
+    name: asString(c.name),
+    role: asString(c.role) || 'Managing Director',
+    phone: asString(c.phone),
+    email: asString(c.email),
+    whatsappConsent: Boolean(c.whatsappConsent),
+    whatsappConsentDate: asString(c.whatsappConsentDate) || undefined,
+  }));
+  if (contactsList.length === 0 && client?.email) {
+    contactsList.push({
+      id: 'contact-1',
+      name: '',
+      role: 'Managing Director',
+      phone: '',
+      email: client.email,
+      whatsappConsent: false,
+    });
+  }
   const handover = isRecord(d.adviser_handover) ? d.adviser_handover : {};
+  const rawLegal = asString(d.legal_form).toLowerCase();
+  const normalizedLegal =
+    rawLegal === 'sole_proprietorship' || rawLegal.includes('einzel') || rawLegal.includes('freiberuf')
+      ? 'sole_proprietorship'
+      : 'gmbh_ug';
   return {
     companyName: asString(d.company_name) || client?.company_name || existing?.company_name || '',
-    legalForm: asString(d.legal_form) || 'GmbH',
+    legalForm: asString(d.legal_form) ? normalizedLegal : 'gmbh_ug',
     industry: asString(d.industry) || '',
     address: asString(d.address) || '',
     taxNumber: asString(d.tax_number) || '',
@@ -285,10 +331,16 @@ function buildCompanyForm(
     contactRole: asString(contacts.role) || 'Managing Director',
     contactPhone: asString(contacts.phone) || '',
     contactEmail: asString(contacts.email) || client?.email || '',
+    contactsList,
     poaSigned: Boolean(d.poa_signed),
     poaSignerName: asString(d.poa_signer_name) || '',
+    shareholdersTaxIds: asString(d.shareholders_tax_ids) || '',
+    companyNumber: asString(d.company_number) || '',
+    bgData: asString(d.bg_data) || '',
     previousAdviserFirm: asString(handover.firmName) || '',
     previousAdviserContact: asString(handover.contact) || '',
+    previousAdviserConsent: Boolean(handover.consent),
+    contactWhatsappConsent: Boolean(contacts.whatsappConsent),
   };
 }
 
@@ -305,6 +357,9 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const [refreshing, setRefreshing] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
+  const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [adminStep, setAdminStep] = useState<'company' | 'contacts' | 'documents' | 'sign'>('company');
   const [formState, setFormState] = useState<CompanyFormState>(() => buildCompanyForm());
 
   const items = useMemo(() => records.map(mapCompanyRecord), [records]);
@@ -411,8 +466,49 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       };
       const now = new Date().toISOString();
+      const prevData = (activeRecord?.data || {}) as Record<string, unknown>;
+      const mergedContacts = formState.contactsList
+        .filter((c) => c.name.trim() || c.email.trim() || c.phone.trim())
+        .map((c) => ({
+          id: c.id,
+          name: c.name.trim(),
+          role: c.role.trim(),
+          phone: c.phone.trim(),
+          email: c.email.trim(),
+          whatsappConsent: c.whatsappConsent,
+          whatsappConsentDate: c.whatsappConsent
+            ? (c.whatsappConsentDate || new Date().toISOString().slice(0, 10))
+            : undefined,
+        }));
+      const prevSources = (
+        prevData.field_sources && typeof prevData.field_sources === 'object'
+          ? prevData.field_sources
+          : {}
+      ) as Record<string, string>;
+      const nextSources: Record<string, string> = { ...prevSources };
+      const adminTaggedFields: Array<[string, unknown]> = [
+        ['company_name', formState.companyName.trim()],
+        ['legal_form', formState.legalForm.trim()],
+        ['industry', formState.industry.trim()],
+        ['address', formState.address.trim()],
+        ['tax_number', formState.taxNumber.trim()],
+        ['tax_office', formState.taxOffice.trim()],
+        ['vat_id', formState.vatId.trim()],
+        ['iban', formState.iban.trim()],
+        ['situation', formState.situation],
+        ['has_employees', formState.hasEmployees],
+        ['shareholders_tax_ids', formState.shareholdersTaxIds.trim()],
+        ['company_number', formState.companyNumber.trim()],
+        ['bg_data', formState.bgData.trim()],
+      ];
+      for (const [k, v] of adminTaggedFields) {
+        if (v !== '' && v !== false && !nextSources[k]) {
+          nextSources[k] = 'by_fintax';
+        }
+      }
+
       const payloadData: Record<string, unknown> = {
-        ...(activeRecord?.data || {}),
+        ...prevData,
         company_name: formState.companyName.trim(),
         legal_form: formState.legalForm.trim(),
         industry: formState.industry.trim(),
@@ -423,26 +519,24 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         iban: formState.iban.trim(),
         situation: formState.situation,
         has_employees: formState.hasEmployees,
-        poa_signed: formState.poaSigned,
-        poa_signer_name: formState.poaSignerName.trim(),
+        // Authorized signatory & digital POA signature remain strictly client-controlled (read-only in Admin)
+        poa_signed: Boolean(prevData.poa_signed),
+        poa_signer_name: asString(prevData.poa_signer_name),
+        shareholders_tax_ids: formState.shareholdersTaxIds.trim(),
+        company_number: formState.companyNumber.trim(),
+        bg_data: formState.bgData.trim(),
         created_by_admin: actorName,
         assignee: activeItem?.assignee || actorName,
-        contacts: formState.contactName.trim()
-          ? [{
-              name: formState.contactName.trim(),
-              role: formState.contactRole.trim(),
-              phone: formState.contactPhone.trim(),
-              email: formState.contactEmail.trim(),
-            }]
-          : [],
+        field_sources: nextSources,
+        contacts: mergedContacts,
         ...(formState.situation === 'switching_adviser'
           ? {
-              adviser_handover: {
-                firmName: formState.previousAdviserFirm.trim(),
-                contact: formState.previousAdviserContact.trim(),
-                consent: true,
-              },
-            }
+            adviser_handover: {
+              firmName: formState.previousAdviserFirm.trim(),
+              contact: formState.previousAdviserContact.trim(),
+              consent: formState.previousAdviserConsent,
+            },
+          }
           : {}),
       };
 
@@ -481,11 +575,92 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
       }
 
       setNotice(`Company details saved for ${formState.companyName.trim()} and synced to the client portal.`);
+      setIsEditing(false);
       await refreshItems(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Failed to save company details.');
     } finally {
       setSavingForm(false);
+    }
+  };
+
+  const handleAdminDocumentUpload = async (itemId: string, file?: File) => {
+    if (!file || !selectedClientFolder) return;
+    setUploadingItemId(itemId);
+    setError('');
+    try {
+      const nowDate = new Date();
+      const uploaded = await uploadAccountingDriveFile(
+        file,
+        selectedClientFolder,
+        'Formation',
+        itemId,
+        { year: nowDate.getFullYear(), month: nowDate.getMonth() + 1 },
+        { allowLocalFallback: false, createDemoOcrRecord: false },
+      );
+      const prevData = (activeRecord?.data || {}) as Record<string, unknown>;
+      const prevAnswers = isRecord(prevData.answers) ? prevData.answers : {};
+      const prevFiles = Array.isArray(prevData.files) ? prevData.files : [];
+      const nextAnswers = {
+        ...prevAnswers,
+        [itemId]: {
+          done: true,
+          summary: file.name,
+          source: 'by_fintax',
+          fileName: file.name,
+          fileId: uploaded.id,
+        },
+      };
+      const nextFiles = [
+        ...prevFiles,
+        { file_id: uploaded.id, file_name: file.name, item_id: itemId, source: 'by_fintax' },
+      ];
+      const token = getClientAuthToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-user-role': 'admin',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      if (activeRecord) {
+        await updateAdminCompanyDetailsRecord(activeRecord.id, {
+          status: activeRecord.status === 'draft' ? 'submitted' : (activeRecord.status as AdminCompanyDetailsStatus),
+          data: {
+            ...prevData,
+            answers: nextAnswers,
+            files: nextFiles,
+          },
+        });
+      } else {
+        const res = await fetchWithBackendFallback('/api/client/areas/staff/stamm/records', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            client_folder: selectedClientFolder,
+            record_type: 'company_details',
+            status: 'submitted',
+            data: {
+              ...prevData,
+              company_name: formState.companyName.trim() || selectedClient?.company_name || selectedClientFolder,
+              legal_form: formState.legalForm,
+              situation: formState.situation,
+              has_employees: formState.hasEmployees,
+              created_by_admin: actorName,
+              answers: nextAnswers,
+              files: nextFiles,
+            },
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: 'Could not attach uploaded file.' }));
+          throw new Error(err.detail || 'Could not attach uploaded file.');
+        }
+      }
+      setNotice(`Uploaded "${file.name}" for ${formState.companyName || selectedClientFolder} and synced to client portal.`);
+      await refreshItems(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Failed to upload document.');
+    } finally {
+      setUploadingItemId(null);
     }
   };
 
@@ -731,10 +906,12 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                   <button
                     key={client.id}
                     type="button"
-                    onClick={() => setSelectedClientFolder(client.client_folder)}
-                    className={`w-full px-3.5 py-3 text-left transition ${
-                      isSelected ? 'bg-violet-50/90 border-s-4 border-violet-600' : 'hover:bg-slate-50'
-                    }`}
+                    onClick={() => {
+                      setSelectedClientFolder(client.client_folder);
+                      setIsEditing(false);
+                    }}
+                    className={`w-full px-3.5 py-3 text-left transition ${isSelected ? 'bg-violet-50/90 border-s-4 border-violet-600' : 'hover:bg-slate-50'
+                      }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-xs font-bold text-slate-900">
@@ -797,6 +974,23 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={isEditing ? 'outline' : 'primary'}
+                      onClick={() => {
+                        if (isEditing) {
+                          const clientObj = clients.find((c) => c.client_folder === selectedClientFolder) || null;
+                          setFormState(buildCompanyForm(clientObj, activeRecord));
+                          setIsEditing(false);
+                        } else {
+                          setAdminStep('company');
+                          setIsEditing(true);
+                        }
+                      }}
+                    >
+                      <Edit3 className="me-1.5 size-3.5" />
+                      {isEditing ? 'Cancel Edit' : activeRecord ? 'Edit' : 'Fill Details'}
+                    </Button>
                     <Button size="sm" variant="outline" onClick={downloadMasterDataSheet}>
                       <Download className="me-1.5 size-3.5" /> Stammdatenblatt
                     </Button>
@@ -810,210 +1004,678 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                 </div>
               </Panel>
 
-              {/* Direct Company Master-Data Form (Admin OR Client can fill/update) */}
-              <Panel className="p-4 sm:p-5">
-                <form onSubmit={(e) => void handleSaveCompanyForm(e)} className="space-y-4">
+              {/* Single Output Summary (Default) vs 4-Step Edit Form (Only when Edit clicked) */}
+              {!isEditing ? (
+                <Panel className="p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">Company Master Data Form (Stammdaten)</h3>
+                      <h3 className="text-sm font-bold text-slate-900">Company Master Data Overview</h3>
                       <p className="text-[11px] text-slate-500">
-                        Changes saved here update the client&apos;s company profile immediately.
+                        {activeRecord
+                          ? 'Showing live company details & client uploads. Click Edit to update any field.'
+                          : 'No company details submitted by client yet. Click Fill Details to enter on their behalf.'}
                       </p>
                     </div>
-                    <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
-                      <Save className="me-1.5 size-3.5" />
-                      {savingForm ? 'Saving…' : 'Save Company Details'}
-                    </Button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                    <div className="sm:col-span-2">
-                      <label className="block font-semibold text-slate-700 mb-1">Company Name (Firmenname) *</label>
-                      <input
-                        required
-                        value={formState.companyName}
-                        onChange={(e) => setFormState((p) => ({ ...p, companyName: e.target.value }))}
-                        placeholder="e.g. Muster Gastro GmbH"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
-                      />
+                  {!activeRecord ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-500">
+                      No submission from client yet. Click <strong>Fill Details</strong> above to enter company master data for this client.
+                    </div>
+                  ) : (
+                    <div className="space-y-4 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {[
+                          ['Company Name', formState.companyName || '—'],
+                          ['Legal Form', formState.legalForm === 'sole_proprietorship' ? 'Sole proprietorship' : 'GmbH / UG'],
+                          [
+                            'Onboarding Mode',
+                            formState.situation === 'switching_adviser'
+                              ? 'Switching tax adviser'
+                              : formState.situation === 'existing_no_adviser'
+                                ? 'Existing without adviser'
+                                : 'New business',
+                          ],
+                          ['Employees', formState.hasEmployees ? 'Yes' : 'No'],
+                          ['Business Address', formState.address || '—'],
+                          ['Industry Sector', formState.industry || '—'],
+                          ['Primary Business IBAN', formState.iban || '—'],
+                          ['Tax Number (Steuernummer)', formState.taxNumber || '—'],
+                          ['Tax Office (Finanzamt)', formState.taxOffice || '—'],
+                          ['VAT ID (USt-IdNr.)', formState.vatId || '—'],
+                          ["Shareholders' Tax IDs", formState.shareholdersTaxIds || '—'],
+                          ['Company Number', formState.companyNumber || '—'],
+                          ['BG Data', formState.bgData || '—'],
+                          [
+                            'Power of Attorney',
+                            formState.poaSigned
+                              ? `✓ Signed by ${formState.poaSignerName || 'client'}`
+                              : 'Waiting for client signature',
+                          ],
+                        ].map(([label, val]) => (
+                          <div key={label} className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
+                            <div className="mt-0.5 font-medium text-slate-900 break-words">{val}</div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {formState.situation === 'switching_adviser' && (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
+                            Previous Tax Adviser Handover
+                          </div>
+                          <div className="text-slate-800">
+                            {formState.previousAdviserFirm || '—'} · {formState.previousAdviserContact || '—'} ·{' '}
+                            {formState.previousAdviserConsent ? 'Consent given ✓' : 'No consent yet'}
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="text-[11px] font-bold text-slate-700 mb-2">
+                          Authorized Contact Persons ({formState.contactsList.length})
+                        </div>
+                        {formState.contactsList.length === 0 ? (
+                          <p className="text-slate-500">No contact persons added yet.</p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {formState.contactsList.map((c) => (
+                              <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-3">
+                                <div className="font-bold text-slate-900">
+                                  {c.name || 'Unnamed'}{' '}
+                                  {c.role && <span className="font-normal text-slate-500">· {c.role}</span>}
+                                </div>
+                                <div className="text-[11px] text-slate-600 mt-1">
+                                  {[c.phone, c.email].filter(Boolean).join(' · ') || 'No phone/email'}
+                                </div>
+                                <div className="mt-1 text-[10px] font-semibold">
+                                  {c.whatsappConsent ? (
+                                    <span className="text-emerald-700">
+                                      ✓ WhatsApp consent{c.whatsappConsentDate ? ` (${c.whatsappConsentDate})` : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">No WhatsApp consent</span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </Panel>
+              ) : (
+                <Panel className="p-4 sm:p-5">
+                  <form onSubmit={(e) => void handleSaveCompanyForm(e)} className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Company Master Data Form (Stammdaten)</h3>
+                        <p className="text-[11px] text-slate-500">
+                          Changes saved here update the client&apos;s company profile immediately.
+                        </p>
+                      </div>
+                      <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
+                        <Save className="me-1.5 size-3.5" />
+                        {savingForm ? 'Saving…' : 'Save & Sync to Client'}
+                      </Button>
                     </div>
 
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Legal Form (Rechtsform)</label>
-                      <select
-                        value={formState.legalForm}
-                        onChange={(e) => setFormState((p) => ({ ...p, legalForm: e.target.value }))}
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                      >
-                        <option value="Einzelunternehmen">Einzelunternehmen</option>
-                        <option value="GmbH">GmbH</option>
-                        <option value="UG (haftungsbeschränkt)">UG (haftungsbeschränkt)</option>
-                        <option value="GbR">GbR</option>
-                        <option value="OHG">OHG</option>
-                        <option value="KG">KG</option>
-                        <option value="GmbH & Co. KG">GmbH &amp; Co. KG</option>
-                        <option value="Freiberufler">Freiberufler</option>
-                      </select>
+                    {/* 4-Step Tab Bar matching Client Company Details */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { id: 'company' as const, num: 1, label: 'Company & Profile' },
+                        { id: 'contacts' as const, num: 2, label: `Contacts (${formState.contactsList.length})` },
+                        { id: 'documents' as const, num: 3, label: 'Documents' },
+                        { id: 'sign' as const, num: 4, label: 'Signatory (Client Only)' },
+                      ].map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setAdminStep(st.id)}
+                          className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${adminStep === st.id
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                        >
+                          <span
+                            className={`grid size-5 shrink-0 place-items-center rounded-full text-[10px] font-bold ${adminStep === st.id ? 'bg-white/20 text-white' : 'bg-white text-slate-700 border border-slate-200'
+                              }`}
+                          >
+                            {st.num}
+                          </span>
+                          <span className="truncate">{st.label}</span>
+                        </button>
+                      ))}
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <label className="block font-semibold text-slate-700 mb-1">Business Address (Straße, PLZ, Ort)</label>
-                      <input
-                        value={formState.address}
-                        onChange={(e) => setFormState((p) => ({ ...p, address: e.target.value }))}
-                        placeholder="Hauptstraße 1, 63450 Hanau"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Industry (Branche)</label>
-                      <input
-                        value={formState.industry}
-                        onChange={(e) => setFormState((p) => ({ ...p, industry: e.target.value }))}
-                        placeholder="Gastronomie, Bau, Handel…"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Tax Number (Steuernummer)</label>
-                      <input
-                        value={formState.taxNumber}
-                        onChange={(e) => setFormState((p) => ({ ...p, taxNumber: e.target.value }))}
-                        placeholder="035 228 61234"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Tax Office (Finanzamt)</label>
-                      <input
-                        value={formState.taxOffice}
-                        onChange={(e) => setFormState((p) => ({ ...p, taxOffice: e.target.value }))}
-                        placeholder="Finanzamt Hanau"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">VAT ID (USt-IdNr.)</label>
-                      <input
-                        value={formState.vatId}
-                        onChange={(e) => setFormState((p) => ({ ...p, vatId: e.target.value }))}
-                        placeholder="DE123456789"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block font-semibold text-slate-700 mb-1">Primary Business IBAN</label>
-                      <input
-                        value={formState.iban}
-                        onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
-                        placeholder="DE44 5001 0517 5407 3249 31"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Onboarding Situation</label>
-                      <select
-                        value={formState.situation}
-                        onChange={(e) => setFormState((p) => ({ ...p, situation: e.target.value as CompanyFormState['situation'] }))}
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                      >
-                        <option value="new">New business (Neugründung)</option>
-                        <option value="existing_no_adviser">Existing without adviser</option>
-                        <option value="switching_adviser">Switching adviser (Kanzleiwechsel)</option>
-                      </select>
-                    </div>
-
-                    {formState.situation === 'switching_adviser' && (
-                      <>
+                    {adminStep === 'company' && (
+                      <div className="space-y-4 text-xs">
+                        {/* Step 1A: Legal Structure */}
                         <div>
-                          <label className="block font-semibold text-slate-700 mb-1">Previous Tax Adviser</label>
-                          <input
-                            value={formState.previousAdviserFirm}
-                            onChange={(e) => setFormState((p) => ({ ...p, previousAdviserFirm: e.target.value }))}
-                            placeholder="Previous firm name"
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                          />
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 mb-1">
+                            Step 1A · Legal Structure
+                          </p>
+                          <p className="font-bold text-slate-900 mb-2">What is your company&apos;s legal form?</p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {[
+                              { id: 'sole_proprietorship', title: 'Sole proprietorship', sub: 'Incl. freelancers (Freiberufler)' },
+                              { id: 'gmbh_ug', title: 'GmbH / UG', sub: 'Limited liability company' },
+                            ].map((lf) => (
+                              <button
+                                key={lf.id}
+                                type="button"
+                                onClick={() => setFormState((p) => ({ ...p, legalForm: lf.id }))}
+                                className={`rounded-xl border p-3 text-left transition ${formState.legalForm === lf.id
+                                  ? 'border-slate-900 bg-slate-900/5 ring-1 ring-slate-900'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50'
+                                  }`}
+                              >
+                                <div className="font-bold text-slate-900">{lf.title}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">{lf.sub}</div>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div className="sm:col-span-2">
-                          <label className="block font-semibold text-slate-700 mb-1">Previous Adviser Contact</label>
-                          <input
-                            value={formState.previousAdviserContact}
-                            onChange={(e) => setFormState((p) => ({ ...p, previousAdviserContact: e.target.value }))}
-                            placeholder="Email / phone of previous adviser"
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                          />
+
+                        {/* Step 1B: Onboarding Mode */}
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 mb-1">
+                            Step 1B · Onboarding Mode
+                          </p>
+                          <p className="font-bold text-slate-900 mb-2">What is your current business situation?</p>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            {[
+                              { id: 'new' as const, title: 'New business', sub: 'No tax number yet — FinTax handles registrations for you.' },
+                              { id: 'existing_no_adviser' as const, title: 'Existing business without tax adviser', sub: 'You handled taxes yourself until now.' },
+                              { id: 'switching_adviser' as const, title: 'Existing business, switching tax adviser', sub: 'We request historical data directly from your previous adviser.' },
+                            ].map((sit) => (
+                              <button
+                                key={sit.id}
+                                type="button"
+                                onClick={() => setFormState((p) => ({ ...p, situation: sit.id }))}
+                                className={`rounded-xl border p-3 text-left transition ${formState.situation === sit.id
+                                  ? 'border-slate-900 bg-slate-900/5 ring-1 ring-slate-900'
+                                  : 'border-slate-200 bg-white hover:bg-slate-50'
+                                  }`}
+                              >
+                                <div className="font-bold text-slate-900">{sit.title}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">{sit.sub}</div>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </>
+
+                        {/* Employees Yes / No */}
+                        <div>
+                          <label className="block font-bold text-slate-900 mb-1.5">
+                            {formState.situation === 'new'
+                              ? 'Do you plan to hire employees?'
+                              : formState.situation
+                                ? 'Do you employ staff?'
+                                : 'Do you have or plan to hire employees?'}
+                          </label>
+                          <div className="inline-flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setFormState((p) => ({ ...p, hasEmployees: true }))}
+                              className={`rounded-xl border px-4 py-1.5 font-semibold ${formState.hasEmployees ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700'
+                                }`}
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFormState((p) => ({ ...p, hasEmployees: false }))}
+                              className={`rounded-xl border px-4 py-1.5 font-semibold ${!formState.hasEmployees ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700'
+                                }`}
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="sm:col-span-2">
+                            <label className="block font-semibold text-slate-700 mb-1">Company name *</label>
+                            <input
+                              required
+                              value={formState.companyName}
+                              onChange={(e) => setFormState((p) => ({ ...p, companyName: e.target.value }))}
+                              placeholder="e.g. Muster Gastro GmbH"
+                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Business address</label>
+                            <input
+                              value={formState.address}
+                              onChange={(e) => setFormState((p) => ({ ...p, address: e.target.value }))}
+                              placeholder="Hauptstraße 1, 63450 Hanau"
+                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">Industry sector *</label>
+                            <select
+                              value={formState.industry || 'Restaurant / hotel'}
+                              onChange={(e) => setFormState((p) => ({ ...p, industry: e.target.value }))}
+                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 focus:border-violet-400 focus:outline-none"
+                            >
+                              <option value="Restaurant / hotel">Restaurant / hotel</option>
+                              <option value="Construction">Construction</option>
+                              <option value="Logistics & transport">Logistics &amp; transport</option>
+                              <option value="Security & cleaning">Security &amp; cleaning</option>
+                              <option value="IT & Software">IT &amp; Software</option>
+                              <option value="Retail & E-Commerce">Retail &amp; E-Commerce</option>
+                              <option value="Consulting">Consulting</option>
+                              {formState.industry &&
+                                ![
+                                  'Restaurant / hotel',
+                                  'Construction',
+                                  'Logistics & transport',
+                                  'Security & cleaning',
+                                  'IT & Software',
+                                  'Retail & E-Commerce',
+                                  'Consulting',
+                                ].includes(formState.industry) && (
+                                  <option value={formState.industry}>{formState.industry}</option>
+                                )}
+                            </select>
+                            {formState.hasEmployees &&
+                              ['Restaurant / hotel', 'Construction', 'Logistics & transport', 'Security & cleaning'].includes(
+                                formState.industry,
+                              ) && (
+                                <p className="mt-1.5 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] text-amber-900">
+                                  Note: This industry activates Immediate Notification (Sofortmeldung) in Payroll.
+                                </p>
+                              )}
+                          </div>
+                        </div>
+
+                        {formState.situation === 'switching_adviser' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Previous Tax Adviser Firm</label>
+                              <input
+                                value={formState.previousAdviserFirm}
+                                onChange={(e) => setFormState((p) => ({ ...p, previousAdviserFirm: e.target.value }))}
+                                placeholder="Previous firm name"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Previous Adviser Contact</label>
+                              <input
+                                value={formState.previousAdviserContact}
+                                onChange={(e) => setFormState((p) => ({ ...p, previousAdviserContact: e.target.value }))}
+                                placeholder="Email / phone of previous adviser"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                            </div>
+                            <label className="sm:col-span-2 inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={formState.previousAdviserConsent}
+                                onChange={(e) => setFormState((p) => ({ ...p, previousAdviserConsent: e.target.checked }))}
+                                className="size-4 accent-emerald-600"
+                              />
+                              <span>Consent to request records from previous adviser</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
                     )}
 
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Contact Person</label>
-                      <input
-                        value={formState.contactName}
-                        onChange={(e) => setFormState((p) => ({ ...p, contactName: e.target.value }))}
-                        placeholder="Full name"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                      />
-                    </div>
+                    {adminStep === 'contacts' && (
+                      <div className="space-y-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <h4 className="font-bold text-slate-900">Authorized contact persons *</h4>
+                            <p className="text-[11px] text-slate-500">
+                              At least one contact with name and phone or email. WhatsApp is only used with explicit consent.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormState((p) => ({
+                                ...p,
+                                contactsList: [
+                                  ...p.contactsList,
+                                  {
+                                    id: `contact-${Date.now()}`,
+                                    name: '',
+                                    role: '',
+                                    phone: '',
+                                    email: '',
+                                    whatsappConsent: false,
+                                  },
+                                ],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+                          >
+                            <Plus className="size-3.5" /> Add person
+                          </button>
+                        </div>
 
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Contact Phone</label>
-                      <input
-                        value={formState.contactPhone}
-                        onChange={(e) => setFormState((p) => ({ ...p, contactPhone: e.target.value }))}
-                        placeholder="+49 ..."
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-slate-700 mb-1">Contact Email</label>
-                      <input
-                        type="email"
-                        value={formState.contactEmail}
-                        onChange={(e) => setFormState((p) => ({ ...p, contactEmail: e.target.value }))}
-                        placeholder="info@company.de"
-                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-6 border-t border-slate-100 pt-3 text-xs">
-                    <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={formState.hasEmployees}
-                        onChange={(e) => setFormState((p) => ({ ...p, hasEmployees: e.target.checked }))}
-                        className="size-4 rounded border-slate-300 text-violet-700"
-                      />
-                      Has employees (Lohnbuchhaltung)
-                    </label>
-                    <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={formState.poaSigned}
-                        onChange={(e) => setFormState((p) => ({ ...p, poaSigned: e.target.checked }))}
-                        className="size-4 rounded border-slate-300 text-violet-700"
-                      />
-                      Power of attorney (Vollmacht) signed
-                    </label>
-                    {formState.poaSigned && (
-                      <input
-                        value={formState.poaSignerName}
-                        onChange={(e) => setFormState((p) => ({ ...p, poaSignerName: e.target.value }))}
-                        placeholder="Signer name"
-                        className="h-8 rounded-lg border border-slate-200 px-2.5 text-xs"
-                      />
+                        {formState.contactsList.map((c, idx) => (
+                          <div key={c.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-slate-800">Contact #{idx + 1}</span>
+                              {formState.contactsList.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormState((p) => ({
+                                      ...p,
+                                      contactsList: p.contactsList.filter((item) => item.id !== c.id),
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:underline"
+                                >
+                                  <Trash2 className="size-3" /> Remove
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <input
+                                value={c.name}
+                                onChange={(e) =>
+                                  setFormState((p) => ({
+                                    ...p,
+                                    contactsList: p.contactsList.map((item) =>
+                                      item.id === c.id ? { ...item, name: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                placeholder="Full name *"
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                              <input
+                                value={c.role}
+                                onChange={(e) =>
+                                  setFormState((p) => ({
+                                    ...p,
+                                    contactsList: p.contactsList.map((item) =>
+                                      item.id === c.id ? { ...item, role: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                placeholder="Role (e.g. Managing Director)"
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                              <input
+                                value={c.phone}
+                                onChange={(e) =>
+                                  setFormState((p) => ({
+                                    ...p,
+                                    contactsList: p.contactsList.map((item) =>
+                                      item.id === c.id ? { ...item, phone: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                placeholder="Phone (+49 ...)"
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                              <input
+                                type="email"
+                                value={c.email}
+                                onChange={(e) =>
+                                  setFormState((p) => ({
+                                    ...p,
+                                    contactsList: p.contactsList.map((item) =>
+                                      item.id === c.id ? { ...item, email: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                placeholder="Email (info@company.de)"
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                            </div>
+                            <label className="inline-flex items-center gap-2 cursor-pointer pt-1">
+                              <input
+                                type="checkbox"
+                                checked={c.whatsappConsent}
+                                onChange={(e) =>
+                                  setFormState((p) => ({
+                                    ...p,
+                                    contactsList: p.contactsList.map((item) =>
+                                      item.id === c.id
+                                        ? {
+                                          ...item,
+                                          whatsappConsent: e.target.checked,
+                                          whatsappConsentDate: e.target.checked
+                                            ? (item.whatsappConsentDate || new Date().toISOString().slice(0, 10))
+                                            : undefined,
+                                        }
+                                        : item,
+                                    ),
+                                  }))
+                                }
+                                className="size-4 accent-emerald-600"
+                              />
+                              <span>
+                                WhatsApp contact consent given
+                                {c.whatsappConsent && c.whatsappConsentDate ? ` (${c.whatsappConsentDate})` : ''}
+                              </span>
+                            </label>
+                          </div>
+                        ))}
+                      </div>
                     )}
-                  </div>
-                </form>
-              </Panel>
+
+                    {adminStep === 'documents' && (() => {
+                          const savedAnswers = isRecord(activeRecord?.data?.answers) ? activeRecord.data.answers : {};
+                          const renderUploadBtn = (itemId: string) => {
+                            const ans = isRecord(savedAnswers[itemId]) ? savedAnswers[itemId] : null;
+                            const isUploading = uploadingItemId === itemId;
+                            return (
+                              <div className="flex items-center gap-2 shrink-0">
+                                {ans?.done && (
+                                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    ✓ {asString(ans.fileName) || asString(ans.summary) || 'Uploaded'}
+                                  </span>
+                                )}
+                                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50">
+                                  <UploadCloud className="size-3.5 text-violet-700" />
+                                  <span>{isUploading ? 'Uploading…' : ans?.done ? 'Replace' : 'Upload'}</span>
+                                  <input
+                                    type="file"
+                                    className="hidden"
+                                    disabled={Boolean(uploadingItemId)}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (f) void handleAdminDocumentUpload(itemId, f);
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            );
+                          };
+                          const regItemId = formState.legalForm === 'sole_proprietorship' ? 'trade_registration' : 'notary_documents';
+                          return (
+                            <div className="space-y-3 text-xs">
+                              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <div className="font-bold text-slate-900">
+                                    ID of all managing directors and shareholders{' '}
+                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">Valid ID card or passport (front &amp; back)</p>
+                                </div>
+                                {renderUploadBtn('ids')}
+                              </div>
+
+                              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <div className="font-bold text-slate-900">
+                                    Business bank account{' '}
+                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
+                                  </div>
+                                  <input
+                                    value={formState.iban}
+                                    onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
+                                    placeholder="IBAN: DE44 5001 0517 5407 3249 31"
+                                    className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
+                                  />
+                                </div>
+                                {renderUploadBtn(regItemId)}
+                              </div>
+
+                              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="font-bold text-slate-900">
+                                    Business bank account{' '}
+                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
+                                  </div>
+                                  {renderUploadBtn('bank_account')}
+                                </div>
+                                <input
+                                  value={formState.iban}
+                                  onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
+                                  placeholder="IBAN: DE44 5001 0517 5407 3249 31"
+                                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
+                                />
+                              </div>
+
+                              {formState.situation !== 'new' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-bold text-slate-900">Tax registration &amp; Shareholders</span>
+                                    <div className="flex flex-wrap gap-2">
+                                      {renderUploadBtn('tax_number')}
+                                      {renderUploadBtn('shareholders_tax_ids')}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">Tax Number (Steuernummer)</label>
+                                    <input
+                                      value={formState.taxNumber}
+                                      onChange={(e) => setFormState((p) => ({ ...p, taxNumber: e.target.value }))}
+                                      placeholder="035 228 61234"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">Tax Office (Finanzamt)</label>
+                                    <input
+                                      value={formState.taxOffice}
+                                      onChange={(e) => setFormState((p) => ({ ...p, taxOffice: e.target.value }))}
+                                      placeholder="Finanzamt Hanau"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">VAT ID (USt-IdNr.)</label>
+                                    <input
+                                      value={formState.vatId}
+                                      onChange={(e) => setFormState((p) => ({ ...p, vatId: e.target.value }))}
+                                      placeholder="DE123456789"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">Shareholders&apos; Tax IDs</label>
+                                    <input
+                                      value={formState.shareholdersTaxIds}
+                                      onChange={(e) => setFormState((p) => ({ ...p, shareholdersTaxIds: e.target.value }))}
+                                      placeholder="e.g. 12 345 678 901"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                              {formState.hasEmployees && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-bold text-slate-900">Employer / Payroll Registration</span>
+                                    <div className="flex flex-wrap gap-2">
+                                      {renderUploadBtn('company_number')}
+                                      {renderUploadBtn('bg_data')}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">Company Number (Betriebsnummer)</label>
+                                    <input
+                                      value={formState.companyNumber}
+                                      onChange={(e) => setFormState((p) => ({ ...p, companyNumber: e.target.value }))}
+                                      placeholder="Optional (for payroll)"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block font-semibold text-slate-700 mb-1">BG Data (Berufsgenossenschaft)</label>
+                                    <input
+                                      value={formState.bgData}
+                                      onChange={(e) => setFormState((p) => ({ ...p, bgData: e.target.value }))}
+                                      placeholder="Optional BG membership"
+                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {adminStep === 'sign' && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
+                                  <Lock className="size-3" /> Client Signature Only (Read-Only in Admin)
+                                </span>
+                                <h4 className="font-bold text-slate-900 mt-1.5">Engagement and Power of Attorney</h4>
+                                <p className="text-[11px] text-slate-500">
+                                  Authorized signatory full name and digital signature can only be entered and signed by the client in their portal.
+                                </p>
+                              </div>
+                              <span
+                                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${formState.poaSigned
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  }`}
+                              >
+                                {formState.poaSigned ? '✓ Signed by client' : 'Waiting for client signature'}
+                              </span>
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Authorized signatory full name</label>
+                              <input
+                                readOnly
+                                disabled
+                                value={formState.poaSignerName || 'Not signed by client yet'}
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-slate-600 cursor-not-allowed"
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const clientObj = clients.find((c) => c.client_folder === selectedClientFolder) || null;
+                              setFormState(buildCompanyForm(clientObj, activeRecord));
+                              setIsEditing(false);
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                          <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
+                            <Save className="me-1.5 size-3.5" />
+                            {savingForm ? 'Saving…' : 'Save & Sync to Client'}
+                          </Button>
+                        </div>
+                      </form>
+                </Panel>
+              )}
 
               {/* Documents, Review Checklist & Client Query (shown when a record exists) */}
               {activeItem && (

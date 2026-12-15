@@ -109,6 +109,7 @@ export default function AdminBookkeepingPage({
   const [accountToDelete, setAccountToDelete] = useState<SavedBankAccount | null>(null);
   const [stmtToDelete, setStmtToDelete] = useState<MoneyStatementItem | null>(null);
   const [docToDelete, setDocToDelete] = useState<MoneyDocumentItem | null>(null);
+  const [recordToDelete, setRecordToDelete] = useState<AdminClientBookkeepingRecord | null>(null);
   const [askModal, setAskModal] = useState<{
     title: string;
     txIds: string[];
@@ -280,13 +281,33 @@ export default function AdminBookkeepingPage({
     return Array.from(monthsSet).sort((a, b) => b.localeCompare(a));
   }, [selectedAccount, bankAccounts.length, bankStatements, detail]);
 
+  const cashRecords = useMemo(() => {
+    const cashGroups = new Set(['cash_entry', 'cash_book_page', 'z_report', 'cash_receipt', 'cash_statement']);
+    return records.filter((r) => {
+      if (r.record_type !== 'bookkeeping_submission') return false;
+      const grp = String((r.data as Record<string, unknown>)?.document_group || '').toLowerCase();
+      return cashGroups.has(grp);
+    });
+  }, [records]);
+
   const cashMonths = useMemo(() => {
-    const monthsSet = new Set<string>(cashStatements.map((s) => s.month));
+    const monthsSet = new Set<string>(
+      cashStatements.map((s) => (s.month || '').slice(0, 7)).filter(Boolean),
+    );
     for (const d of detail?.documents || []) {
-      if (d.month && d.document_type.toLowerCase().includes('cash')) monthsSet.add(d.month);
+      const dt = d.document_type.toLowerCase();
+      const m = (d.month || '').slice(0, 7);
+      if (m && (dt.includes('cash') || dt.includes('z_report') || dt.includes('z-report'))) {
+        monthsSet.add(m);
+      }
+    }
+    for (const r of cashRecords) {
+      const data = (r.data || {}) as Record<string, unknown>;
+      const m = String(data.period || data.date || '').slice(0, 7);
+      if (m) monthsSet.add(m);
     }
     return Array.from(monthsSet).sort((a, b) => b.localeCompare(a));
-  }, [cashStatements, detail]);
+  }, [cashStatements, cashRecords, detail]);
 
   const openFileInBrowser = async (driveFileId: string, filename: string) => {
     if (!driveFileId) return;
@@ -403,6 +424,23 @@ export default function AdminBookkeepingPage({
       setRefreshKey((k) => k + 1);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to remove receipt.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteRecord = async () => {
+    if (!recordToDelete) return;
+    try {
+      setBusy(true);
+      await deleteAdminClientBookkeepingRecord(recordToDelete.id);
+      const data = (recordToDelete.data || {}) as Record<string, unknown>;
+      const label = String(data.file_name || data.description || 'entry');
+      showToast(`Deleted ${label} from Client Portal, Bookkeeping, Money Tracking, and OCR.`);
+      setRecordToDelete(null);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to delete entry.', true);
     } finally {
       setBusy(false);
     }
@@ -1197,7 +1235,22 @@ export default function AdminBookkeepingPage({
                 cashTab === 'receipts' ? 'bg-[#13332B] text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              Receipts ({(detail?.documents || []).filter((d) => d.document_type.toLowerCase().includes('cash')).length})
+              Receipts ({
+                (() => {
+                  const docs = (detail?.documents || []).filter((d) => {
+                    const dt = d.document_type.toLowerCase();
+                    return dt.includes('cash') || dt.includes('z_report') || dt.includes('z-report');
+                  });
+                  const docFileNames = new Set(docs.map((d) => d.filename.toLowerCase()).filter(Boolean));
+                  const extraRecs = cashRecords.filter((r) => {
+                    const data = (r.data || {}) as Record<string, unknown>;
+                    const grp = String(data.document_group || '').toLowerCase();
+                    const fname = String(data.file_name || '').toLowerCase();
+                    return (grp === 'cash_receipt' || grp === 'z_report' || grp === 'cash_book_page') && (!fname || !docFileNames.has(fname));
+                  });
+                  return docs.length + extraRecs.length;
+                })()
+              })
             </button>
           </div>
 
@@ -1208,16 +1261,42 @@ export default function AdminBookkeepingPage({
           ) : (
             cashMonths.map((month) => {
               const isExpanded = expandedMonths[`cash:${month}`] ?? cashMonths[0] === month;
-              const stmt = cashStatements.find((s) => s.month === month);
-              const txs = stmt ? txByStatementId.get(stmt.id) || [] : [];
+              const monthCashStmts = cashStatements.filter((s) => (s.month || '').slice(0, 7) === month);
+              const stmt = monthCashStmts.find((s) => (txByStatementId.get(s.id) || []).length > 0) || monthCashStmts[0];
+              const txs = monthCashStmts.flatMap((s) => txByStatementId.get(s.id) || []);
+              const stmtFileIds = new Set(cashStatements.map((s) => s.drive_file_id).filter(Boolean));
+              const stmtFileNames = new Set(cashStatements.map((s) => (s.filename || '').trim().toLowerCase()).filter(Boolean));
+              const monthCashRecords = cashRecords.filter((r) => {
+                const data = (r.data || {}) as Record<string, unknown>;
+                const m = String(data.period || data.date || '').slice(0, 7);
+                const grp = String(data.document_group || '').toLowerCase();
+                if (m !== month || grp === 'cash_receipt') return false;
+                const fid = String(data.file_id || '');
+                const fname = String(data.file_name || '').trim().toLowerCase();
+                if ((fid && stmtFileIds.has(fid)) || (fname && stmtFileNames.has(fname))) return false;
+                return txs.length === 0 || Boolean(fid);
+              });
               const openTxs = txs.filter(
                 (t) => Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
               );
               const csvDone = generatedCsvKeys.has(`cash:${month}`);
-              const sourceLabel = stmt?.source === 'manual' ? 'Typed in app' : 'Uploaded & read';
-              const cashDocs = (detail?.documents || []).filter(
-                (d) => d.month === month && d.document_type.toLowerCase().includes('cash'),
-              );
+              const hasTyped =
+                monthCashStmts.some((s) => s.source === 'manual' && s.cash_method === 'Client app cash book') ||
+                monthCashRecords.some((r) => String((r.data as Record<string, unknown>)?.document_group || '') === 'cash_entry');
+              const sourceLabel = hasTyped ? 'Typed in app' : 'Uploaded & read';
+              const cashDocs = (detail?.documents || []).filter((d) => {
+                const dt = d.document_type.toLowerCase();
+                return (d.month || '').slice(0, 7) === month && (dt.includes('cash') || dt.includes('z_report') || dt.includes('z-report'));
+              });
+              const cashDocFileNames = new Set(cashDocs.map((d) => d.filename.toLowerCase()).filter(Boolean));
+              const monthReceiptRecords = cashRecords.filter((r) => {
+                const data = (r.data || {}) as Record<string, unknown>;
+                const m = String(data.period || data.date || '').slice(0, 7);
+                const grp = String(data.document_group || '').toLowerCase();
+                const fname = String(data.file_name || '').toLowerCase();
+                return m === month && (grp === 'cash_receipt' || grp === 'z_report' || grp === 'cash_book_page') && (!fname || !cashDocFileNames.has(fname));
+              });
+              const totalCashEntries = txs.length + monthCashRecords.length;
 
               return (
                 <div key={month} className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
@@ -1232,13 +1311,44 @@ export default function AdminBookkeepingPage({
                       <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
                         {sourceLabel}
                       </span>
-                      {statusPill(openTxs.length, !stmt, csvDone)}
+                      {statusPill(openTxs.length, !stmt && monthCashRecords.length === 0, csvDone)}
                     </div>
-                    <span className="text-[11px] font-mono text-slate-500">{txs.length} entry(ies)</span>
+                    <span className="text-[11px] font-mono text-slate-500">{totalCashEntries} entry(ies)</span>
                   </button>
 
                   {isExpanded && (
                     <div className="p-4 space-y-4">
+                      {monthCashStmts.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            Cash Statement(s) ({monthCashStmts.length})
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {monthCashStmts.map((s) => (
+                              <div key={s.id} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px]">
+                                <span className="font-medium text-slate-800 max-w-[200px] truncate">{s.filename || 'Cash statement'}</span>
+                                {s.drive_file_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void openFileInBrowser(s.drive_file_id || '', s.filename || 'cash.pdf')}
+                                    className="font-semibold text-blue-700 hover:underline"
+                                  >
+                                    Open
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setStmtToDelete(s)}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                                  title="Delete statement from Client Portal, Bookkeeping, Money Tracking, and OCR"
+                                >
+                                  <Trash2 className="size-3" /> Delete
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       {cashTab === 'cashbook' ? (
                         <div className="overflow-x-auto rounded-xl border border-slate-200">
                           <table className="w-full text-left text-xs">
@@ -1275,24 +1385,103 @@ export default function AdminBookkeepingPage({
                                       )}
                                     </td>
                                     <td className="px-3 py-2 text-right whitespace-nowrap">
-                                      {isOpen && (
-                                        <div className="inline-flex items-center gap-1">
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleRequestReceipts([tx.id])}
-                                            className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700"
-                                          >
-                                            Request
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleMarkNoReceiptNeeded(tx)}
-                                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700"
-                                          >
-                                            No receipt needed
-                                          </button>
-                                        </div>
+                                      <div className="inline-flex items-center gap-1">
+                                        {isOpen && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleRequestReceipts([tx.id])}
+                                              className="rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700"
+                                            >
+                                              Request
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleMarkNoReceiptNeeded(tx)}
+                                              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700"
+                                            >
+                                              No receipt needed
+                                            </button>
+                                          </>
+                                        )}
+                                        {tx.note && tx.note.startsWith('Client cash entry ') && (() => {
+                                          const recId = tx.note.replace('Client cash entry ', '').trim();
+                                          const rec = records.find((r) => r.id === recId);
+                                          if (!rec) return null;
+                                          return (
+                                            <button
+                                              type="button"
+                                              onClick={() => setRecordToDelete(rec)}
+                                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                              title="Delete entry from Client Portal, Bookkeeping, and Money Tracking"
+                                            >
+                                              <Trash2 className="size-3" /> Delete
+                                            </button>
+                                          );
+                                        })()}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              {monthCashRecords.map((rec, idx) => {
+                                const data = (rec.data || {}) as Record<string, unknown>;
+                                const grp = String(data.document_group || '');
+                                const isExpense = String(data.direction || '').toLowerCase() === 'expense';
+                                const rawAmt = Number(data.amount || 0);
+                                const amt = isExpense ? -Math.abs(rawAmt) : rawAmt;
+                                const fileId = String(data.file_id || '');
+                                const fileName = String(data.file_name || data.description || grp || 'Cash item');
+                                const kNum = String(data.k_number || `K-${String(txs.length + idx + 1).padStart(3, '0')}`);
+                                const dateStr = String(data.date || month);
+                                return (
+                                  <tr key={`rec-${rec.id}`}>
+                                    <td className="px-3 py-2 font-mono text-slate-500">{kNum}</td>
+                                    <td className="px-3 py-2 font-mono whitespace-nowrap">{dateStr}</td>
+                                    <td className="px-3 py-2 font-medium text-slate-900">
+                                      {fileId ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void openFileInBrowser(fileId, fileName)}
+                                          className="text-blue-700 hover:underline text-left"
+                                        >
+                                          {fileName}
+                                        </button>
+                                      ) : (
+                                        <span>{String(data.description || fileName)}</span>
                                       )}
+                                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                        {grp.replace(/_/g, ' ')}
+                                      </span>
+                                    </td>
+                                    <td className={`px-3 py-2 text-right font-mono font-bold ${isExpense ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                      {rawAmt ? formatMoneyLocale(amt, 'EUR') : '—'}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                                        {rec.status || 'Received'}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1">
+                                        {fileId && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void openFileInBrowser(fileId, fileName)}
+                                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                          >
+                                            Open
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setRecordToDelete(rec)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                          title="Delete from Client Portal, Bookkeeping, Money Tracking, and OCR"
+                                        >
+                                          <Trash2 className="size-3" /> Delete
+                                        </button>
+                                      </div>
                                     </td>
                                   </tr>
                                 );
@@ -1334,7 +1523,57 @@ export default function AdminBookkeepingPage({
                                   </td>
                                 </tr>
                               ))}
-                              {cashDocs.length === 0 && (
+                              {monthReceiptRecords.map((rec) => {
+                                const data = (rec.data || {}) as Record<string, unknown>;
+                                const fileId = String(data.file_id || '');
+                                const fileName = String(data.file_name || data.description || 'Cash upload');
+                                const rawAmt = Number(data.amount || 0);
+                                return (
+                                  <tr key={`rec-doc-${rec.id}`}>
+                                    <td className="px-3 py-2 font-bold text-blue-700">
+                                      {fileId ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void openFileInBrowser(fileId, fileName)}
+                                          className="hover:underline text-left"
+                                        >
+                                          {fileName}
+                                        </button>
+                                      ) : (
+                                        fileName
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono">{rawAmt ? formatMoneyLocale(rawAmt, 'EUR') : '—'}</td>
+                                    <td className="px-3 py-2">
+                                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                                        {rec.status || 'Uploaded'}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1">
+                                        {fileId && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void openFileInBrowser(fileId, fileName)}
+                                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                                          >
+                                            Open
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setRecordToDelete(rec)}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                          title="Delete from Client Portal, Bookkeeping, Money Tracking, and OCR"
+                                        >
+                                          <Trash2 className="size-3" /> Delete
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              {cashDocs.length === 0 && monthReceiptRecords.length === 0 && (
                                 <tr>
                                   <td colSpan={4} className="px-3 py-6 text-center text-slate-500">No cash receipts uploaded.</td>
                                 </tr>
@@ -1448,6 +1687,44 @@ export default function AdminBookkeepingPage({
                 className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 Remove Receipt
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE CLIENT BOOKKEEPING RECORD MODAL */}
+      {recordToDelete && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="size-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Delete Entry / File?</h4>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will remove{' '}
+                  <strong>
+                    {String((recordToDelete.data as Record<string, unknown>)?.file_name || (recordToDelete.data as Record<string, unknown>)?.description || 'this entry')}
+                  </strong>{' '}
+                  from the Client Portal, Admin Bookkeeping, Money Tracking, and PaddleOCR (Google Drive archive is preserved).
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRecordToDelete(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDeleteRecord()}
+                className="rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Delete Everywhere
               </button>
             </div>
           </div>

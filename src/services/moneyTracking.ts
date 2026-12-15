@@ -451,6 +451,21 @@ export async function deleteAdminClientBookkeepingRecord(recordId: string): Prom
   }
 }
 
+export async function deleteMoneyTransactionCascade(txId: string): Promise<{ ok: boolean; deleted_transaction_id: string }> {
+  const res = await fetchWithBackendFallback(
+    `/api/money/admin/transactions/${encodeURIComponent(txId)}`,
+    {
+      method: 'DELETE',
+      headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    },
+  );
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Could not delete transaction.' }));
+    throw new Error(error.detail || 'Could not delete transaction.');
+  }
+  return res.json();
+}
+
 export async function fetchAdminClientBookkeepingFile(fileId: string): Promise<Blob> {
   const res = await fetchWithBackendFallback(
     `/api/files/${encodeURIComponent(fileId)}/staff-content`,

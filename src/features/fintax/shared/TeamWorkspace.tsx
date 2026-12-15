@@ -73,10 +73,9 @@ type Screen = 'overview' | 'documents' | 'uploads' | 'review' | 'submissions' | 
 type AdminDataState = 'backend' | 'mixed' | 'local';
 
 function adminDataState(screen: Screen): AdminDataState {
-  if (['banking', 'bookkeeping', 'calendar', 'company-details', 'contracts', 'correspondence', 'exports', 'payroll', 'tasks'].includes(screen)) {
+  if (['admin', 'banking', 'bookkeeping', 'calendar', 'clients', 'company-details', 'contracts', 'correspondence', 'exports', 'overview', 'payroll', 'review', 'tasks', 'uploads'].includes(screen)) {
     return 'backend';
   }
-  if (['admin', 'clients', 'overview', 'review', 'uploads'].includes(screen)) return 'mixed';
   return 'local';
 }
 
@@ -279,7 +278,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
     const foldersToFetch = Array.from(new Set(clientFolders));
     const clientIdByFolder = new Map(realClients.map((client: any) => [
       client.client_folder || client.clientFolder,
-      client.id,
+      client.company_name || client.client_name || client.name || client.client_folder || client.clientFolder || client.id,
     ]));
     const includeDeleted = role === 'admin' || role === 'staff';
     ensureLiveEventsConnected();
@@ -376,10 +375,17 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       }
     };
     window.addEventListener('fintax-drive-files-changed', handleDriveSyncChange);
+    const unsubLive = subscribeLiveEvents((evt) => {
+      if (!active) return;
+      if (['files_updated', 'client_area_updated', 'money_tracking_updated'].includes(evt.type)) {
+        fetchAllTeamVaultFiles();
+      }
+    });
 
     return () => {
       active = false;
       window.removeEventListener('fintax-drive-files-changed', handleDriveSyncChange);
+      unsubLive();
     };
   }, [role, realClients]);
 
@@ -387,13 +393,15 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
 
   const effectiveRoleAssignments = useMemo(() => {
     const map = new Map<string, DemoRoleAssignment>();
-    for (const r of roleAssignments) {
-      if (['staff-lena', 'staff-jonas', 'staff-sarah'].includes(r.id) &&
-        ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(r.email)) {
-        continue;
+    if (role !== 'admin' && role !== 'staff') {
+      for (const r of roleAssignments) {
+        if (['staff-lena', 'staff-jonas', 'staff-sarah'].includes(r.id) &&
+          ['lena@fintax.demo', 'jonas@fintax.demo', 'sarah@fintax.demo'].includes(r.email)) {
+          continue;
+        }
+        if (r.id) map.set(r.id.toLowerCase(), r);
+        if (r.email) map.set(r.email.toLowerCase(), r);
       }
-      if (r.id) map.set(r.id.toLowerCase(), r);
-      if (r.email) map.set(r.email.toLowerCase(), r);
     }
     for (const s of realStaff) {
       if (!map.has(s.id.toLowerCase()) && !map.has(s.email.toLowerCase())) {
@@ -406,11 +414,23 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       }
     }
     return Array.from(map.values());
-  }, [roleAssignments, realStaff, realClients]);
+  }, [role, roleAssignments, realStaff, realClients]);
 
   const effectiveAllDocuments = useMemo(() => {
     const seen = new Set<string>();
     const list: DemoDocument[] = [];
+    // Admin and staff views must use real backend documents only (never browser-stored demo records)
+    if (role === 'admin' || role === 'staff') {
+      for (const d of liveVaultDocs) {
+        if (d.isDeleted) continue;
+        const key = (d.name || d.id).toLowerCase().trim();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push(d);
+        }
+      }
+      return list;
+    }
     for (const d of allDocuments) {
       const key = (d.name || d.id).toLowerCase().trim();
       if (!seen.has(key)) {
@@ -426,7 +446,7 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
       }
     }
     return list;
-  }, [allDocuments, liveVaultDocs]);
+  }, [allDocuments, liveVaultDocs, role]);
 
   const staffProfile = useMemo(() => {
     return effectiveRoleAssignments.find(
@@ -1036,6 +1056,22 @@ export default function TeamWorkspace({ role, userName, onSignOut }: { role: Dem
                     Object.entries(fields).forEach(([k, v]) => {
                       if (v !== undefined) updateSelected(docId, k as keyof DemoFields, v);
                     });
+                  }}
+                  onDeleteDocument={async (doc) => {
+                    if (!window.confirm(`Delete "${doc.name}" from Review Queue, Bookkeeping, Money Tracking, and Client Portal?`)) return;
+                    try {
+                      await deleteAccountingDriveFile(doc.id, 'admin');
+                      setLiveVaultDocs((prev) => prev.filter((item) => item.id !== doc.id));
+                      useDemoDocumentsStore.getState().deleteDocument(doc.id);
+                      if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('fintax-drive-files-changed', {
+                          detail: { fileId: doc.id, action: 'delete', deletedByRole: 'admin' },
+                        }));
+                      }
+                      setNotice(`Deleted "${doc.name}" across Review Queue, Bookkeeping, and Money Tracking.`);
+                    } catch (err: any) {
+                      setNotice(err?.message || 'Delete failed.');
+                    }
                   }}
                 />
               </div>

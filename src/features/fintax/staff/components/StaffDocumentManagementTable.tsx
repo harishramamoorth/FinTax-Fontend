@@ -19,6 +19,7 @@ import {
   UserCheck,
   ArrowUpDown,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 import type { DemoDocument, DemoFields } from '../../shared/demoWorkflow';
@@ -31,6 +32,7 @@ interface StaffDocumentManagementTableProps {
   onRequestCorrection: (docId: string, issue: string, explanation: string, messageToClient: string) => void;
   onRejectDocument: (docId: string, reason?: string) => void;
   onUpdateFields: (docId: string, fields: Partial<DemoFields>) => void;
+  onDeleteDocument?: (doc: DemoDocument) => void;
 }
 
 export default function StaffDocumentManagementTable({
@@ -39,6 +41,7 @@ export default function StaffDocumentManagementTable({
   onRequestCorrection,
   onRejectDocument,
   onUpdateFields,
+  onDeleteDocument,
 }: StaffDocumentManagementTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClientFilter, setSelectedClientFilter] = useState('all');
@@ -325,6 +328,18 @@ export default function StaffDocumentManagementTable({
                               title="Request client correction"
                             >
                               Correction
+                            </Button>
+                          )}
+                          {onDeleteDocument && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="rounded-lg h-7 px-2 text-xs text-rose-700 border-rose-200 hover:bg-rose-50"
+                              onClick={() => onDeleteDocument(doc)}
+                              icon={<Trash2 className="size-3" />}
+                              title="Delete document from Review Queue, Bookkeeping, Money Tracking, and Client Portal"
+                            >
+                              Delete
                             </Button>
                           )}
                         </div>

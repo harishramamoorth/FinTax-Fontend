@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Trash2,
   UploadCloud,
   Wallet,
   X,
@@ -29,6 +30,7 @@ import {
   bulkRequestMissingDocuments,
   cleanupClientMoneyData,
   decideSuggestedMatch,
+  deleteMoneyStatementCascade,
   editTransactionRow,
   downloadAdminMoneyExport,
   fetchAdminClientBookkeepingFile,
@@ -517,13 +519,36 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     [detail, unlinkedDocsOnly],
   );
 
-  const filteredClientBookkeeping = useMemo(
-    () =>
-      clientBookkeeping.filter(
-        (record) => filterMonth === 'all' || !record.data.period || record.data.period === filterMonth,
-      ),
-    [clientBookkeeping, filterMonth],
-  );
+  const filteredClientBookkeeping = useMemo(() => {
+    const cashGroups = new Set([
+      'cash_entry',
+      'cash_book_page',
+      'z_report',
+      'cash_receipt',
+      'cash_statement',
+      'cash_mode',
+      'cash_month_submitted',
+    ]);
+    const normFilterIban = filterIban === 'all' ? '' : filterIban.replace(/\s+/g, '').toUpperCase();
+    return clientBookkeeping.filter((record) => {
+      const rdata = (record.data || {}) as Record<string, unknown>;
+      const period = String(rdata.period || rdata.date || '').slice(0, 7);
+      if (filterMonth !== 'all' && period && period !== filterMonth) {
+        return false;
+      }
+      const grp = String(rdata.document_group || '').toLowerCase();
+      const isCashRec = cashGroups.has(grp) || String(record.record_type) === 'cash_mode';
+      if (filterType === 'cash' && !isCashRec) return false;
+      if (filterType === 'bank' && isCashRec) return false;
+      if (normFilterIban) {
+        const recIban = String(rdata.account_iban || rdata.iban || '')
+          .replace(/\s+/g, '')
+          .toUpperCase();
+        if (recIban && recIban !== normFilterIban) return false;
+      }
+      return true;
+    });
+  }, [clientBookkeeping, filterMonth, filterType, filterIban]);
 
   const clientBookkeepingView = useMemo(() => {
     const files = new Map<string, GroupedClientBookkeepingRecord>();
@@ -1182,7 +1207,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                 }
               }}
             >
-              Clean Up Alerts
+              Clean Up Duplicates &amp; Alerts
             </Button>
             <Button
               size="sm"
@@ -1214,7 +1239,15 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
             <option value="all">All IBANs</option>
             {availableIbans.map((ib) => <option key={ib} value={ib}>{maskIban(ib)}</option>)}
           </select>
-          <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="h-9 rounded-xl border hairline bg-white px-3">
+          <select
+            value={filterType}
+            onChange={(e) => {
+              const nextType = e.target.value;
+              setFilterType(nextType);
+              if (nextType === 'cash') setFilterIban('all');
+            }}
+            className="h-9 rounded-xl border hairline bg-white px-3"
+          >
             <option value="all">Bank &amp; Cash</option>
             <option value="bank">Bank Only</option>
             <option value="cash">Cash Only</option>
@@ -2206,6 +2239,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                       <thead className="bg-slate-50 text-muted border-b hairline">
                         <tr>
                           <th className="px-4 py-2.5">K-No.</th>
+                          <th className="px-4 py-2.5">Source</th>
                           <th className="px-4 py-2.5">Date</th>
                           <th className="px-4 py-2.5">Description</th>
                           <th className="px-4 py-2.5 text-right">Amount</th>
@@ -2216,6 +2250,19 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                         {cashEntries.map((tx, idx) => {
                           const isOut = Number(tx.amount_out) > 0;
                           const amt = isOut ? -Number(tx.amount_out) : Number(tx.amount_in);
+                          const stObj = detail.statements.find((s) => s.id === tx.statement_id);
+                          const srcLabel =
+                            stObj?.cash_method === 'Client app cash book' || stObj?.cash_method === 'App'
+                              ? 'App'
+                              : stObj?.cash_method === 'Z Report'
+                                ? 'Z Report'
+                                : 'Paper OCR';
+                          const srcCls =
+                            srcLabel === 'App'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : srcLabel === 'Z Report'
+                                ? 'bg-indigo-50 text-indigo-700'
+                                : 'bg-slate-100 text-slate-700';
                           return (
                             <tr
                               key={tx.id}
@@ -2226,18 +2273,31 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               className="cursor-pointer hover:bg-slate-50"
                             >
                               <td className="px-4 py-2 font-mono text-slate-500">K-{String(idx + 1).padStart(3, '0')}</td>
+                              <td className="px-4 py-2">
+                                <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${srcCls}`}>
+                                  {srcLabel}
+                                </span>
+                              </td>
                               <td className="px-4 py-2 font-mono whitespace-nowrap">{tx.date}</td>
                               <td className="px-4 py-2 font-medium text-slate-900">{tx.description}</td>
                               <td className={`px-4 py-2 text-right font-mono font-bold ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
                                 {formatMoneyLocale(amt, tx.currency)}
                               </td>
-                              <td className="px-4 py-2">{txStatusBadge(tx)}</td>
+                              <td className="px-4 py-2">
+                                {!isOut && tx.result_label === 'No receipt linked' ? (
+                                  <span className="inline-block rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
+                                    No receipt linked
+                                  </span>
+                                ) : (
+                                  txStatusBadge(tx)
+                                )}
+                              </td>
                             </tr>
                           );
                         })}
                         {cashEntries.length === 0 && (
                           <tr>
-                            <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                            <td colSpan={6} className="px-4 py-8 text-center text-muted">
                               No cash book entries recorded yet. Upload a cash statement or Z-report above.
                             </td>
                           </tr>
@@ -2300,6 +2360,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                         <th className="px-4 py-2.5">Balance Check</th>
                         <th className="px-4 py-2.5">Source</th>
                         <th className="px-4 py-2.5">File</th>
+                        <th className="px-4 py-2.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2377,11 +2438,36 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                               </div>
                             ) : '—'}
                           </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={async () => {
+                                if (!selectedClientId) return;
+                                const label = st.filename || `${st.type} ${st.month}`;
+                                if (!window.confirm(`Delete "${label}" from Money Tracking, Admin Bookkeeping, Client Portal, and OCR?`)) return;
+                                try {
+                                  setActionBusy(true);
+                                  await deleteMoneyStatementCascade(st.id);
+                                  setNotice(`Deleted "${label}" across Money Tracking, Bookkeeping, Client Portal, and OCR.`);
+                                  await Promise.all([loadClientDetail(selectedClientId), loadClients(), loadClientBookkeeping(selectedClientId)]);
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : 'Failed to delete statement.');
+                                } finally {
+                                  setActionBusy(false);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                              title="Delete statement from Money Tracking, Bookkeeping, Client Portal, and OCR"
+                            >
+                              <Trash2 className="size-3" /> Delete
+                            </button>
+                          </td>
                         </tr>
                         );
                       })}
                       {detail.statements.length === 0 && (
-                        <tr><td colSpan={9} className="px-4 py-6 text-center text-muted">No statements yet. Send reminder to client.</td></tr>
+                        <tr><td colSpan={10} className="px-4 py-6 text-center text-muted">No statements yet. Send reminder to client.</td></tr>
                       )}
                     </tbody>
                   </table>

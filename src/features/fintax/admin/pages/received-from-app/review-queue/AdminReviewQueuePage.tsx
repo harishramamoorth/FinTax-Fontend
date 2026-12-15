@@ -9,6 +9,7 @@ interface AdminReviewQueuePageProps {
   onRequestCorrection: (documentId: string, issue: string, explanation: string, messageToClient: string) => void;
   onRejectDocument: (documentId: string, reason?: string) => void;
   onUpdateFields: (documentId: string, fields: Partial<DemoFields>) => void;
+  onDeleteDocument?: (document: DemoDocument) => void;
 }
 
 export default function AdminReviewQueuePage({
@@ -17,6 +18,7 @@ export default function AdminReviewQueuePage({
   onRequestCorrection,
   onRejectDocument,
   onUpdateFields,
+  onDeleteDocument,
 }: AdminReviewQueuePageProps) {
   return (
     <StaffDocumentManagementTable
@@ -25,6 +27,7 @@ export default function AdminReviewQueuePage({
       onRequestCorrection={onRequestCorrection}
       onRejectDocument={onRejectDocument}
       onUpdateFields={onUpdateFields}
+      onDeleteDocument={onDeleteDocument}
     />
   );
 }

@@ -210,7 +210,14 @@ export default function ClientAreaRecordsPanel({
   const seenMonthSubs = new Set<string>();
   const seenFiles = new Set<string>();
   const dedupedRecords = (records ?? []).filter((rec) => {
-    if (rec.record_type === 'bank_account' || rec.record_type === 'action_request') return false;
+    if (
+      rec.record_type === 'bank_account' ||
+      rec.record_type === 'action_request' ||
+      rec.record_type === 'cash_settings' ||
+      rec.record_type === 'cash_mode'
+    ) {
+      return false;
+    }
     const g = typeof rec.data?.document_group === 'string' ? rec.data.document_group : '';
     const period = String(rec.data?.period || '');
     if (g === 'cash_month_submitted' || g === 'bank_month_submitted') {

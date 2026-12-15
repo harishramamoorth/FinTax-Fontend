@@ -33,7 +33,7 @@ import {
   getAccountingDriveFiles,
   type DriveFile,
 } from '@/services/driveFiles';
-import { ensureLiveEventsConnected } from '@/services/liveEvents';
+import { ensureLiveEventsConnected, subscribeLiveEvents } from '@/services/liveEvents';
 import {
   PORTAL_SYNC_EVENT,
   readClientSubmissions,
@@ -273,7 +273,15 @@ export default function AdminClientUploadsPage({
     void loadVaultFiles();
     const onFilesChanged = () => void loadVaultFiles();
     window.addEventListener('fintax-drive-files-changed', onFilesChanged);
-    return () => window.removeEventListener('fintax-drive-files-changed', onFilesChanged);
+    const unsub = subscribeLiveEvents((evt) => {
+      if (['files_updated', 'client_area_updated', 'money_tracking_updated'].includes(evt.type)) {
+        void loadVaultFiles();
+      }
+    });
+    return () => {
+      window.removeEventListener('fintax-drive-files-changed', onFilesChanged);
+      unsub();
+    };
   }, [selectedClientFolder, clientFoldersKey]);
 
   // Compute live counts and query flags for all 6 client categories

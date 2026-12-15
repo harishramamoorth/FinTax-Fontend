@@ -66,7 +66,7 @@ const loginTranslations = {
     clientDemo: 'Your company username',
     staffDemo: 'Use the account provided by your administrator',
     adminDemo: 'Use the account provided by your administrator',
-    clientPassword: 'Enter your account password',
+    clientPassword: 'demo: client123',
     staffPassword: 'Enter your account password',
     adminPassword: 'Enter your account password',
     showPassword: 'Show password',
@@ -76,6 +76,7 @@ const loginTranslations = {
     invalidUsername: 'Username was not recognized.',
     invalidPassword: 'Password is incorrect.',
     loginFailure: 'Sign in could not be completed. Please try again.',
+    demoNotice: 'Demo access. Fictional data stored in this browser.',
     language: 'Language selector',
     workspace: 'FinTax Workspace',
     features: ['Secure document workspace', 'Clear requests and follow-ups', 'Connected accounting team'],
@@ -132,7 +133,7 @@ const loginTranslations = {
     clientDemo: 'Ihr Unternehmensbenutzername',
     staffDemo: 'Verwenden Sie das von Ihrem Administrator bereitgestellte Konto',
     adminDemo: 'Verwenden Sie Ihr Administratorkonto',
-    clientPassword: 'Geben Sie Ihr Kontopasswort ein',
+    clientPassword: 'Demo: client123',
     staffPassword: 'Geben Sie Ihr Kontopasswort ein',
     adminPassword: 'Geben Sie Ihr Kontopasswort ein',
     showPassword: 'Passwort anzeigen',
@@ -142,6 +143,7 @@ const loginTranslations = {
     invalidUsername: 'Benutzername wurde nicht erkannt.',
     invalidPassword: 'Das Passwort ist falsch.',
     loginFailure: 'Anmeldung nicht möglich. Bitte versuchen Sie es erneut.',
+    demoNotice: 'Demo-Zugang. Fiktive Daten werden in diesem Browser gespeichert.',
     language: 'Sprachauswahl',
     workspace: 'FinTax-Arbeitsbereich',
     features: ['Sicherer Dokumentenbereich', 'Klare Anfragen und Rückmeldungen', 'Verbundenes Buchhaltungsteam'],
@@ -198,7 +200,7 @@ const loginTranslations = {
     clientDemo: 'اسم المستخدم للشركة',
     staffDemo: 'استخدم الحساب الذي زودك به المسؤول',
     adminDemo: 'استخدم الحساب الذي زودك به المسؤول',
-    clientPassword: 'أدخل كلمة مرور حسابك',
+    clientPassword: 'تجريبي: client123',
     staffPassword: 'أدخل كلمة مرور حسابك',
     adminPassword: 'أدخل كلمة مرور حسابك',
     showPassword: 'إظهار كلمة المرور',
@@ -208,6 +210,7 @@ const loginTranslations = {
     invalidUsername: 'لم يتم التعرف على اسم المستخدم.',
     invalidPassword: 'كلمة المرور غير صحيحة.',
     loginFailure: 'تعذر تسجيل الدخول. يرجى المحاولة مرة أخرى.',
+    demoNotice: 'دخول تجريبي. تُخزَّن البيانات الوهمية في هذا المتصفح.',
     language: 'اختيار اللغة',
     workspace: 'مساحة عمل FinTax',
     features: ['مساحة مستندات آمنة', 'طلبات ومتابعات واضحة', 'فريق محاسبة متصل'],
@@ -275,7 +278,7 @@ function LoginField({
 }) {
   return (
     <label className={`auth-field-label mt-4 ${disabled ? 'opacity-70 pointer-events-none' : ''}`} htmlFor={id}>
-      <span className="flex items-center justify-between">
+      <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
         <span>{label}</span>
         {hint && <span className="text-[10px] text-muted font-normal">{hint}</span>}
       </span>
@@ -408,16 +411,16 @@ export default function RoleLoginPage({
   const enterTransition = reduceMotion
     ? {}
     : {
-        initial: { opacity: 0, y: 18 },
-        animate: { opacity: 1, y: 0 },
-        transition: { duration: 0.65, ease: 'easeOut' as const },
-      };
+      initial: { opacity: 0, y: 18 },
+      animate: { opacity: 1, y: 0 },
+      transition: { duration: 0.65, ease: 'easeOut' as const },
+    };
 
   return (
     <main
       dir={rtl ? 'rtl' : 'ltr'}
       lang={language}
-      className={`fintax-auth${portal === 'staff' ? ' fintax-auth--staff' : ''} relative flex h-[100dvh] min-h-screen items-start justify-center overflow-x-clip overflow-y-auto px-3 py-4 sm:px-6 sm:py-8 md:items-center`}
+      className={`fintax-auth${portal === 'staff' ? ' fintax-auth--staff' : ''} relative flex min-h-[100dvh] items-start justify-center overflow-x-clip overflow-y-auto px-3 py-4 sm:px-6 sm:py-8 md:items-center`}
     >
       <div className="auth-background" aria-hidden="true">
         <motion.div
@@ -444,7 +447,7 @@ export default function RoleLoginPage({
       </div>
 
       <motion.div {...enterTransition} className="relative z-10 w-full max-w-6xl">
-        <div className="auth-login-topbar mb-3 flex items-center justify-between">
+        <div className="auth-login-topbar mb-3 flex flex-wrap items-center justify-between gap-2">
           <LoginBrandHeader platform={text.platform} />
           <label className="inline-flex items-center gap-1.5 rounded-xl border border-ink/10 bg-white/80 px-2.5 py-1 text-xs shadow-sm backdrop-blur">
             <Globe2 className="size-3.5 text-cyan" />
@@ -467,14 +470,14 @@ export default function RoleLoginPage({
         </div>
 
         <section className="auth-card grid overflow-hidden md:grid-cols-2">
-          <div className="auth-form-panel relative flex flex-col p-6 sm:p-9 lg:p-12">
+          <div className="auth-form-panel relative flex flex-col p-5 sm:p-9 lg:p-12">
             <div className="auth-small-glow" aria-hidden="true" />
             <form onSubmit={submit} aria-busy={submitting} className="relative z-10 flex h-full flex-col">
               <div className="auth-icon-circle">
                 {clientPortal ? <UserRound size={24} /> : portal === 'staff' ? <BriefcaseBusiness size={24} /> : <ShieldCheck size={24} />}
               </div>
-              <p className="mt-5 text-center text-xs font-bold uppercase tracking-[0.2em] text-cyan">{copy.eyebrow}</p>
-              <h1 className="mt-2 text-center font-serif text-3xl font-bold tracking-tight text-ink sm:text-4xl">{copy.title}</h1>
+              <p className="mt-4 sm:mt-5 text-center text-xs font-bold uppercase tracking-[0.2em] text-cyan">{copy.eyebrow}</p>
+              <h1 className="mt-2 text-center font-serif text-2xl font-bold tracking-tight text-ink sm:text-4xl">{copy.title}</h1>
               <p className="mx-auto mt-3 max-w-sm text-center text-sm leading-6 text-muted">{copy.description}</p>
 
               {showPortalOptions && (
@@ -528,6 +531,7 @@ export default function RoleLoginPage({
                       error={fieldErrors.advisorId}
                       autoComplete="username"
                       icon={<Building2 size={17} />}
+                      inputProps={{ autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }}
                     />
                     <LoginField
                       id="client-name"
@@ -542,6 +546,7 @@ export default function RoleLoginPage({
                       error={fieldErrors.clientName}
                       autoComplete="username"
                       icon={<UserRound size={17} />}
+                      inputProps={{ autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }}
                     />
                   </>
                 ) : (
@@ -616,10 +621,15 @@ export default function RoleLoginPage({
                 </button>
               </div>
 
+              {clientPortal && (
+                <p className="mt-4 text-center text-[11px] leading-5 text-muted">
+                  {text.demoNotice}
+                </p>
+              )}
             </form>
           </div>
 
-          <aside className="auth-art-panel relative isolate flex min-h-[420px] flex-col justify-between overflow-hidden p-7 text-white sm:p-10 lg:p-12">
+          <aside className="auth-art-panel relative isolate flex min-h-0 flex-col justify-between overflow-hidden p-5 text-white sm:p-10 md:min-h-[420px] lg:p-12">
             <div className="auth-art-blob auth-art-blob-one" />
             <div className="auth-art-blob auth-art-blob-two" />
             <div className="auth-art-ring auth-art-ring-one" />
@@ -642,10 +652,10 @@ export default function RoleLoginPage({
                 animate={{ opacity: 1, x: 0 }}
                 exit={reduceMotion ? undefined : { opacity: 0, x: -10 }}
                 transition={{ duration: 0.35 }}
-                className="relative z-10 my-12"
+                className="relative z-10 my-5 md:my-12"
               >
                 <p className="text-xs font-semibold uppercase tracking-[0.22em] text-white/65">{copy.title}</p>
-                <h2 className="mt-4 max-w-lg font-serif text-4xl font-bold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">{copy.heading}</h2>
+                <h2 className="mt-3 sm:mt-4 max-w-lg font-serif text-2xl font-bold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">{copy.heading}</h2>
                 <p className="mt-5 max-w-md text-sm leading-7 text-white/80">{copy.detail}</p>
                 <div className="mt-6 space-y-3">
                   {text.features.map((feature) => (
@@ -694,63 +704,63 @@ export default function RoleLoginPage({
 
       {/* Forgot Details Modal */}
       {forgotModalOpen && (
+        <motion.div
+          initial={reduceMotion ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: reduceMotion ? 0 : 0.18 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
           <motion.div
             initial={reduceMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: reduceMotion ? 0 : 0.18 }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            onClick={() => setForgotModalOpen(false)}
+            aria-hidden="true"
+            className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm"
+          />
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: reduceMotion ? 0 : 0.18 }}
+            ref={forgotDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="forgot-login-title"
+            className="relative z-10 max-h-[min(90dvh,42rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-ink/10 bg-white p-6 text-ink shadow-2xl"
           >
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: reduceMotion ? 0 : 0.18 }}
-              onClick={() => setForgotModalOpen(false)}
-              aria-hidden="true"
-              className="absolute inset-0 bg-slate-950/40 backdrop-blur-sm"
-            />
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: reduceMotion ? 0 : 0.18 }}
-              ref={forgotDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="forgot-login-title"
-              className="relative z-10 max-h-[min(90dvh,42rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-ink/10 bg-white p-6 text-ink shadow-2xl"
-            >
-              <div className="flex items-center justify-between pb-3 border-b border-ink/5">
-                <div className="flex items-center gap-2 font-semibold">
-                  <HelpCircle className="size-5 text-cyan" />
-                  <span id="forgot-login-title">{text.forgot}</span>
-                </div>
-                <button
-                  ref={forgotCloseRef}
-                  type="button"
-                  onClick={() => setForgotModalOpen(false)}
-                  aria-label={text.close}
-                  className="rounded-lg p-1 text-muted hover:bg-ink/5 hover:text-ink"
-                >
-                  <X className="size-4" />
-                </button>
+            <div className="flex items-center justify-between pb-3 border-b border-ink/5">
+              <div className="flex items-center gap-2 font-semibold">
+                <HelpCircle className="size-5 text-cyan" />
+                <span id="forgot-login-title">{text.forgot}</span>
               </div>
-              <div className="mt-4 space-y-3 text-xs leading-relaxed text-muted">
-                <p>
-                  {text.forgotReason}
-                </p>
-                <div className="rounded-xl border border-cyan/20 bg-cyan/5 p-3.5 text-ink">
-                  <p className="font-semibold text-xs">{text.support}</p>
-                  {clientPortal && <p className="mt-1 text-[11px] text-muted">{text.advisorIdShort} <strong className="text-ink">7</strong> (FinTax Consulting)</p>}
-                  <p className="text-[11px] text-muted">{text.supportContact} <a href="mailto:support@fintax.demo" className="text-cyan underline">support@fintax.demo</a></p>
-                  <p className="mt-1 text-[11px] text-muted">{text.emailHelp}</p>
-                </div>
+              <button
+                ref={forgotCloseRef}
+                type="button"
+                onClick={() => setForgotModalOpen(false)}
+                aria-label={text.close}
+                className="rounded-lg p-1 text-muted hover:bg-ink/5 hover:text-ink"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-xs leading-relaxed text-muted">
+              <p>
+                {text.forgotReason}
+              </p>
+              <div className="rounded-xl border border-cyan/20 bg-cyan/5 p-3.5 text-ink">
+                <p className="font-semibold text-xs">{text.support}</p>
+                {clientPortal && <p className="mt-1 text-[11px] text-muted">{text.advisorIdShort} <strong className="text-ink">7</strong> (FinTax Consulting)</p>}
+                <p className="text-[11px] text-muted">{text.supportContact} <a href="mailto:support@fintax.demo" className="text-cyan underline">support@fintax.demo</a></p>
+                <p className="mt-1 text-[11px] text-muted">{text.emailHelp}</p>
               </div>
-              <div className="mt-6 flex justify-end">
-                <Button variant="primary" onClick={() => setForgotModalOpen(false)}>
-                  {text.close}
-                </Button>
-              </div>
-            </motion.div>
+            </div>
+            <div className="mt-6 flex justify-end">
+              <Button variant="primary" onClick={() => setForgotModalOpen(false)}>
+                {text.close}
+              </Button>
+            </div>
           </motion.div>
+        </motion.div>
       )}
     </main>
   );
