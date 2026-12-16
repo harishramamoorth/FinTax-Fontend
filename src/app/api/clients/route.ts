@@ -15,11 +15,22 @@ async function proxyClients(request: Request): Promise<Response> {
     ? undefined
     : await request.arrayBuffer();
 
-  return fetch(targetUrl, {
+  const upstreamResponse = await fetch(targetUrl, {
     method: request.method,
     headers,
     body,
     cache: 'no-store',
+  });
+
+  const responseHeaders = new Headers(upstreamResponse.headers);
+  responseHeaders.delete('content-encoding');
+  responseHeaders.delete('content-length');
+  responseHeaders.delete('transfer-encoding');
+
+  return new Response(upstreamResponse.body, {
+    status: upstreamResponse.status,
+    statusText: upstreamResponse.statusText,
+    headers: responseHeaders,
   });
 }
 
