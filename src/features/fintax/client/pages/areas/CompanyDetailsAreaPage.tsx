@@ -390,9 +390,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
 
   const openQueries = useMemo(() => queries.filter((q) => !q.resolved), [queries]);
 
-  const latestRecord = recordsQuery.data?.find(
-    (record) => record.record_type === 'company_details' && record.status === 'needs_information',
-  ) ?? recordsQuery.data?.find((record) => record.record_type === 'company_details');
+  const latestRecord = recordsQuery.data?.find((record) => record.record_type === 'company_details');
 
   useEffect(() => {
     if (!recordsQuery.isSuccess) return;
