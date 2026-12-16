@@ -16,7 +16,11 @@ let started = false;
 const listeners = new Set<(msg: LiveEventMessage) => void>();
 
 function buildWsUrl(): string {
-  const httpUrl = getBackendBaseUrl().replace(/\/+$/, '');
+  const isRemoteBrowser = typeof window !== 'undefined'
+    && window.location.hostname !== 'localhost'
+    && window.location.hostname !== '127.0.0.1';
+  const configuredBackendUrl = process.env.NEXT_PUBLIC_FASTAPI_URL || '';
+  const httpUrl = (isRemoteBrowser ? configuredBackendUrl : getBackendBaseUrl()).replace(/\/+$/, '');
   if (!httpUrl || httpUrl.startsWith('/')) {
     if (typeof window !== 'undefined') {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
