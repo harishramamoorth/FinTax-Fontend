@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Paperclip,
   Plus,
+  RefreshCw,
   ScanLine,
   Search,
   Send,
@@ -37,6 +38,10 @@ import {
   markAdminPortalSubmissionReviewed,
   type AdminPortalArea,
 } from '@/services/adminPortalSubmissions';
+import {
+  fetchAdminCompanyDetailsWorkspace,
+  type AdminCompanyDetailsRecord,
+} from '@/services/companyDetails';
 import { subscribeLiveEvents } from '@/services/liveEvents';
 import type { ClientPortalSubmission } from '../../../shared/portalSync';
 
@@ -168,6 +173,78 @@ function mapBackendClient(client: BackendClientAccount): KanzleiClientRecord {
   };
 }
 
+function objectRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+const COMPANY_CHECKLIST_LINKS = [
+  { field: 'd_ausweis', answerKeys: ['directors_id', 'ids'], dataKeys: [] },
+  { field: 'd_steuerid', answerKeys: ['shareholders_tax_ids'], dataKeys: ['shareholders_tax_ids'] },
+  { field: 'd_iban', answerKeys: ['business_bank', 'bank_account'], dataKeys: ['iban'] },
+  { field: 'd_steuernr', answerKeys: ['tax_number'], dataKeys: ['tax_number'] },
+  { field: 'd_bg', answerKeys: ['company_bg_number', 'bg_data'], dataKeys: ['bg_data'] },
+  { field: 'd_bgpin', answerKeys: ['bg_pin'], dataKeys: ['bg_pin'] },
+  { field: 'd_betrieb', answerKeys: ['company_number'], dataKeys: ['company_number'] },
+] as const;
+
+function mergeCompanyDetails(
+  client: KanzleiClientRecord,
+  record: AdminCompanyDetailsRecord | undefined,
+): KanzleiClientRecord {
+  if (!record) return client;
+
+  const data = record.data || {};
+  const answers = objectRecord(data.answers);
+  const fieldSources = objectRecord(data.field_sources);
+  const checks: KanzleiClientRecord['checks'] = {};
+  const values: KanzleiClientRecord['values'] = {};
+  const sources: KanzleiClientRecord['sources'] = {};
+
+  for (const link of COMPANY_CHECKLIST_LINKS) {
+    const linkedAnswers = link.answerKeys.map((key) => objectRecord(answers[key]));
+    const directValue = link.dataKeys.map((key) => textValue(data[key])).find(Boolean) || '';
+    const answerValue = linkedAnswers
+      .map((answer) => textValue(answer.typedValue) || textValue(answer.summary))
+      .find(Boolean) || '';
+    const hasSubmittedValue = Boolean(
+      directValue || linkedAnswers.some((answer) =>
+        answer.done === true || Boolean(answer.fileId || answer.fileName || answer.typedValue || answer.summary),
+      ),
+    );
+    const hasChecklistEntry = linkedAnswers.some((answer) => Object.keys(answer).length > 0);
+
+    if (hasSubmittedValue || hasChecklistEntry) checks[link.field] = hasSubmittedValue;
+    if (directValue || answerValue) values[link.field] = directValue || answerValue;
+
+    const source = linkedAnswers
+      .map((answer) => textValue(answer.source))
+      .find(Boolean) || link.answerKeys
+        .map((key) => textValue(fieldSources[key]))
+        .find(Boolean);
+    if (source) {
+      sources[link.field.replace(/^d_/, '')] = source === 'by_fintax' ? 'intern' : 'mandant';
+    } else if (hasSubmittedValue) {
+      sources[link.field.replace(/^d_/, '')] = 'mandant';
+    }
+  }
+
+  return {
+    ...client,
+    name: textValue(data.company_name) || client.name,
+    fa: textValue(data.tax_office) || client.fa,
+    stnr: textValue(data.tax_number) || client.stnr,
+    checks: { ...checks, ...client.checks },
+    values: { ...values, ...client.values },
+    sources: { ...sources, ...client.sources },
+  };
+}
+
 export default function AdminOverviewDashboard({
   onNavigate,
 }: {
@@ -181,6 +258,10 @@ export default function AdminOverviewDashboard({
   const [clientsLoading, setClientsLoading] = useState(true);
   const [clientsError, setClientsError] = useState<string | null>(null);
   const [clientRefreshKey, setClientRefreshKey] = useState(0);
+  const [companyDetails, setCompanyDetails] = useState<AdminCompanyDetailsRecord[]>([]);
+  const [companyDetailsLoading, setCompanyDetailsLoading] = useState(true);
+  const [companyDetailsError, setCompanyDetailsError] = useState<string | null>(null);
+  const [companyDetailsRefreshKey, setCompanyDetailsRefreshKey] = useState(0);
   const [subView, setSubView] = useState<'clients' | 'settings'>('clients');
   const [clientTab, setClientTab] = useState<'master' | 'app'>('master');
   const [adminTab, setAdminTab] = useState<'settings' | 'invoices' | 'crm' | 'app'>('settings');
@@ -218,25 +299,53 @@ export default function AdminOverviewDashboard({
   const [portalLoading, setPortalLoading] = useState(true);
   const [portalRefreshKey, setPortalRefreshKey] = useState(0);
   const [portalError, setPortalError] = useState<string | null>(null);
+  const [portalLastUpdatedAt, setPortalLastUpdatedAt] = useState<Date | null>(null);
   const [portalActionId, setPortalActionId] = useState<string | null>(null);
   const [askClientKey, setAskClientKey] = useState<string>('');
   const [askClientArea, setAskClientArea] = useState<AdminPortalArea>('fibu');
   const [askClientText, setAskClientText] = useState<string>('');
-  const activeClients = useMemo(() => clients.filter((c) => c.status === 'aktiv'), [clients]);
+  const latestCompanyDetails = useMemo(() => {
+    const latest = new Map<string, AdminCompanyDetailsRecord>();
+    for (const record of companyDetails) {
+      const current = latest.get(record.client_folder);
+      if (!current || record.updated_at > current.updated_at) {
+        latest.set(record.client_folder, record);
+      }
+    }
+    return latest;
+  }, [companyDetails]);
+  const overviewClients = useMemo(
+    () => clients.map((client) => mergeCompanyDetails(client, latestCompanyDetails.get(client.clientFolder))),
+    [clients, latestCompanyDetails],
+  );
+  const activeClients = useMemo(() => overviewClients.filter((c) => c.status === 'aktiv'), [overviewClients]);
 
   useEffect(() => {
     const refreshClients = () => setClientRefreshKey((current) => current + 1);
+    const refreshCompanyDetails = () => setCompanyDetailsRefreshKey((current) => current + 1);
     const unsubscribe = subscribeLiveEvents((event) => {
       if (event.type === 'clients_updated' || event.type === 'client_accounts_updated') {
         refreshClients();
       }
+      if (event.type === 'client_area_updated' && (!event.area || event.area === 'stamm')) {
+        refreshCompanyDetails();
+      }
     });
-    const interval = window.setInterval(refreshClients, 30_000);
-    window.addEventListener('focus', refreshClients);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        refreshClients();
+        refreshCompanyDetails();
+      }
+    }, 30_000);
+    const refreshOnFocus = () => {
+      refreshClients();
+      refreshCompanyDetails();
+    };
+    window.addEventListener('focus', refreshOnFocus);
     return () => {
       unsubscribe();
       window.clearInterval(interval);
-      window.removeEventListener('focus', refreshClients);
+      window.removeEventListener('focus', refreshOnFocus);
     };
   }, []);
 
@@ -264,13 +373,38 @@ export default function AdminOverviewDashboard({
   }, [clientRefreshKey]);
 
   useEffect(() => {
+    let active = true;
+    setCompanyDetailsLoading(true);
+    fetchAdminCompanyDetailsWorkspace()
+      .then((workspace) => {
+        if (active) {
+          setCompanyDetails(workspace.records.filter((record) => record.record_type === 'company_details'));
+          setCompanyDetailsError(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setCompanyDetailsError(error instanceof Error ? error.message : 'Could not load client company details.');
+        }
+      })
+      .finally(() => {
+        if (active) setCompanyDetailsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [companyDetailsRefreshKey]);
+
+  useEffect(() => {
     const refresh = () => setPortalRefreshKey((current) => current + 1);
     const unsubscribe = subscribeLiveEvents((event) => {
       if (event.type === 'client_area_updated' && (!event.area || ['fibu', 'lohn', 'stamm', 'post', 'vert'].includes(event.area))) {
         refresh();
       }
     });
-    const interval = window.setInterval(refresh, 30_000);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 30_000);
     window.addEventListener('focus', refresh);
     return () => {
       unsubscribe();
@@ -291,7 +425,10 @@ export default function AdminOverviewDashboard({
     setPortalError(null);
     fetchAdminPortalSubmissions(portalClientFolders, controller.signal)
       .then((submissions) => {
-        if (active) setPortalSubmissions(submissions);
+        if (active) {
+          setPortalSubmissions(submissions);
+          setPortalLastUpdatedAt(new Date());
+        }
       })
       .catch((error: unknown) => {
         if (active && !(error instanceof Error && error.name === 'AbortError')) {
@@ -434,8 +571,8 @@ export default function AdminOverviewDashboard({
   };
 
   const selectedClient = useMemo(
-    () => clients.find((c) => c.kd === selectedKd) || null,
-    [clients, selectedKd],
+    () => overviewClients.find((c) => c.kd === selectedKd) || null,
+    [overviewClients, selectedKd],
   );
 
   // ==================== CLIENT DETAIL VIEW ====================
@@ -997,9 +1134,10 @@ export default function AdminOverviewDashboard({
         <>
           <AdminScreenDescriptionBanner screenKey="clients" />
 
-          {clientsError && (
+          {(clientsError || companyDetailsError) && (
             <Panel role="alert" className="border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-              Could not load live client data: {clientsError}
+              {clientsError && <p>Could not load live client data: {clientsError}</p>}
+              {companyDetailsError && <p>Could not sync company-detail checklist data: {companyDetailsError}</p>}
             </Panel>
           )}
 
@@ -1010,16 +1148,20 @@ export default function AdminOverviewDashboard({
               <p className="text-xs text-muted">Active clients</p>
             </Panel>
             <Panel className="p-4">
-              <p className="text-2xl font-bold text-emerald-700 tabular-nums">{kpiStats.linked}</p>
+              <p className="text-2xl font-bold text-emerald-700 tabular-nums">
+                {companyDetailsLoading ? '…' : kpiStats.linked}
+              </p>
               <p className="text-xs text-muted">Clients with linked checklist</p>
             </Panel>
             <Panel className="p-4">
-              <p className="text-2xl font-bold text-amber-700 tabular-nums">{portalSubmissions.length}</p>
+              <p className="text-2xl font-bold text-amber-700 tabular-nums">
+                {portalLoading ? '…' : portalSubmissions.length}
+              </p>
               <p className="text-xs text-muted">Portal submissions</p>
             </Panel>
             <Panel className="p-4">
               <p className="text-2xl font-bold text-rose-700 tabular-nums">
-                {portalSubmissions.filter((submission) => submission.status === 'new').length}
+                {portalLoading ? '…' : portalSubmissions.filter((submission) => submission.status === 'new').length}
               </p>
               <p className="text-xs text-muted">New submissions</p>
             </Panel>
@@ -1036,11 +1178,29 @@ export default function AdminOverviewDashboard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Client Portal Sync &amp; Quick Query</h3>
-                <p className="text-xs text-muted">Submissions loaded from the backend and refreshed when client data changes</p>
+                <p className="text-xs text-muted">
+                  Live updates with a 30-second refresh fallback
+                  {portalLastUpdatedAt ? ` · Last synced ${portalLastUpdatedAt.toLocaleTimeString()}` : ''}
+                </p>
               </div>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                {portalSubmissions.filter((s) => s.status === 'new').length} new submissions
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                  {portalLoading ? 'Updating…' : `${portalSubmissions.filter((s) => s.status === 'new').length} new submissions`}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<RefreshCw className={`size-3.5 ${portalLoading || clientsLoading || companyDetailsLoading ? 'animate-spin' : ''}`} />}
+                  onClick={() => {
+                    setClientRefreshKey((current) => current + 1);
+                    setCompanyDetailsRefreshKey((current) => current + 1);
+                    setPortalRefreshKey((current) => current + 1);
+                  }}
+                  disabled={portalLoading || clientsLoading || companyDetailsLoading}
+                >
+                  {portalLoading || clientsLoading || companyDetailsLoading ? 'Refreshing…' : 'Refresh'}
+                </Button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[180px_140px_1fr_auto] items-center">
@@ -1050,7 +1210,7 @@ export default function AdminOverviewDashboard({
                 className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
               >
                 <option value="">All active clients</option>
-                {clients.map((c) => (
+                {overviewClients.map((c) => (
                   <option key={c.kd} value={c.clientFolder}>{c.name} ({c.kd})</option>
                 ))}
               </select>
@@ -1250,7 +1410,7 @@ export default function AdminOverviewDashboard({
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                    <span className="text-muted">App items: <strong>{appCount}</strong></span>
+                    <span className="text-muted">App items: <strong>{portalLoading ? '…' : appCount}</strong></span>
                     <span className="font-bold text-[#13332B]">Open client →</span>
                   </div>
                 </Panel>
@@ -1356,7 +1516,9 @@ export default function AdminOverviewDashboard({
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-center">
-                          {appCount > 0 ? (
+                          {portalLoading ? (
+                            <span className="text-muted">…</span>
+                          ) : appCount > 0 ? (
                             <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
                               {appCount}
                             </span>

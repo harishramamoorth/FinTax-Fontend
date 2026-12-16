@@ -565,9 +565,14 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     const files = new Map<string, GroupedClientBookkeepingRecord>();
     const otherEntries: GroupedClientBookkeepingRecord[] = [];
     const accountRecords: AdminClientBookkeepingRecord[] = [];
+    const actionRequests: AdminClientBookkeepingRecord[] = [];
     let fileUploadEvents = 0;
 
     for (const record of filteredClientBookkeeping) {
+      if (record.record_type === 'action_request') {
+        actionRequests.push(record);
+        continue;
+      }
       if (record.record_type === 'bank_account') {
         accountRecords.push(record);
         continue;
@@ -597,6 +602,7 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
     return {
       items,
       accountRecords,
+      actionRequests,
       uniqueFileCount: files.size,
       fileUploadEvents,
     };
@@ -2511,10 +2517,65 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
                       {clientBookkeepingView.fileUploadEvents > clientBookkeepingView.uniqueFileCount && ' (identical re-uploads grouped)'}
                     </div>
                   )}
-                  {clientBookkeepingView.items.length === 0 && clientBookkeepingView.accountRecords.length === 0 ? (
+                  {clientBookkeepingView.items.length === 0 &&
+                  clientBookkeepingView.accountRecords.length === 0 &&
+                  clientBookkeepingView.actionRequests.length === 0 ? (
                     <Panel className="p-8 text-center text-xs text-muted">No client files or bookkeeping entries found for this period.</Panel>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-4">
+                      {clientBookkeepingView.actionRequests.length > 0 && (
+                        <div className="space-y-2">
+                          <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                            Client responses to requests
+                          </h3>
+                          {clientBookkeepingView.actionRequests.map((record) => (
+                            <Panel key={record.id} className="space-y-3 p-3.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-slate-900">
+                                  {record.data.message || record.data.admin_note || 'Bookkeeping action request'}
+                                </span>
+                                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                  {record.status.replace(/_/g, ' ')}
+                                </span>
+                              </div>
+                              <div className="space-y-2">
+                                {(record.data.items || []).map((item, index) => {
+                                  const answer = item.client_response?.answer;
+                                  const responseText =
+                                    answer === 'receipt_will_follow'
+                                      ? 'Receipt will follow'
+                                      : answer === 'no_receipt_available'
+                                        ? 'No receipt available'
+                                        : answer === 'comment'
+                                          ? 'Client comment'
+                                          : 'Awaiting client response';
+                                  return (
+                                    <div
+                                      key={`${record.id}:${item.transaction_id || item.statement_id || index}`}
+                                      className="rounded-lg border border-slate-200 bg-slate-50 p-3"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-semibold text-slate-800">
+                                          {item.clean_counterparty || 'Requested document'}
+                                          {item.month ? ` · ${item.month}` : ''}
+                                        </span>
+                                        <span className="text-[11px] font-bold text-indigo-700">
+                                          {responseText}
+                                        </span>
+                                      </div>
+                                      {item.client_response?.comment && (
+                                        <p className="mt-1 text-xs text-slate-600">
+                                          {item.client_response.comment}
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </Panel>
+                          ))}
+                        </div>
+                      )}
                       {clientBookkeepingView.items.map(({ record, uploadCount }) => {
                     const group = record.data.document_group || '';
                     const amount = Number(record.data.amount);

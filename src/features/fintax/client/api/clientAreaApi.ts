@@ -31,6 +31,13 @@ export interface ClientAreaReplyInput {
   file_ids?: string[];
 }
 
+export interface ClientAreaActionReplyInput {
+  transaction_id?: string;
+  statement_id?: string;
+  answer: 'receipt_will_follow' | 'no_receipt_available' | 'comment';
+  comment?: string;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getClientAuthToken();
   const headers = new Headers(init?.headers);
@@ -102,6 +109,17 @@ export function replyToClientAreaRecord(
   input: ClientAreaReplyInput,
 ): Promise<ClientAreaRecord> {
   return request<ClientAreaRecord>(`${area}/records/${encodeURIComponent(recordId)}/reply`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function replyToClientAreaActionRequest(
+  area: ClientPortalAreaKey,
+  recordId: string,
+  input: ClientAreaActionReplyInput,
+): Promise<ClientAreaRecord> {
+  return request<ClientAreaRecord>(`${area}/records/${encodeURIComponent(recordId)}/action-reply`, {
     method: 'POST',
     body: JSON.stringify(input),
   });

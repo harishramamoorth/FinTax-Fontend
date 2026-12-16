@@ -9,6 +9,7 @@ import {
   Clock3,
   Download,
   Edit3,
+  Eye,
   FileSpreadsheet,
   FileText,
   Lock,
@@ -20,6 +21,7 @@ import {
   Trash2,
   UploadCloud,
   UserRound,
+  X,
 } from 'lucide-react';
 import { Button, Panel } from '@/components/ui/primitives';
 import { driveFileContentUrl, fetchWithBackendFallback, getClientAuthToken, uploadAccountingDriveFile } from '@/services/driveFiles';
@@ -72,6 +74,90 @@ function asWorkflowStatus(value: unknown): ItemWorkflowStatus | undefined {
   return value === 'Neu' || value === 'In Bearbeitung' || value === 'Rückfrage' || value === 'Erledigt'
     ? value
     : undefined;
+}
+
+function sanitizeIbanInput(raw: string): string {
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const limited = cleaned.startsWith('DE')
+    ? `DE${cleaned.slice(2).replace(/\D/g, '')}`.slice(0, 22)
+    : cleaned.slice(0, 34);
+  return limited.replace(/(.{4})/g, '$1 ').trim();
+}
+
+function sanitizeSteuernummerInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9/\s]/g, '');
+  let digits = 0;
+  let out = '';
+  for (const ch of cleaned) {
+    if (/\d/.test(ch)) {
+      if (digits >= 13) break;
+      digits += 1;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function sanitizeVatIdInput(raw: string): string {
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.startsWith('DE')) {
+    return `DE${cleaned.slice(2).replace(/\D/g, '').slice(0, 9)}`;
+  }
+  return cleaned.slice(0, 14);
+}
+
+function sanitizeShareholdersTaxIdsInput(raw: string): string {
+  return raw.replace(/[^0-9,\s]/g, '').slice(0, 80);
+}
+
+function sanitizeBetriebsnummerInput(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 8);
+}
+
+function sanitizePhoneInput(raw: string): string {
+  return raw.replace(/[^0-9+\-\s()]/g, '').slice(0, 20);
+}
+
+function validateStrictCompanyFields(form: {
+  iban: string;
+  taxNumber: string;
+  vatId: string;
+  shareholdersTaxIds: string;
+  companyNumber: string;
+}): string | null {
+  const ibanCompact = form.iban.replace(/\s+/g, '');
+  if (ibanCompact) {
+    if (ibanCompact.startsWith('DE') && !/^DE\d{20}$/.test(ibanCompact)) {
+      return 'German IBAN must be "DE" followed by 20 digits (22 characters total).';
+    }
+    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(ibanCompact)) {
+      return 'IBAN format is invalid (e.g. DE44 5001 0517 5407 3249 31).';
+    }
+  }
+  const taxDigits = form.taxNumber.replace(/\D/g, '');
+  if (taxDigits && (taxDigits.length < 10 || taxDigits.length > 13)) {
+    return `Tax Number (Steuernummer) must have 10 to 13 digits (currently ${taxDigits.length}).`;
+  }
+  const vatCompact = form.vatId.replace(/\s+/g, '');
+  if (vatCompact) {
+    if (vatCompact.startsWith('DE') && !/^DE\d{9}$/.test(vatCompact)) {
+      return 'German VAT ID (USt-IdNr.) must be "DE" followed by 9 digits (11 characters total).';
+    }
+    if (!/^[A-Z]{2}[A-Z0-9]{8,12}$/.test(vatCompact)) {
+      return 'VAT ID format is invalid (e.g. DE123456789).';
+    }
+  }
+  if (form.shareholdersTaxIds.trim()) {
+    const parts = form.shareholdersTaxIds.split(',').map((p) => p.replace(/\D/g, '')).filter(Boolean);
+    const bad = parts.find((p) => p.length !== 11);
+    if (bad) {
+      return `Each Shareholder Tax ID (Steuer-ID) must be 11 digits (found ${bad.length} digits).`;
+    }
+  }
+  if (form.companyNumber.trim() && !/^\d{8}$/.test(form.companyNumber.trim())) {
+    return `Company Number (Betriebsnummer) must be exactly 8 digits (currently ${form.companyNumber.trim().length}).`;
+  }
+  return null;
 }
 
 function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
@@ -136,13 +222,32 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
 
   const files: PortalItem['files'] = [];
   const seenFileIds = new Set<string>();
-  const addFile = (fileId: string, name: string) => {
+  const slotLabels: Record<string, string> = {
+    ids: 'ID Document',
+    trade_registration: 'Trade Registration',
+    notary_documents: 'Notary / Commercial Register',
+    bank_account: 'Business Bank Account',
+    tax_number: 'Tax Number',
+    shareholders_tax_ids: "Shareholders' Tax IDs",
+    company_number: 'Company Number',
+    bg_data: 'BG Data',
+  };
+  const addFile = (fileId: string, name: string, slotKey?: string) => {
     if (!fileId || seenFileIds.has(fileId)) return;
     seenFileIds.add(fileId);
-    files.push({ id: fileId, name: name || 'Uploaded document', driveFileId: fileId });
+    const slotPrefix = slotKey && slotLabels[slotKey] ? `${slotLabels[slotKey]} · ` : '';
+    const baseName = name || 'Uploaded document';
+    files.push({ id: fileId, name: `${slotPrefix}${baseName}`, driveFileId: fileId });
   };
-  for (const value of Object.values(answers)) {
-    if (isRecord(value)) addFile(asString(value.fileId), asString(value.fileName));
+  for (const [key, value] of Object.entries(answers)) {
+    if (isRecord(value)) addFile(asString(value.fileId), asString(value.fileName), key);
+  }
+  if (Array.isArray(rawData.files)) {
+    for (const entry of rawData.files) {
+      if (isRecord(entry)) {
+        addFile(asString(entry.file_id), asString(entry.file_name), asString(entry.item_id));
+      }
+    }
   }
   if (Array.isArray(rawData.file_ids)) {
     for (const value of rawData.file_ids) {
@@ -361,6 +466,81 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const [isEditing, setIsEditing] = useState(false);
   const [adminStep, setAdminStep] = useState<'company' | 'contacts' | 'documents' | 'sign'>('company');
   const [formState, setFormState] = useState<CompanyFormState>(() => buildCompanyForm());
+  const [previewState, setPreviewState] = useState<{
+    fileId: string;
+    name: string;
+    blobUrl: string;
+    mimeType: string;
+    loading: boolean;
+    error?: string;
+  } | null>(null);
+
+  const closePreview = useCallback(() => {
+    setPreviewState((prev) => {
+      if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return null;
+    });
+  }, []);
+
+  const handleOpenFile = useCallback(async (fileId?: string, fileName = 'Document', downloadOnly = false) => {
+    if (!fileId) {
+      setError('This document has no file ID attached.');
+      return;
+    }
+    if (downloadOnly) {
+      try {
+        const token = getClientAuthToken();
+        const res = await fetchWithBackendFallback(`/api/files/${encodeURIComponent(fileId)}/content?download=true`, {
+          headers: {
+            'x-user-role': 'admin',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+        if (!res.ok) throw new Error(`Could not download file (${res.status}).`);
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = fileName;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not download file.');
+      }
+      return;
+    }
+
+    setPreviewState((prev) => {
+      if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+      return { fileId, name: fileName, blobUrl: '', mimeType: '', loading: true };
+    });
+    try {
+      const token = getClientAuthToken();
+      const res = await fetchWithBackendFallback(`/api/files/${encodeURIComponent(fileId)}/content`, {
+        headers: {
+          'x-user-role': 'admin',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `Could not open file (${res.status}).`);
+      }
+      const blob = await res.blob();
+      const mimeType = blob.type || res.headers.get('content-type') || 'application/pdf';
+      const blobUrl = URL.createObjectURL(blob);
+      setPreviewState({ fileId, name: fileName, blobUrl, mimeType, loading: false });
+    } catch (reason) {
+      setPreviewState({
+        fileId,
+        name: fileName,
+        blobUrl: '',
+        mimeType: '',
+        loading: false,
+        error: reason instanceof Error ? reason.message : 'Could not open file.',
+      });
+    }
+  }, []);
 
   const items = useMemo(() => records.map(mapCompanyRecord), [records]);
 
@@ -391,7 +571,14 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   useEffect(() => {
     setFormState(buildCompanyForm(selectedClient, activeRecord));
     setQueryText('');
-  }, [selectedClientFolder, selectedClient, activeRecord]);
+    setIsEditing(false);
+  }, [selectedClientFolder]);
+
+  useEffect(() => {
+    if (!isEditing) {
+      setFormState(buildCompanyForm(selectedClient, activeRecord));
+    }
+  }, [selectedClient, activeRecord, isEditing]);
 
   const refreshItems = useCallback(async (background = false) => {
     if (background) setRefreshing(true);
@@ -450,10 +637,14 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const checks = activeItem ? processChecks(activeItem) : [];
   const allChecksComplete = Boolean(activeItem && checks.every((check) => activeItem.staffChecklist?.[check.id]));
 
-  const handleSaveCompanyForm = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const saveCompanyForm = async (afterSave: 'stay' | 'next' | 'close' = 'close') => {
     if (!selectedClientFolder || !formState.companyName.trim()) {
       setError('Company name is required.');
+      return;
+    }
+    const validationError = validateStrictCompanyFields(formState);
+    if (validationError) {
+      setError(validationError);
       return;
     }
     setSavingForm(true);
@@ -502,10 +693,32 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         ['bg_data', formState.bgData.trim()],
       ];
       for (const [k, v] of adminTaggedFields) {
-        if (v !== '' && v !== false && !nextSources[k]) {
+        const prevVal = prevData[k];
+        const changed = String(v ?? '') !== String(prevVal ?? '');
+        if (v !== '' && v !== false && (!nextSources[k] || changed)) {
           nextSources[k] = 'by_fintax';
         }
       }
+
+      const prevAnswers = isRecord(prevData.answers) ? prevData.answers : {};
+      const nextAnswers = { ...prevAnswers };
+      const syncTypedAnswer = (slotKey: string, val: string, summaryPrefix = '') => {
+        const trimmed = val.trim();
+        if (!trimmed) return;
+        const prevSlot = isRecord(prevAnswers[slotKey]) ? prevAnswers[slotKey] : {};
+        nextAnswers[slotKey] = {
+          ...prevSlot,
+          done: true,
+          typedValue: trimmed,
+          summary: prevSlot.fileId ? asString(prevSlot.summary) || `${summaryPrefix}${trimmed}` : `${summaryPrefix}${trimmed}`,
+          source: prevSlot.fileId ? (asString(prevSlot.source) || 'by_fintax') : 'by_fintax',
+        };
+      };
+      syncTypedAnswer('bank_account', formState.iban, 'IBAN ');
+      syncTypedAnswer('tax_number', formState.taxNumber);
+      syncTypedAnswer('shareholders_tax_ids', formState.shareholdersTaxIds);
+      syncTypedAnswer('company_number', formState.companyNumber);
+      syncTypedAnswer('bg_data', formState.bgData);
 
       const payloadData: Record<string, unknown> = {
         ...prevData,
@@ -528,6 +741,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         created_by_admin: actorName,
         assignee: activeItem?.assignee || actorName,
         field_sources: nextSources,
+        answers: nextAnswers,
         contacts: mergedContacts,
         ...(formState.situation === 'switching_adviser'
           ? {
@@ -540,9 +754,10 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
           : {}),
       };
 
+      let savedRecord: AdminCompanyDetailsRecord;
       if (activeRecord) {
         const prevHistory = Array.isArray(activeRecord.data?.history) ? activeRecord.data.history : [];
-        await updateAdminCompanyDetailsRecord(activeRecord.id, {
+        savedRecord = await updateAdminCompanyDetailsRecord(activeRecord.id, {
           status: activeRecord.status === 'draft' ? 'submitted' : (activeRecord.status as AdminCompanyDetailsStatus),
           data: {
             ...payloadData,
@@ -572,16 +787,36 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
           const err = await res.json().catch(() => ({ detail: 'Could not save company details.' }));
           throw new Error(err.detail || 'Could not save company details.');
         }
+        savedRecord = (await res.json()) as AdminCompanyDetailsRecord;
       }
 
+      setRecords((prev) => {
+        const exists = prev.some((r) => r.id === savedRecord.id);
+        return exists ? prev.map((r) => (r.id === savedRecord.id ? savedRecord : r)) : [savedRecord, ...prev];
+      });
       setNotice(`Company details saved for ${formState.companyName.trim()} and synced to the client portal.`);
-      setIsEditing(false);
-      await refreshItems(true);
+      if (afterSave === 'close') {
+        setIsEditing(false);
+      } else if (afterSave === 'next') {
+        const order: Array<'company' | 'contacts' | 'documents' | 'sign'> = ['company', 'contacts', 'documents', 'sign'];
+        const idx = order.indexOf(adminStep);
+        if (idx >= 0 && idx < order.length - 1) {
+          setAdminStep(order[idx + 1]);
+        } else {
+          setIsEditing(false);
+        }
+      }
+      void refreshItems(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Failed to save company details.');
     } finally {
       setSavingForm(false);
     }
+  };
+
+  const handleSaveCompanyForm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await saveCompanyForm('close');
   };
 
   const handleAdminDocumentUpload = async (itemId: string, file?: File) => {
@@ -621,8 +856,9 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         'x-user-role': 'admin',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       };
+      let savedRecord: AdminCompanyDetailsRecord;
       if (activeRecord) {
-        await updateAdminCompanyDetailsRecord(activeRecord.id, {
+        savedRecord = await updateAdminCompanyDetailsRecord(activeRecord.id, {
           status: activeRecord.status === 'draft' ? 'submitted' : (activeRecord.status as AdminCompanyDetailsStatus),
           data: {
             ...prevData,
@@ -654,9 +890,14 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
           const err = await res.json().catch(() => ({ detail: 'Could not attach uploaded file.' }));
           throw new Error(err.detail || 'Could not attach uploaded file.');
         }
+        savedRecord = (await res.json()) as AdminCompanyDetailsRecord;
       }
+      setRecords((prev) => {
+        const exists = prev.some((r) => r.id === savedRecord.id);
+        return exists ? prev.map((r) => (r.id === savedRecord.id ? savedRecord : r)) : [savedRecord, ...prev];
+      });
       setNotice(`Uploaded "${file.name}" for ${formState.companyName || selectedClientFolder} and synced to client portal.`);
-      await refreshItems(true);
+      void refreshItems(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Failed to upload document.');
     } finally {
@@ -696,14 +937,15 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
       return;
     }
     try {
-      await updateAdminCompanyDetailsRecord(activeItem.id, {
+      const savedRecord = await updateAdminCompanyDetailsRecord(activeItem.id, {
         status: backendStatus(nextStatus),
         ...(messageToClient ? { query_text: messageToClient } : {}),
         data,
       });
+      setRecords((prev) => prev.map((r) => (r.id === savedRecord.id ? savedRecord : r)));
       setNotice(nextStatus === 'Rückfrage' ? 'Question sent to the client app.' : `Company details updated to ${nextStatus}.`);
       setQueryText('');
-      await refreshItems(true);
+      void refreshItems(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The item status could not be updated.');
     } finally {
@@ -734,26 +976,86 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   };
 
   const downloadMasterDataCsv = () => {
-    const rows: Array<[string, string]> = [
-      ['Client Folder', selectedClientFolder],
-      ['Company Name', formState.companyName],
-      ['Legal Form', formState.legalForm],
-      ['Industry', formState.industry],
-      ['Business Address', formState.address],
-      ['Tax Number', formState.taxNumber],
-      ['Tax Office', formState.taxOffice],
-      ['VAT ID', formState.vatId],
-      ['IBAN', formState.iban],
-      ['Business Situation', formState.situation],
-      ['Has Employees', formState.hasEmployees ? 'Yes' : 'No'],
-      ['Contact Person', formState.contactName],
-      ['Contact Role', formState.contactRole],
-      ['Contact Phone', formState.contactPhone],
-      ['Contact Email', formState.contactEmail],
-      ['Power of Attorney Signed', formState.poaSigned ? 'Yes' : 'No'],
-      ['POA Signer Name', formState.poaSignerName],
+    const rawData = (activeRecord?.data || {}) as Record<string, unknown>;
+    const fieldSources = isRecord(rawData.field_sources) ? rawData.field_sources : {};
+    const savedAnswers = isRecord(rawData.answers) ? rawData.answers : {};
+    const srcText = (k: string) => {
+      const s = asString(fieldSources[k]);
+      if (s === 'by_fintax') return 'by FinTax';
+      if (s === 'from_document') return 'from document';
+      if (s === 'by_you') return 'by client';
+      return '';
+    };
+    const sitLabel = formState.situation === 'switching_adviser'
+      ? 'Switching tax adviser'
+      : formState.situation === 'existing_no_adviser'
+        ? 'Existing without adviser'
+        : 'New business';
+    const regKey = formState.legalForm === 'sole_proprietorship' ? 'trade_registration' : 'notary_documents';
+    const regLabel = formState.legalForm === 'sole_proprietorship'
+      ? 'Trade registration (Gewerbeanmeldung)'
+      : 'Notary & Commercial Register';
+
+    const rows: Array<[string, string, string, string]> = [
+      ['Section', 'Field', 'Value', 'Source / Status'],
+      ['Export', 'Exported At', new Date().toLocaleString('en-GB'), activeItem?.status || 'Not filled'],
+      ['Company', 'Client Folder', selectedClientFolder, ''],
+      ['Company', 'Company Name', formState.companyName, srcText('company_name')],
+      ['Company', 'Legal Form', formState.legalForm === 'sole_proprietorship' ? 'Sole proprietorship' : 'GmbH / UG', srcText('legal_form')],
+      ['Company', 'Onboarding Mode', sitLabel, srcText('situation')],
+      ['Company', 'Employees', formState.hasEmployees ? 'Yes' : 'No', srcText('has_employees')],
+      ['Company', 'Business Address', formState.address, srcText('address')],
+      ['Company', 'Industry Sector', formState.industry, srcText('industry')],
+      ['Tax & Bank', 'Primary Business IBAN', formState.iban, srcText('iban')],
+      ['Tax & Bank', 'Tax Number (Steuernummer)', formState.taxNumber, srcText('tax_number')],
+      ['Tax & Bank', 'Tax Office (Finanzamt)', formState.taxOffice, srcText('tax_office')],
+      ['Tax & Bank', 'VAT ID (USt-IdNr.)', formState.vatId, srcText('vat_id')],
+      ['Tax & Bank', "Shareholders' Tax IDs", formState.shareholdersTaxIds, srcText('shareholders_tax_ids')],
+      ['Payroll', 'Company Number (Betriebsnummer)', formState.companyNumber, srcText('company_number')],
+      ['Payroll', 'BG Data (Berufsgenossenschaft)', formState.bgData, srcText('bg_data')],
+      ['POA', 'Power of Attorney Signed', formState.poaSigned ? 'Yes' : 'No', formState.poaSigned ? 'by client' : 'Waiting'],
+      ['POA', 'Authorized Signatory Name', formState.poaSignerName, 'by client'],
     ];
-    const csv = '\uFEFF' + rows.map(([k, v]) => `"${k.replace(/"/g, '""')}";"${v.replace(/"/g, '""')}"`).join('\n');
+
+    if (formState.situation === 'switching_adviser') {
+      rows.push(
+        ['Handover', 'Previous Adviser Firm', formState.previousAdviserFirm, ''],
+        ['Handover', 'Previous Adviser Contact', formState.previousAdviserContact, ''],
+        ['Handover', 'Handover Consent', formState.previousAdviserConsent ? 'Yes' : 'No', ''],
+      );
+    }
+
+    formState.contactsList.forEach((c, idx) => {
+      rows.push([
+        `Contact #${idx + 1}`,
+        c.name || 'Unnamed',
+        [c.role, c.phone, c.email].filter(Boolean).join(' | '),
+        c.whatsappConsent ? `WhatsApp consent${c.whatsappConsentDate ? ` (${c.whatsappConsentDate})` : ''}` : 'No WhatsApp consent',
+      ]);
+    });
+
+    const docSlots: Array<[string, string]> = [
+      ['ids', 'IDs of directors & shareholders'],
+      [regKey, regLabel],
+      ['bank_account', 'Business bank account'],
+      ['tax_number', 'Tax registration (Steuernummer)'],
+      ['shareholders_tax_ids', "Shareholders' Tax IDs"],
+      ['company_number', 'Company number (Betriebsnummer)'],
+      ['bg_data', 'BG data (Berufsgenossenschaft)'],
+    ];
+    for (const [k, label] of docSlots) {
+      const ans = isRecord(savedAnswers[k]) ? savedAnswers[k] : null;
+      const done = Boolean(ans && ans.done);
+      const val = ans ? (asString(ans.fileName) || asString(ans.typedValue) || asString(ans.summary) || (done ? 'Completed' : '')) : '';
+      rows.push(['Documents', label, val || 'Missing', done ? (asString(ans?.source).replace('_', ' ') || 'Uploaded') : 'Missing']);
+    }
+
+    rows.push(
+      ['Review', 'Workflow Status', activeItem?.status || 'Not filled', ''],
+      ['Review', 'Assignee', activeItem?.assignee || 'Unassigned', ''],
+    );
+
+    const csv = '\uFEFF' + rows.map((r) => r.map((cell) => `"${String(cell || '').replace(/"/g, '""')}"`).join(';')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -761,66 +1063,38 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
     a.download = `${selectedClientFolder || 'company'}_Stammdaten.csv`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('Company master-data CSV downloaded.');
+    setNotice('Complete Company Master Data CSV downloaded.');
   };
 
-  const downloadMasterDataSheet = () => {
-    const entries: Array<[string, string]> = [
-      ['Client Folder / No.', selectedClientFolder],
-      ['Company Name', formState.companyName || '—'],
-      ['Legal Form (Rechtsform)', formState.legalForm || '—'],
-      ['Industry (Branche)', formState.industry || '—'],
-      ['Business Address', formState.address || '—'],
-      ['Tax Number (Steuernummer)', formState.taxNumber || '—'],
-      ['Tax Office (Finanzamt)', formState.taxOffice || '—'],
-      ['VAT ID (USt-IdNr.)', formState.vatId || '—'],
-      ['Primary IBAN', formState.iban || '—'],
-      ['Business Situation', formState.situation === 'switching_adviser' ? 'Switching adviser' : formState.situation === 'existing_no_adviser' ? 'Existing company without adviser' : 'New business'],
-      ['Employees', formState.hasEmployees ? 'Yes' : 'No'],
-      ['Contact Person', [formState.contactName, formState.contactRole].filter(Boolean).join(' · ') || '—'],
-      ['Contact Phone / Email', [formState.contactPhone, formState.contactEmail].filter(Boolean).join(' · ') || '—'],
-      ['Power of Attorney (Vollmacht)', formState.poaSigned ? `Signed${formState.poaSignerName ? ` (${formState.poaSignerName})` : ''}` : 'Not signed'],
-    ];
-    const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>Stammdatenblatt — ${formState.companyName || selectedClientFolder}</title>
-<style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; padding: 32px; max-width: 780px; margin: 0 auto; }
-  .hdr { background: #13332B; color: #fff; padding: 20px 24px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; }
-  .hdr h1 { margin: 0; font-size: 20px; }
-  .hdr p { margin: 4px 0 0; font-size: 12px; opacity: 0.85; }
-  table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
-  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e2e8f0; }
-  th { width: 36%; color: #475569; font-weight: 600; background: #f8fafc; }
-  .ft { margin-top: 24px; font-size: 11px; color: #64748b; }
-</style>
-</head>
-<body>
-  <div class="hdr">
-    <div>
-      <h1>Company Master Data (Stammdatenblatt)</h1>
-      <p>${(formState.companyName || selectedClientFolder).replace(/</g, '&lt;')} · ${selectedClientFolder}</p>
-    </div>
-    <div style="font-size:12px;">Exported ${new Date().toLocaleDateString('en-GB')}</div>
-  </div>
-  <table>
-    <tbody>
-      ${entries.map(([k, v]) => `<tr><th>${k.replace(/</g, '&lt;')}</th><td>${v.replace(/</g, '&lt;')}</td></tr>`).join('')}
-    </tbody>
-  </table>
-  <p class="ft">Generated by FinTax Office Portal</p>
-</body>
-</html>`;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${selectedClientFolder || 'company'}_Stammdatenblatt.html`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('Stammdatenblatt downloaded.');
+  const downloadMasterDataSheet = async () => {
+    if (!selectedClientFolder) return;
+    setError('');
+    try {
+      const token = getClientAuthToken();
+      const res = await fetchWithBackendFallback(
+        `/api/client/areas/staff/stamm/${encodeURIComponent(selectedClientFolder)}/stammdatenblatt.pdf`,
+        {
+          headers: {
+            'x-user-role': 'admin',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        },
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: 'Could not generate Stammdatenblatt PDF.' }));
+        throw new Error(err.detail || 'Could not generate Stammdatenblatt PDF.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${selectedClientFolder || 'company'}_Stammdatenblatt.pdf`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setNotice('Stammdatenblatt PDF downloaded.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Failed to export Stammdatenblatt PDF.');
+    }
   };
 
   return (
@@ -1005,108 +1279,238 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
               </Panel>
 
               {/* Single Output Summary (Default) vs 4-Step Edit Form (Only when Edit clicked) */}
-              {!isEditing ? (
-                <Panel className="p-4 sm:p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">Company Master Data Overview</h3>
-                      <p className="text-[11px] text-slate-500">
-                        {activeRecord
-                          ? 'Showing live company details & client uploads. Click Edit to update any field.'
-                          : 'No company details submitted by client yet. Click Fill Details to enter on their behalf.'}
-                      </p>
-                    </div>
-                  </div>
+              {!isEditing ? (() => {
+                const rawData = (activeRecord?.data || {}) as Record<string, unknown>;
+                const fieldSources = isRecord(rawData.field_sources) ? rawData.field_sources : {};
+                const savedAnswers = isRecord(rawData.answers) ? rawData.answers : {};
+                const sourceLabel = (fieldKey: string) => {
+                  const s = asString(fieldSources[fieldKey]);
+                  if (s === 'by_fintax') return { text: 'by FinTax', cls: 'bg-violet-50 text-violet-700 border-violet-200' };
+                  if (s === 'from_document') return { text: 'from document', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+                  if (s === 'by_you') return { text: 'by client', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+                  return null;
+                };
+                const regKey = formState.legalForm === 'sole_proprietorship' ? 'trade_registration' : 'notary_documents';
+                const regTitle = formState.legalForm === 'sole_proprietorship'
+                  ? 'Trade registration (Gewerbeanmeldung)'
+                  : 'Notary & Commercial Register';
+                const docSlots = [
+                  { key: 'ids', title: 'IDs of directors & shareholders', required: true },
+                  { key: regKey, title: regTitle, required: true },
+                  { key: 'bank_account', title: 'Business bank account', required: true, extra: formState.iban ? `IBAN: ${formState.iban}` : undefined },
+                  ...(formState.situation !== 'new'
+                    ? [
+                      { key: 'tax_number', title: 'Tax registration (Steuernummer)', required: true },
+                      { key: 'shareholders_tax_ids', title: "Shareholders' Tax IDs", required: formState.legalForm === 'gmbh_ug' },
+                    ]
+                    : []),
+                  ...(formState.hasEmployees
+                    ? [
+                      { key: 'company_number', title: 'Company number (Betriebsnummer)', required: false },
+                      { key: 'bg_data', title: 'BG data (Berufsgenossenschaft)', required: false },
+                    ]
+                    : []),
+                ];
+                const requiredChecks = [
+                  Boolean(formState.companyName.trim()),
+                  Boolean(formState.address.trim()),
+                  Boolean(formState.industry.trim()),
+                  formState.contactsList.some((c) => c.name.trim() && (c.phone.trim() || c.email.trim())),
+                  Boolean(isRecord(savedAnswers.ids) && savedAnswers.ids.done),
+                  Boolean(isRecord(savedAnswers[regKey]) && savedAnswers[regKey].done),
+                  Boolean(formState.iban.trim() || (isRecord(savedAnswers.bank_account) && savedAnswers.bank_account.done)),
+                  Boolean(formState.poaSigned),
+                ];
+                const doneCount = requiredChecks.filter(Boolean).length;
+                const progressPct = Math.round((doneCount / requiredChecks.length) * 100);
 
-                  {!activeRecord ? (
-                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-500">
-                      No submission from client yet. Click <strong>Fill Details</strong> above to enter company master data for this client.
-                    </div>
-                  ) : (
-                    <div className="space-y-4 text-xs">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {[
-                          ['Company Name', formState.companyName || '—'],
-                          ['Legal Form', formState.legalForm === 'sole_proprietorship' ? 'Sole proprietorship' : 'GmbH / UG'],
-                          [
-                            'Onboarding Mode',
-                            formState.situation === 'switching_adviser'
-                              ? 'Switching tax adviser'
-                              : formState.situation === 'existing_no_adviser'
-                                ? 'Existing without adviser'
-                                : 'New business',
-                          ],
-                          ['Employees', formState.hasEmployees ? 'Yes' : 'No'],
-                          ['Business Address', formState.address || '—'],
-                          ['Industry Sector', formState.industry || '—'],
-                          ['Primary Business IBAN', formState.iban || '—'],
-                          ['Tax Number (Steuernummer)', formState.taxNumber || '—'],
-                          ['Tax Office (Finanzamt)', formState.taxOffice || '—'],
-                          ['VAT ID (USt-IdNr.)', formState.vatId || '—'],
-                          ["Shareholders' Tax IDs", formState.shareholdersTaxIds || '—'],
-                          ['Company Number', formState.companyNumber || '—'],
-                          ['BG Data', formState.bgData || '—'],
-                          [
-                            'Power of Attorney',
-                            formState.poaSigned
-                              ? `✓ Signed by ${formState.poaSignerName || 'client'}`
-                              : 'Waiting for client signature',
-                          ],
-                        ].map(([label, val]) => (
-                          <div key={label} className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
-                            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
-                            <div className="mt-0.5 font-medium text-slate-900 break-words">{val}</div>
-                          </div>
-                        ))}
+                return (
+                  <Panel className="p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Company Master Data Overview</h3>
+                        <p className="text-[11px] text-slate-500">
+                          {activeRecord
+                            ? 'Live master data & uploaded documents synced with the client portal.'
+                            : 'No company details submitted by client yet. Click Fill Details to enter on their behalf.'}
+                        </p>
                       </div>
-
-                      {formState.situation === 'switching_adviser' && (
-                        <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
-                            Previous Tax Adviser Handover
-                          </div>
-                          <div className="text-slate-800">
-                            {formState.previousAdviserFirm || '—'} · {formState.previousAdviserContact || '—'} ·{' '}
-                            {formState.previousAdviserConsent ? 'Consent given ✓' : 'No consent yet'}
+                      {activeRecord && (
+                        <div className="flex items-center gap-2.5">
+                          <div className="text-right">
+                            <div className="text-[11px] font-bold text-slate-800">{doneCount} / {requiredChecks.length} required ({progressPct}%)</div>
+                            <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-slate-100">
+                              <div
+                                className={`h-full rounded-full transition-all ${progressPct === 100 ? 'bg-emerald-500' : 'bg-violet-600'}`}
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
                           </div>
                         </div>
                       )}
+                    </div>
 
-                      <div>
-                        <div className="text-[11px] font-bold text-slate-700 mb-2">
-                          Authorized Contact Persons ({formState.contactsList.length})
-                        </div>
-                        {formState.contactsList.length === 0 ? (
-                          <p className="text-slate-500">No contact persons added yet.</p>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            {formState.contactsList.map((c) => (
-                              <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-3">
-                                <div className="font-bold text-slate-900">
-                                  {c.name || 'Unnamed'}{' '}
-                                  {c.role && <span className="font-normal text-slate-500">· {c.role}</span>}
-                                </div>
-                                <div className="text-[11px] text-slate-600 mt-1">
-                                  {[c.phone, c.email].filter(Boolean).join(' · ') || 'No phone/email'}
-                                </div>
-                                <div className="mt-1 text-[10px] font-semibold">
-                                  {c.whatsappConsent ? (
-                                    <span className="text-emerald-700">
-                                      ✓ WhatsApp consent{c.whatsappConsentDate ? ` (${c.whatsappConsentDate})` : ''}
+                    {!activeRecord ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-500">
+                        No submission from client yet. Click <strong>Fill Details</strong> above to enter company master data for this client.
+                      </div>
+                    ) : (
+                      <div className="space-y-4 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {([
+                            ['Company Name', formState.companyName || '—', 'company_name'],
+                            ['Legal Form', formState.legalForm === 'sole_proprietorship' ? 'Sole proprietorship' : 'GmbH / UG', 'legal_form'],
+                            [
+                              'Onboarding Mode',
+                              formState.situation === 'switching_adviser'
+                                ? 'Switching tax adviser'
+                                : formState.situation === 'existing_no_adviser'
+                                  ? 'Existing without adviser'
+                                  : 'New business',
+                              'situation',
+                            ],
+                            ['Employees', formState.hasEmployees ? 'Yes' : 'No', 'has_employees'],
+                            ['Business Address', formState.address || '—', 'address'],
+                            ['Industry Sector', formState.industry || '—', 'industry'],
+                            ['Primary Business IBAN', formState.iban || '—', 'iban'],
+                            ['Tax Number (Steuernummer)', formState.taxNumber || (formState.situation === 'new' ? 'FinTax handles registration' : '—'), 'tax_number'],
+                            ['Tax Office (Finanzamt)', formState.taxOffice || '—', 'tax_office'],
+                            ['VAT ID (USt-IdNr.)', formState.vatId || '—', 'vat_id'],
+                            ["Shareholders' Tax IDs", formState.shareholdersTaxIds || '—', 'shareholders_tax_ids'],
+                            ['Company Number', formState.companyNumber || '—', 'company_number'],
+                            ['BG Data', formState.bgData || '—', 'bg_data'],
+                            [
+                              'Power of Attorney',
+                              formState.poaSigned
+                                ? `✓ Signed by ${formState.poaSignerName || 'client'}`
+                                : 'Waiting for client signature',
+                              'poa_signed',
+                            ],
+                          ] as Array<[string, string, string]>).map(([label, val, fieldKey]) => {
+                            const badge = val && val !== '—' && val !== 'FinTax handles registration' ? sourceLabel(fieldKey) : null;
+                            return (
+                              <div key={label} className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</span>
+                                  {badge && (
+                                    <span className={`rounded-full border px-1.5 py-0 text-[9px] font-bold ${badge.cls}`}>
+                                      {badge.text}
                                     </span>
-                                  ) : (
-                                    <span className="text-slate-400">No WhatsApp consent</span>
                                   )}
                                 </div>
+                                <div className={`mt-0.5 font-medium break-words ${val === '—' ? 'text-slate-400' : 'text-slate-900'}`}>
+                                  {val}
+                                </div>
                               </div>
-                            ))}
+                            );
+                          })}
+                        </div>
+
+                        {/* Document Checklist & Uploaded Files */}
+                        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-[11px] font-bold text-slate-800">Document Checklist &amp; Uploaded Files</div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdminStep('documents');
+                                setIsEditing(true);
+                              }}
+                              className="text-[11px] font-semibold text-violet-700 hover:underline"
+                            >
+                              Manage / Upload Files →
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {docSlots.map((slot) => {
+                              const rawAns = savedAnswers[slot.key];
+                              const ans = isRecord(rawAns) ? rawAns : null;
+                              const fileId = ans ? asString(ans.fileId) : '';
+                              const fileName = ans ? asString(ans.fileName) : '';
+                              const isDone = Boolean((ans && ans.done) || (slot.key === 'bank_account' && formState.iban.trim()));
+                              return (
+                                <div
+                                  key={slot.key}
+                                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 ${isDone ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/60'}`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-slate-800 truncate">
+                                      {slot.title}{' '}
+                                      {slot.required && !isDone && (
+                                        <span className="text-[9px] font-bold text-rose-600">· Required</span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                      {fileName || slot.extra || (isDone ? (ans ? asString(ans.summary) : '') || 'Completed' : 'Waiting for upload')}
+                                    </div>
+                                  </div>
+                                  {fileId ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleOpenFile(fileId, fileName || slot.title)}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50"
+                                    >
+                                      <Eye className="size-3" /> Open
+                                    </button>
+                                  ) : (
+                                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${isDone ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                                      {isDone ? '✓ Done' : 'Missing'}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {formState.situation === 'switching_adviser' && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+                            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
+                              Previous Tax Adviser Handover
+                            </div>
+                            <div className="text-slate-800">
+                              {formState.previousAdviserFirm || '—'} · {formState.previousAdviserContact || '—'} ·{' '}
+                              {formState.previousAdviserConsent ? 'Consent given ✓' : 'No consent yet'}
+                            </div>
                           </div>
                         )}
+
+                        <div>
+                          <div className="text-[11px] font-bold text-slate-700 mb-2">
+                            Authorized Contact Persons ({formState.contactsList.length})
+                          </div>
+                          {formState.contactsList.length === 0 ? (
+                            <p className="text-slate-500">No contact persons added yet.</p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {formState.contactsList.map((c) => (
+                                <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-3">
+                                  <div className="font-bold text-slate-900">
+                                    {c.name || 'Unnamed'}{' '}
+                                    {c.role && <span className="font-normal text-slate-500">· {c.role}</span>}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 mt-1">
+                                    {[c.phone, c.email].filter(Boolean).join(' · ') || 'No phone/email'}
+                                  </div>
+                                  <div className="mt-1 text-[10px] font-semibold">
+                                    {c.whatsappConsent ? (
+                                      <span className="text-emerald-700">
+                                        ✓ WhatsApp consent{c.whatsappConsentDate ? ` (${c.whatsappConsentDate})` : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">No WhatsApp consent</span>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </Panel>
-              ) : (
+                    )}
+                  </Panel>
+                );
+              })() : (
                 <Panel className="p-4 sm:p-5">
                   <form onSubmit={(e) => void handleSaveCompanyForm(e)} className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1116,10 +1520,6 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                           Changes saved here update the client&apos;s company profile immediately.
                         </p>
                       </div>
-                      <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
-                        <Save className="me-1.5 size-3.5" />
-                        {savingForm ? 'Saving…' : 'Save & Sync to Client'}
-                      </Button>
                     </div>
 
                     {/* 4-Step Tab Bar matching Client Company Details */}
@@ -1128,7 +1528,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                         { id: 'company' as const, num: 1, label: 'Company & Profile' },
                         { id: 'contacts' as const, num: 2, label: `Contacts (${formState.contactsList.length})` },
                         { id: 'documents' as const, num: 3, label: 'Documents' },
-                        { id: 'sign' as const, num: 4, label: 'Signatory (Client Only)' },
+                        { id: 'sign' as const, num: 4, label: 'Signatory & POA' },
                       ].map((st) => (
                         <button
                           key={st.id}
@@ -1408,12 +1808,15 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                                 className="h-9 rounded-xl border border-slate-200 bg-white px-3"
                               />
                               <input
+                                type="tel"
+                                inputMode="tel"
+                                maxLength={20}
                                 value={c.phone}
                                 onChange={(e) =>
                                   setFormState((p) => ({
                                     ...p,
                                     contactsList: p.contactsList.map((item) =>
-                                      item.id === c.id ? { ...item, phone: e.target.value } : item,
+                                      item.id === c.id ? { ...item, phone: sanitizePhoneInput(e.target.value) } : item,
                                     ),
                                   }))
                                 }
@@ -1468,319 +1871,670 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                     )}
 
                     {adminStep === 'documents' && (() => {
-                          const savedAnswers = isRecord(activeRecord?.data?.answers) ? activeRecord.data.answers : {};
-                          const renderUploadBtn = (itemId: string) => {
-                            const ans = isRecord(savedAnswers[itemId]) ? savedAnswers[itemId] : null;
-                            const isUploading = uploadingItemId === itemId;
-                            return (
-                              <div className="flex items-center gap-2 shrink-0">
-                                {ans?.done && (
-                                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                    ✓ {asString(ans.fileName) || asString(ans.summary) || 'Uploaded'}
-                                  </span>
-                                )}
-                                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50">
-                                  <UploadCloud className="size-3.5 text-violet-700" />
-                                  <span>{isUploading ? 'Uploading…' : ans?.done ? 'Replace' : 'Upload'}</span>
-                                  <input
-                                    type="file"
-                                    className="hidden"
-                                    disabled={Boolean(uploadingItemId)}
-                                    onChange={(e) => {
-                                      const f = e.target.files?.[0];
-                                      e.target.value = '';
-                                      if (f) void handleAdminDocumentUpload(itemId, f);
-                                    }}
-                                  />
-                                </label>
-                              </div>
-                            );
-                          };
-                          const regItemId = formState.legalForm === 'sole_proprietorship' ? 'trade_registration' : 'notary_documents';
-                          return (
-                            <div className="space-y-3 text-xs">
-                              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <div className="font-bold text-slate-900">
-                                    ID of all managing directors and shareholders{' '}
-                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
-                                  </div>
-                                  <p className="text-[11px] text-slate-500 mt-0.5">Valid ID card or passport (front &amp; back)</p>
-                                </div>
-                                {renderUploadBtn('ids')}
-                              </div>
-
-                              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <div className="font-bold text-slate-900">
-                                    Business bank account{' '}
-                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
-                                  </div>
-                                  <input
-                                    value={formState.iban}
-                                    onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
-                                    placeholder="IBAN: DE44 5001 0517 5407 3249 31"
-                                    className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
-                                  />
-                                </div>
-                                {renderUploadBtn(regItemId)}
-                              </div>
-
-                              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="font-bold text-slate-900">
-                                    Business bank account{' '}
-                                    <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
-                                  </div>
-                                  {renderUploadBtn('bank_account')}
-                                </div>
-                                <input
-                                  value={formState.iban}
-                                  onChange={(e) => setFormState((p) => ({ ...p, iban: e.target.value }))}
-                                  placeholder="IBAN: DE44 5001 0517 5407 3249 31"
-                                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono focus:border-violet-400 focus:outline-none"
-                                />
-                              </div>
-
-                              {formState.situation !== 'new' && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
-                                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="font-bold text-slate-900">Tax registration &amp; Shareholders</span>
-                                    <div className="flex flex-wrap gap-2">
-                                      {renderUploadBtn('tax_number')}
-                                      {renderUploadBtn('shareholders_tax_ids')}
-                                    </div>
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">Tax Number (Steuernummer)</label>
-                                    <input
-                                      value={formState.taxNumber}
-                                      onChange={(e) => setFormState((p) => ({ ...p, taxNumber: e.target.value }))}
-                                      placeholder="035 228 61234"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">Tax Office (Finanzamt)</label>
-                                    <input
-                                      value={formState.taxOffice}
-                                      onChange={(e) => setFormState((p) => ({ ...p, taxOffice: e.target.value }))}
-                                      placeholder="Finanzamt Hanau"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">VAT ID (USt-IdNr.)</label>
-                                    <input
-                                      value={formState.vatId}
-                                      onChange={(e) => setFormState((p) => ({ ...p, vatId: e.target.value }))}
-                                      placeholder="DE123456789"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">Shareholders&apos; Tax IDs</label>
-                                    <input
-                                      value={formState.shareholdersTaxIds}
-                                      onChange={(e) => setFormState((p) => ({ ...p, shareholdersTaxIds: e.target.value }))}
-                                      placeholder="e.g. 12 345 678 901"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
-                                    />
-                                  </div>
-                                </div>
-                              )}
-
-                              {formState.hasEmployees && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
-                                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="font-bold text-slate-900">Employer / Payroll Registration</span>
-                                    <div className="flex flex-wrap gap-2">
-                                      {renderUploadBtn('company_number')}
-                                      {renderUploadBtn('bg_data')}
-                                    </div>
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">Company Number (Betriebsnummer)</label>
-                                    <input
-                                      value={formState.companyNumber}
-                                      onChange={(e) => setFormState((p) => ({ ...p, companyNumber: e.target.value }))}
-                                      placeholder="Optional (for payroll)"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block font-semibold text-slate-700 mb-1">BG Data (Berufsgenossenschaft)</label>
-                                    <input
-                                      value={formState.bgData}
-                                      onChange={(e) => setFormState((p) => ({ ...p, bgData: e.target.value }))}
-                                      placeholder="Optional BG membership"
-                                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                                    />
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {adminStep === 'sign' && (
-                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <div>
-                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
-                                  <Lock className="size-3" /> Client Signature Only (Read-Only in Admin)
+                      const savedAnswers = isRecord(activeRecord?.data?.answers) ? activeRecord.data.answers : {};
+                      const renderUploadBtn = (itemId: string, customLabel?: string) => {
+                        const ans = isRecord(savedAnswers[itemId]) ? savedAnswers[itemId] : null;
+                        const isUploading = uploadingItemId === itemId;
+                        const fileId = ans ? asString(ans.fileId) : '';
+                        const fileText = ans ? (asString(ans.fileName) || asString(ans.summary) || 'Uploaded') : '';
+                        return (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {ans?.done && (
+                              fileId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenFile(fileId, fileText)}
+                                  className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100"
+                                >
+                                  ✓ {fileText} <Eye className="size-3" />
+                                </button>
+                              ) : (
+                                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  ✓ {fileText}
                                 </span>
-                                <h4 className="font-bold text-slate-900 mt-1.5">Engagement and Power of Attorney</h4>
-                                <p className="text-[11px] text-slate-500">
-                                  Authorized signatory full name and digital signature can only be entered and signed by the client in their portal.
-                                </p>
+                              )
+                            )}
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50">
+                              <UploadCloud className="size-3.5 text-violet-700" />
+                              <span>
+                                {isUploading
+                                  ? 'Uploading…'
+                                  : ans?.done
+                                    ? (customLabel ? `Replace ${customLabel}` : 'Replace')
+                                    : (customLabel ? `Upload ${customLabel}` : 'Upload')}
+                              </span>
+                              <input
+                                type="file"
+                                className="hidden"
+                                disabled={Boolean(uploadingItemId)}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (f) void handleAdminDocumentUpload(itemId, f);
+                                }}
+                              />
+                            </label>
+                          </div>
+                        );
+                      };
+                      const regItemId = formState.legalForm === 'sole_proprietorship' ? 'trade_registration' : 'notary_documents';
+                      return (
+                        <div className="space-y-3 text-xs">
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-slate-900">
+                                ID of all managing directors and shareholders{' '}
+                                <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
                               </div>
-                              <span
-                                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${formState.poaSigned
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
-                                  }`}
-                              >
-                                {formState.poaSigned ? '✓ Signed by client' : 'Waiting for client signature'}
+                              <p className="text-[11px] text-slate-500 mt-0.5">Valid ID card or passport (front &amp; back)</p>
+                            </div>
+                            {renderUploadBtn('ids')}
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-slate-900">
+                                {formState.legalForm === 'sole_proprietorship'
+                                  ? 'Trade registration (Gewerbeanmeldung)'
+                                  : 'Notary & Commercial Register documents'}{' '}
+                                <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {formState.legalForm === 'sole_proprietorship'
+                                  ? 'Official trade registration certificate (Gewerbeanmeldung)'
+                                  : 'Articles of association, shareholders list & HRB extract (GmbH / UG)'}
+                              </p>
+                            </div>
+                            {renderUploadBtn(regItemId)}
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="font-bold text-slate-900">
+                                Business bank account{' '}
+                                <span className="ml-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] text-rose-700">Required</span>
+                              </div>
+                              {renderUploadBtn('bank_account')}
+                            </div>
+                            <input
+                              value={formState.iban}
+                              maxLength={42}
+                              onChange={(e) => setFormState((p) => ({ ...p, iban: sanitizeIbanInput(e.target.value) }))}
+                              placeholder="DE44 5001 0517 5407 3249 31"
+                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono uppercase focus:border-violet-400 focus:outline-none"
+                            />
+                            <div className="flex items-center justify-between text-[10px] text-slate-500">
+                              <span>Format: DE + 20 digits (alphanumeric IBAN only)</span>
+                              <span className="font-mono font-semibold">
+                                {formState.iban.replace(/\s+/g, '').length} / {formState.iban.toUpperCase().startsWith('DE') || !formState.iban ? 22 : 34} chars
                               </span>
                             </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-bold text-slate-900">Tax registration &amp; Shareholders</span>
+                                {formState.situation === 'new' && (
+                                  <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    Optional / FinTax Managed
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                {renderUploadBtn('tax_number', 'Tax Notice')}
+                                {renderUploadBtn('shareholders_tax_ids', "Shareholders' IDs")}
+                              </div>
+                            </div>
                             <div>
-                              <label className="block font-semibold text-slate-700 mb-1">Authorized signatory full name</label>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">Tax Number (Steuernummer)</label>
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {formState.taxNumber.replace(/\D/g, '').length} / 13 digits
+                                </span>
+                              </div>
                               <input
-                                readOnly
-                                disabled
-                                value={formState.poaSignerName || 'Not signed by client yet'}
-                                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-slate-600 cursor-not-allowed"
+                                inputMode="numeric"
+                                maxLength={16}
+                                value={formState.taxNumber}
+                                onChange={(e) => setFormState((p) => ({ ...p, taxNumber: sanitizeSteuernummerInput(e.target.value) }))}
+                                placeholder="035 228 61234"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                              />
+                              <p className="mt-1 text-[10px] text-slate-500">Digits only (10–13 digits, e.g. 035 228 61234)</p>
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">Tax Office (Finanzamt)</label>
+                                <span className="text-[10px] font-mono text-slate-500">{formState.taxOffice.length} / 80</span>
+                              </div>
+                              <input
+                                maxLength={80}
+                                value={formState.taxOffice}
+                                onChange={(e) => setFormState((p) => ({ ...p, taxOffice: e.target.value.slice(0, 80) }))}
+                                placeholder="Finanzamt Hanau"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                              />
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">VAT ID (USt-IdNr.)</label>
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {formState.vatId.length} / {formState.vatId.toUpperCase().startsWith('DE') || !formState.vatId ? 11 : 14}
+                                </span>
+                              </div>
+                              <input
+                                maxLength={14}
+                                value={formState.vatId}
+                                onChange={(e) => setFormState((p) => ({ ...p, vatId: sanitizeVatIdInput(e.target.value) }))}
+                                placeholder="DE123456789"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono uppercase"
+                              />
+                              <p className="mt-1 text-[10px] text-slate-500">Format: DE + 9 digits (11 characters)</p>
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">Shareholders&apos; Tax IDs</label>
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {formState.shareholdersTaxIds.replace(/\D/g, '').length} digits
+                                </span>
+                              </div>
+                              <input
+                                inputMode="numeric"
+                                maxLength={80}
+                                value={formState.shareholdersTaxIds}
+                                onChange={(e) => setFormState((p) => ({ ...p, shareholdersTaxIds: sanitizeShareholdersTaxIdsInput(e.target.value) }))}
+                                placeholder="e.g. 12 345 678 901"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                              />
+                              <p className="mt-1 text-[10px] text-slate-500">Digits only (11 digits each, comma-separated)</p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-bold text-slate-900">Employer / Payroll Registration</span>
+                                {!formState.hasEmployees && (
+                                  <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    Optional
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                {renderUploadBtn('company_number', 'Company No.')}
+                                {renderUploadBtn('bg_data', 'BG Data')}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">Company Number (Betriebsnummer)</label>
+                                <span className="text-[10px] font-mono text-slate-500">{formState.companyNumber.length} / 8 digits</span>
+                              </div>
+                              <input
+                                inputMode="numeric"
+                                maxLength={8}
+                                value={formState.companyNumber}
+                                onChange={(e) => setFormState((p) => ({ ...p, companyNumber: sanitizeBetriebsnummerInput(e.target.value) }))}
+                                placeholder="12345678 (8 digits)"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono"
+                              />
+                              <p className="mt-1 text-[10px] text-slate-500">Digits only · exactly 8 digits</p>
+                            </div>
+                            <div>
+                              <div className="flex items-center justify-between mb-1">
+                                <label className="font-semibold text-slate-700">BG Data (Berufsgenossenschaft)</label>
+                                <span className="text-[10px] font-mono text-slate-500">{formState.bgData.length} / 60</span>
+                              </div>
+                              <input
+                                maxLength={60}
+                                value={formState.bgData}
+                                onChange={(e) => setFormState((p) => ({ ...p, bgData: e.target.value.slice(0, 60) }))}
+                                placeholder="Optional BG membership"
+                                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
                               />
                             </div>
                           </div>
-                        )}
-                        <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                        </div>
+                      );
+                    })()}
+
+                    {adminStep === 'sign' && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
+                              <Lock className="size-3" /> Client Signature Only (Read-Only in Admin)
+                            </span>
+                            <h4 className="font-bold text-slate-900 mt-1.5">Engagement and Power of Attorney</h4>
+                            <p className="text-[11px] text-slate-500">
+                              Authorized signatory full name and digital signature can only be entered and signed by the client in their portal.
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${formState.poaSigned
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                          >
+                            {formState.poaSigned ? '✓ Signed by client' : 'Waiting for client signature'}
+                          </span>
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Authorized signatory full name</label>
+                          <input
+                            readOnly
+                            disabled
+                            value={formState.poaSignerName || 'Not signed by client yet'}
+                            className="h-9 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 text-slate-600 cursor-not-allowed"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {(error || notice) && (
+                      <div
+                        className={`rounded-xl border px-3 py-2 text-xs font-medium ${
+                          error
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {error || notice}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const clientObj = clients.find((c) => c.client_folder === selectedClientFolder) || null;
+                            setFormState(buildCompanyForm(clientObj, activeRecord));
+                            setIsEditing(false);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        {adminStep !== 'company' && (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              const clientObj = clients.find((c) => c.client_folder === selectedClientFolder) || null;
-                              setFormState(buildCompanyForm(clientObj, activeRecord));
-                              setIsEditing(false);
+                              const order: Array<'company' | 'contacts' | 'documents' | 'sign'> = ['company', 'contacts', 'documents', 'sign'];
+                              const idx = order.indexOf(adminStep);
+                              if (idx > 0) setAdminStep(order[idx - 1]);
                             }}
                           >
-                            Cancel
+                            ← Back
                           </Button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={savingForm}
+                          onClick={() => void saveCompanyForm('stay')}
+                        >
+                          <Save className="me-1.5 size-3.5" />
+                          {savingForm ? 'Saving…' : 'Save'}
+                        </Button>
+                        {adminStep !== 'sign' ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            disabled={savingForm}
+                            onClick={() => void saveCompanyForm('next')}
+                          >
+                            {savingForm ? 'Saving…' : 'Save & Next →'}
+                          </Button>
+                        ) : (
                           <Button type="submit" size="sm" variant="primary" disabled={savingForm}>
                             <Save className="me-1.5 size-3.5" />
-                            {savingForm ? 'Saving…' : 'Save & Sync to Client'}
+                            {savingForm ? 'Saving…' : 'Save & Finish'}
                           </Button>
-                        </div>
-                      </form>
-                </Panel>
-              )}
-
-              {/* Documents, Review Checklist & Client Query (shown when a record exists) */}
-              {activeItem && (
-                <Panel className="space-y-4 p-4 sm:p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Documents &amp; Verification · {PORTAL_ITEM_TYPES[activeItem.type]?.en ?? 'Company details'}
-                    </h3>
-                    <label className="flex items-center gap-2 text-xs text-slate-600">
-                      <UserRound className="size-3.5" />
-                      <span>Assignee:</span>
-                      <select
-                        disabled={updating}
-                        value={activeItem.assignee || ''}
-                        onChange={(event) => handleAssigneeChange(event.target.value)}
-                        className="min-h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800"
-                      >
-                        <option value="">Unassigned</option>
-                        {[...new Set([...assigneeOptions, activeItem.assignee].filter((v): v is string => Boolean(v)))].map((assignee) => (
-                          <option key={assignee} value={assignee}>{assignee}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-
-                  {/* Attached Files */}
-                  <div className="space-y-1.5">
-                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Attached Documents</h4>
-                    {activeItem.files.length === 0 ? (
-                      <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No files attached yet.</p>
-                    ) : (
-                      <ul className="flex flex-wrap gap-2">
-                        {activeItem.files.map((file) => (
-                          <li key={file.id}>
-                            <a
-                              href={file.driveFileId ? driveFileContentUrl(file.driveFileId, false) : undefined}
-                              target={file.driveFileId ? '_blank' : undefined}
-                              rel={file.driveFileId ? 'noreferrer' : undefined}
-                              className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                            >
-                              <Download className="size-3.5 text-blue-600" />
-                              {file.name}
-                              <ArrowUpRight className="size-3" />
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-
-                  {/* Checklist */}
-                  <div className="space-y-1.5">
-                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Staff Checklist</h4>
-                    <div className="space-y-1 rounded-xl border border-slate-200 p-3">
-                      {checks.map((check) => (
-                        <label key={check.id} className="flex min-h-8 items-center gap-2 text-xs text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(activeItem.staffChecklist?.[check.id])}
-                            disabled={activeItem.status === 'Erledigt' || updating}
-                            onChange={(event) => handleChecklistChange(check.id, event.target.checked)}
-                            className="size-4 rounded border-slate-300 text-violet-700"
-                          />
-                          {check.label}
-                        </label>
-                      ))}
+                        )}
+                      </div>
                     </div>
-                  </div>
-
-                  <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
-                    <strong>Client sees:</strong> {getClientStatusMessage(activeItem.type, activeItem.status, 'en', activeItem.clientMessage)}
-                  </div>
-
-                  {/* Workflow Actions */}
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                    {activeItem.status === 'Neu' && (
-                      <Button onClick={() => handleStatusChange('In Bearbeitung')} disabled={updating} variant="outline" size="sm">
-                        <Clock3 className="me-1 size-3.5" /> Start working
-                      </Button>
-                    )}
-                    {activeItem.status !== 'Erledigt' && (
-                      <Button onClick={() => handleStatusChange('Erledigt')} disabled={!allChecksComplete || updating} variant="primary" size="sm">
-                        <Check className="me-1 size-3.5" /> Mark Done
-                      </Button>
-                    )}
-                    {activeItem.status !== 'Erledigt' && (
-                      <form onSubmit={sendQuestion} className="flex min-w-[min(100%,340px)] flex-1 gap-2">
-                        <input
-                          value={queryText}
-                          onChange={(event) => setQueryText(event.target.value)}
-                          placeholder="Ask the client for missing info or documents…"
-                          className="min-h-9 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs"
-                        />
-                        <Button type="submit" variant="danger" size="sm" disabled={!queryText.trim() || updating}>
-                          <Send className="me-1 size-3.5" /> Ask client
-                        </Button>
-                      </form>
-                    )}
-                  </div>
+                  </form>
                 </Panel>
               )}
+
+              {/* Documents, Review Checklist & Client Query (hidden while editing) */}
+              {!isEditing && activeItem && (() => {
+                const checkedCount = checks.filter((c) => Boolean(activeItem.staffChecklist?.[c.id])).length;
+                const rawClientReplies = Array.isArray(activeRecord?.data?.client_replies)
+                  ? activeRecord.data.client_replies.filter(isRecord)
+                  : [];
+                const activeQueryText = asString(activeRecord?.data?.query_text);
+                return (
+                  <Panel className="space-y-4 p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Documents &amp; Verification · {PORTAL_ITEM_TYPES[activeItem.type]?.en ?? 'Company details'}
+                        </h3>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${activeItem.status === 'Erledigt'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : activeItem.status === 'Rückfrage'
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : activeItem.status === 'In Bearbeitung'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                        >
+                          {activeItem.status}
+                        </span>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs text-slate-600">
+                        <UserRound className="size-3.5" />
+                        <span>Assignee:</span>
+                        <select
+                          disabled={updating}
+                          value={activeItem.assignee || ''}
+                          onChange={(event) => handleAssigneeChange(event.target.value)}
+                          className="min-h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800"
+                        >
+                          <option value="">Unassigned</option>
+                          {[...new Set([...assigneeOptions, activeItem.assignee].filter((v): v is string => Boolean(v)))].map((assignee) => (
+                            <option key={assignee} value={assignee}>{assignee}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    {/* 4-Stage Review Workflow Stepper */}
+                    <div className="grid grid-cols-4 gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 p-1.5 text-[11px]">
+                      {[
+                        { st: 'Neu' as const, label: '1. Received' },
+                        { st: 'In Bearbeitung' as const, label: '2. In Review' },
+                        { st: 'Rückfrage' as const, label: '3. Client Query' },
+                        { st: 'Erledigt' as const, label: '4. Verified' },
+                      ].map((stage) => {
+                        const active = activeItem.status === stage.st;
+                        return (
+                          <div
+                            key={stage.st}
+                            className={`rounded-lg px-2 py-1.5 text-center font-semibold transition ${
+                              active
+                                ? stage.st === 'Erledigt'
+                                  ? 'bg-emerald-600 text-white shadow-sm'
+                                  : stage.st === 'Rückfrage'
+                                    ? 'bg-rose-600 text-white shadow-sm'
+                                    : 'bg-slate-900 text-white shadow-sm'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {stage.label}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Attached Files */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                          Attached Documents ({activeItem.files.length})
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdminStep('documents');
+                            setIsEditing(true);
+                          }}
+                          className="text-[11px] font-semibold text-violet-700 hover:underline"
+                        >
+                          + Upload / Replace Documents
+                        </button>
+                      </div>
+                      {activeItem.files.length === 0 ? (
+                        <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">No files attached yet.</p>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {activeItem.files.map((file) => (
+                            <li
+                              key={file.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileText className="size-4 shrink-0 text-violet-700" />
+                                <span className="truncate text-xs font-semibold text-slate-800">{file.name}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenFile(file.driveFileId || file.id, file.name, false)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                                >
+                                  <Eye className="size-3.5 text-violet-700" /> Preview
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenFile(file.driveFileId || file.id, file.name, true)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Download className="size-3.5 text-blue-600" /> Download
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    {/* Open Query / Client Replies */}
+                    {(activeQueryText || rawClientReplies.length > 0) && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2 text-xs">
+                        {activeQueryText && (
+                          <div>
+                            <span className="font-bold text-amber-900">FinTax Query:</span>{' '}
+                            <span className="text-amber-900">{activeQueryText}</span>
+                          </div>
+                        )}
+                        {rawClientReplies.map((reply, idx) => (
+                          <div key={idx} className="rounded-lg border border-amber-200/80 bg-white px-2.5 py-1.5 text-slate-800">
+                            <span className="font-bold text-emerald-700">Client reply:</span>{' '}
+                            {asString(reply.text) || 'Attachment uploaded'}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Checklist */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                          Staff Checklist ({checkedCount}/{checks.length})
+                        </h4>
+                        {activeItem.status !== 'Erledigt' && checkedCount < checks.length && (
+                          <button
+                            type="button"
+                            disabled={updating}
+                            onClick={() => {
+                              const nextChecklist = Object.fromEntries(checks.map((c) => [c.id, true]));
+                              void persistWorkflowUpdate(activeItem.status, undefined, { checklist: nextChecklist });
+                            }}
+                            className="text-[11px] font-semibold text-violet-700 hover:underline disabled:opacity-50"
+                          >
+                            Check all
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1 rounded-xl border border-slate-200 p-3">
+                        {checks.map((check) => (
+                          <label key={check.id} className="flex min-h-8 items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(activeItem.staffChecklist?.[check.id])}
+                              disabled={activeItem.status === 'Erledigt' || updating}
+                              onChange={(event) => handleChecklistChange(check.id, event.target.checked)}
+                              className="size-4 rounded border-slate-300 text-violet-700"
+                            />
+                            <span className={activeItem.staffChecklist?.[check.id] ? 'line-through text-slate-400' : ''}>
+                              {check.label}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+                      <strong>Client sees:</strong> {getClientStatusMessage(activeItem.type, activeItem.status, 'en', activeItem.clientMessage)}
+                    </div>
+
+                    {/* Workflow Actions */}
+                    <div className="space-y-2.5 border-t border-slate-100 pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeItem.status === 'Neu' && (
+                          <Button onClick={() => handleStatusChange('In Bearbeitung')} disabled={updating} variant="outline" size="sm">
+                            <Clock3 className="me-1 size-3.5" /> Start working
+                          </Button>
+                        )}
+                        {activeItem.status === 'Erledigt' ? (
+                          <Button onClick={() => handleStatusChange('In Bearbeitung')} disabled={updating} variant="outline" size="sm">
+                            <RefreshCw className="me-1 size-3.5" /> Reopen review
+                          </Button>
+                        ) : (
+                          <Button onClick={() => handleStatusChange('Erledigt')} disabled={!allChecksComplete || updating} variant="primary" size="sm">
+                            <Check className="me-1 size-3.5" /> Mark Done
+                          </Button>
+                        )}
+                        {!allChecksComplete && activeItem.status !== 'Erledigt' && (
+                          <span className="text-[11px] text-slate-500">
+                            Check all {checks.length} items above to enable Mark Done
+                          </span>
+                        )}
+                      </div>
+                      {activeItem.status !== 'Erledigt' && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              'Please upload front & back of your ID document.',
+                              'Please upload Notary / Commercial Register extract.',
+                              'Please sign the Power of Attorney in your portal.',
+                            ].map((tpl) => (
+                              <button
+                                key={tpl}
+                                type="button"
+                                onClick={() => setQueryText(tpl)}
+                                className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
+                              >
+                                + {tpl}
+                              </button>
+                            ))}
+                          </div>
+                          <form onSubmit={sendQuestion} className="flex min-w-[min(100%,340px)] flex-1 gap-2">
+                            <input
+                              value={queryText}
+                              onChange={(event) => setQueryText(event.target.value)}
+                              placeholder="Ask the client for missing info or documents…"
+                              className="min-h-9 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs"
+                            />
+                            <Button type="submit" variant="danger" size="sm" disabled={!queryText.trim() || updating}>
+                              <Send className="me-1 size-3.5" /> Ask client
+                            </Button>
+                          </form>
+                        </div>
+                      )}
+                    </div>
+                  </Panel>
+                );
+              })()}
             </>
           )}
         </div>
       </div>
+
+      {/* Authenticated Document Preview Modal */}
+      {previewState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={closePreview}
+        >
+          <div
+            className="flex h-[85vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="size-4 shrink-0 text-violet-700" />
+                <span className="truncate text-sm font-bold text-slate-900">{previewState.name}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {previewState.blobUrl && (
+                  <>
+                    <a
+                      href={previewState.blobUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Open Tab <ArrowUpRight className="size-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenFile(previewState.fileId, previewState.name, true)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                    >
+                      <Download className="size-3.5" /> Download
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={closePreview}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                  aria-label="Close preview"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 bg-slate-100 p-2 overflow-auto flex items-center justify-center">
+              {previewState.loading ? (
+                <div className="text-xs font-semibold text-slate-600">Loading document…</div>
+              ) : previewState.error ? (
+                previewState.error.toLowerCase().includes('file not found') ? (
+                  <div className="max-w-md space-y-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-center">
+                    <p className="text-xs text-rose-700">
+                      This file is no longer available in storage. Re-upload it to reconnect it to this company record.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closePreview();
+                        setAdminStep('documents');
+                        setIsEditing(true);
+                      }}
+                      className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                    >
+                      Manage / Upload Files
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-w-md rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-xs text-rose-700">
+                    {previewState.error}
+                  </div>
+                )
+              ) : previewState.mimeType.startsWith('image/') ? (
+                <img src={previewState.blobUrl} alt={previewState.name} className="max-h-full max-w-full rounded-lg object-contain" />
+              ) : (
+                <iframe
+                  src={previewState.blobUrl}
+                  title={previewState.name}
+                  className="h-full w-full rounded-lg border border-slate-200 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

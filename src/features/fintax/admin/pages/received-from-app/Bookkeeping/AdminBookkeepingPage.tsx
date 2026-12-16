@@ -219,6 +219,15 @@ export default function AdminBookkeepingPage({
     () => (detail?.statements || []).filter((s) => s.type === 'cash'),
     [detail],
   );
+  const cashEntries = useMemo(
+    () => records.filter(
+      (record) =>
+        record.record_type === 'bookkeeping_submission' &&
+        record.status !== 'draft' &&
+        record.data.document_group === 'cash_entry',
+    ),
+    [records],
+  );
 
   const selectedAccount = useMemo(
     () => bankAccounts.find((a) => a.id === selectedAccountId) || null,
@@ -582,7 +591,7 @@ export default function AdminBookkeepingPage({
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-slate-900 truncate">{c.company_name || c.client_id}</p>
                       <p className="text-[11px] text-slate-500 font-mono">
-                        {c.client_id} · {c.bank_accounts_count} bank · {c.cash_accounts_count} cash · {c.statements_count} statement(s)
+                        {c.client_id} · {c.bank_accounts_count} bank account(s) · {c.cash_accounts_count} cash account(s) with recorded activity · {c.statements_count} statement(s)
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -628,7 +637,7 @@ export default function AdminBookkeepingPage({
 
           <button
             type="button"
-            disabled={cashAccounts.length === 0 && cashStatements.length === 0}
+            disabled={cashAccounts.length === 0 && cashStatements.length === 0 && cashEntries.length === 0}
             onClick={() => {
               setScope('cash');
               setCashTab('cashbook');
@@ -639,7 +648,7 @@ export default function AdminBookkeepingPage({
               <div className="inline-flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                 <Banknote className="size-5" />
               </div>
-              {cashAccounts.length === 0 && cashStatements.length === 0 ? (
+              {cashAccounts.length === 0 && cashStatements.length === 0 && cashEntries.length === 0 ? (
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500">No cash book</span>
               ) : (
                 statusPill(cashOpenCount)
@@ -649,8 +658,10 @@ export default function AdminBookkeepingPage({
               <h3 className="text-base font-bold text-slate-900">Cash (Kasse)</h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 {cashStatements.length > 0
-                  ? `Closing balance: ${formatMoneyLocale(cashBalanceTotal, detail?.currency || 'EUR')} · ${cashStatements.length} period(s)`
-                  : 'No cash statements or entries recorded'}
+                  ? `Closing balance: ${formatMoneyLocale(cashBalanceTotal, detail?.currency || 'EUR')} · ${cashStatements.length} period(s) · ${cashEntries.length} cash entr${cashEntries.length === 1 ? 'y' : 'ies'}`
+                  : cashEntries.length > 0
+                    ? `${cashEntries.length} cash entr${cashEntries.length === 1 ? 'y' : 'ies'} recorded · ${cashAccounts.length} account(s) with activity`
+                    : 'No recorded cash activity'}
               </p>
             </div>
           </button>

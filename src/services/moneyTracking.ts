@@ -233,7 +233,7 @@ export interface AdminClientMoneyDetail {
 
 export interface AdminClientBookkeepingRecord {
   id: string;
-  record_type: 'bank_account' | 'bookkeeping_submission';
+  record_type: 'bank_account' | 'bookkeeping_submission' | 'action_request';
   status: string;
   data: {
     account_id?: string;
@@ -255,6 +255,23 @@ export interface AdminClientBookkeepingRecord {
     money_account_id?: string;
     notes?: string;
     period?: string;
+    admin_note?: string;
+    message?: string;
+    items?: Array<{
+      transaction_id?: string;
+      statement_id?: string;
+      date?: string;
+      clean_counterparty?: string;
+      amount?: string;
+      currency?: string;
+      account_label?: string;
+      month?: string;
+      reason?: string;
+      client_response?: {
+        answer: 'receipt_will_follow' | 'no_receipt_available' | 'comment';
+        comment?: string;
+      };
+    }>;
   };
   created_at: string;
   updated_at?: string;
@@ -269,6 +286,9 @@ export interface ClientMoneySummary {
   alerts: MoneyAlertItem[];
   documents_needed: Array<{
     transaction_id: string;
+    statement_id: string;
+    account_id: string;
+    iban: string;
     date: string;
     description: string;
     amount: string;
@@ -356,18 +376,21 @@ export async function uploadMoneyStatement(form: FormData): Promise<MoneyStateme
   return statement;
 }
 
-export async function fetchClientMoneySummary(clientId: string, month?: string): Promise<ClientMoneySummary | null> {
-  try {
-    const qs = new URLSearchParams({ client_id: clientId });
-    if (month) qs.set('month', month);
-    const res = await fetchWithBackendFallback(`/api/money/client/summary?${qs.toString()}`, {
-      headers: moneyAuthHeaders(),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as ClientMoneySummary;
-  } catch {
-    return null;
+export async function fetchClientMoneySummary(clientId: string, month?: string): Promise<ClientMoneySummary> {
+  const qs = new URLSearchParams({ client_id: clientId });
+  if (month) qs.set('month', month);
+  const res = await fetchWithBackendFallback(`/api/money/client/summary?${qs.toString()}`, {
+    headers: moneyAuthHeaders(),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ detail: 'Failed to load bookkeeping summary.' }));
+    throw new Error(error.detail || 'Failed to load bookkeeping summary.');
   }
+  const data = await res.json();
+  if (!data || !Array.isArray(data.statements) || !Array.isArray(data.documents_needed)) {
+    throw new Error('Bookkeeping summary response was invalid.');
+  }
+  return data as ClientMoneySummary;
 }
 
 export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoneyClientSummary[]> {

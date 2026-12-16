@@ -29,9 +29,8 @@ import {
   useCreateClientAreaRecord,
   useReplyToClientAreaRecord,
 } from '../../api/clientAreaQueries';
-import type { JsonValue } from '../../api/clientAreaApi';
+import { replyToClientAreaActionRequest, type JsonValue } from '../../api/clientAreaApi';
 import {
-  answerMoneyActionRequest,
   fetchClientMoneySummary,
   type ClientMoneySummary,
   type MoneyStatementItem,
@@ -155,6 +154,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [route, setRoute] = useState<SubRoute>('start');
   const [periodDate, setPeriodDate] = useState<Date>(initialPeriod);
   const [moneySummary, setMoneySummary] = useState<ClientMoneySummary | null>(null);
+  const [moneySummaryError, setMoneySummaryError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showArchiveMobile, setShowArchiveMobile] = useState(false);
   const [showActionRequests, setShowActionRequests] = useState(false);
@@ -224,9 +224,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     const refreshSummary = () => {
       fetchClientMoneySummary(clientFolderKey)
         .then((res) => {
-          if (active && res) setMoneySummary(res);
+          if (active) {
+            setMoneySummary(res);
+            setMoneySummaryError(null);
+          }
         })
-        .catch(() => {});
+        .catch((error: unknown) => {
+          if (active) {
+            setMoneySummaryError(
+              error instanceof Error ? error.message : 'Failed to load bookkeeping summary.',
+            );
+          }
+        });
     };
     refreshSummary();
     const unsub = subscribeLiveEvents((evt) => {
@@ -450,6 +459,10 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       recordId: string;
       transaction_id?: string;
       statement_id?: string;
+      client_response?: {
+        answer: 'receipt_will_follow' | 'no_receipt_available' | 'comment';
+        comment: string;
+      };
       date: string;
       clean_counterparty: string;
       amount: string;
@@ -462,25 +475,48 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     const seenActionKeys = new Set<string>();
     for (const r of records) {
       if (r.record_type !== 'action_request' || r.status !== 'needs_information') continue;
-      const rdata = (r.data || {}) as Record<string, any>;
-      const adminNote = String(rdata.admin_note || rdata.message || '');
+      const rdata = r.data;
+      const adminNote = strVal(rdata.admin_note) || strVal(rdata.message);
       const items = Array.isArray(rdata.items) ? rdata.items : [];
-      for (const it of items) {
-        if (!it || it.resolved) continue;
-        const key = `${it.transaction_id || ''}|${it.statement_id || ''}|${it.date || ''}|${it.clean_counterparty || ''}|${it.amount || ''}`;
+      for (const rawItem of items) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+        const it = rawItem as Record<string, JsonValue>;
+        if (it.resolved === true) continue;
+        const transactionId = strVal(it.transaction_id);
+        const statementId = strVal(it.statement_id);
+        const date = strVal(it.date);
+        const counterparty = strVal(it.clean_counterparty);
+        const amount = strVal(it.amount);
+        const key = `${transactionId}|${statementId}|${date}|${counterparty}|${amount}`;
         if (seenActionKeys.has(key)) continue;
         seenActionKeys.add(key);
+        let clientResponse: {
+          answer: 'receipt_will_follow' | 'no_receipt_available' | 'comment';
+          comment: string;
+        } | undefined;
+        const rawResponse = it.client_response;
+        if (rawResponse && typeof rawResponse === 'object' && !Array.isArray(rawResponse)) {
+          const answer = rawResponse.answer;
+          if (
+            answer === 'receipt_will_follow' ||
+            answer === 'no_receipt_available' ||
+            answer === 'comment'
+          ) {
+            clientResponse = { answer, comment: strVal(rawResponse.comment) };
+          }
+        }
         out.push({
           recordId: r.id,
-          transaction_id: it.transaction_id ? String(it.transaction_id) : undefined,
-          statement_id: it.statement_id ? String(it.statement_id) : undefined,
-          date: String(it.date || ''),
-          clean_counterparty: String(it.clean_counterparty || 'Missing document'),
-          amount: String(it.amount || ''),
-          currency: String(it.currency || 'EUR'),
-          account_label: String(it.account_label || ''),
-          month: String(it.month || ''),
-          reason: String(it.reason || 'missing_receipt'),
+          transaction_id: transactionId || undefined,
+          statement_id: statementId || undefined,
+          client_response: clientResponse,
+          date,
+          clean_counterparty: counterparty || 'Missing document',
+          amount,
+          currency: strVal(it.currency) || 'EUR',
+          account_label: strVal(it.account_label),
+          month: strVal(it.month),
+          reason: strVal(it.reason) || 'missing_receipt',
           admin_note: adminNote,
         });
       }
@@ -734,15 +770,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         });
         fetchClientMoneySummary(clientFolder)
           .then((res) => {
-            if (res) {
-              setMoneySummary(res);
-              const detectedMonth = res.statements?.find((s) => s.filename === uploadedStmt.filename)?.month;
-              if (detectedMonth) {
-                setExpandedBankMonths((prev) => ({ ...prev, [detectedMonth]: true }));
-              }
+            setMoneySummary(res);
+            setMoneySummaryError(null);
+            const detectedMonth = res.statements.find((s) => s.filename === uploadedStmt.filename)?.month;
+            if (detectedMonth) {
+              setExpandedBankMonths((prev) => ({ ...prev, [detectedMonth]: true }));
             }
           })
-          .catch(() => {});
+          .catch((error: unknown) => {
+            setMoneySummaryError(
+              error instanceof Error ? error.message : 'Failed to load bookkeeping summary.',
+            );
+          });
       }
       setUploadStep('closed');
       setTargetAccountId(null);
@@ -1049,9 +1088,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           <span>{toast}</span>
         </div>
       )}
-      {uploadError && uploadStep === 'closed' && (
+      {(uploadError || moneySummaryError) && uploadStep === 'closed' && (
         <p role="alert" className="fixed bottom-20 left-4 right-4 z-40 mx-auto max-w-xl rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 shadow-lg">
-          {uploadError}
+          {[uploadError, moneySummaryError].filter(Boolean).join(' ')}
         </p>
       )}
 
@@ -1859,6 +1898,21 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                               )
                                                             : t3(lang, 'Proof required by tax office', 'Nachweis erforderlich', 'مطلوب إثبات'))}
                                                       </div>
+                                                      {act.client_response && (
+                                                        <div className="mt-1 text-[11px] text-emerald-800">
+                                                          <span className="font-bold">
+                                                            {t3(lang, 'Your response:', 'Ihre Antwort:', 'ردك:')}
+                                                          </span>{' '}
+                                                          {act.client_response.answer === 'receipt_will_follow'
+                                                            ? t3(lang, 'Receipt will follow', 'Beleg folgt', 'الإيصال قادم')
+                                                            : act.client_response.answer === 'no_receipt_available'
+                                                              ? t3(lang, 'No receipt available', 'Kein Beleg verfügbar', 'لا يوجد إيصال')
+                                                              : act.client_response.comment}
+                                                          {act.client_response.answer !== 'comment' &&
+                                                            act.client_response.comment &&
+                                                            ` · ${act.client_response.comment}`}
+                                                        </div>
+                                                      )}
                                                     </div>
                                                     <div className="flex items-center gap-1.5 shrink-0">
                                                       {!isClosedMonth && (
@@ -1891,8 +1945,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                           onClick={async () => {
                                                             setAnsweringAction(itemKey);
                                                             try {
-                                                              await answerMoneyActionRequest({
-                                                                record_id: act.recordId,
+                                                              await replyToClientAreaActionRequest('fibu', act.recordId, {
                                                                 transaction_id: act.transaction_id,
                                                                 statement_id: act.statement_id,
                                                                 answer: 'receipt_will_follow',
@@ -1916,8 +1969,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                           onClick={async () => {
                                                             setAnsweringAction(itemKey);
                                                             try {
-                                                              await answerMoneyActionRequest({
-                                                                record_id: act.recordId,
+                                                              await replyToClientAreaActionRequest('fibu', act.recordId, {
                                                                 transaction_id: act.transaction_id,
                                                                 statement_id: act.statement_id,
                                                                 answer: 'no_receipt_available',
@@ -1962,8 +2014,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                             if (!comment) return;
                                                             setAnsweringAction(itemKey);
                                                             try {
-                                                              await answerMoneyActionRequest({
-                                                                record_id: act.recordId,
+                                                              await replyToClientAreaActionRequest('fibu', act.recordId, {
                                                                 transaction_id: act.transaction_id,
                                                                 statement_id: act.statement_id,
                                                                 answer: 'comment',
@@ -2078,14 +2129,15 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                         onClick={async () => {
                                                           setAnsweringAction(txAnswerKey);
                                                           try {
-                                                            await answerMoneyActionRequest({
-                                                              record_id: linkedAction.recordId,
+                                                            await replyToClientAreaActionRequest('fibu', linkedAction.recordId, {
                                                               transaction_id: linkedAction.transaction_id,
                                                               answer: 'receipt_will_follow',
                                                             });
                                                             setOpenAnswerKey(null);
                                                             notify(t3(lang, 'Saved: Receipt will follow.', 'Gespeichert: Beleg folgt.', 'تم الحفظ.'));
                                                             await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                          } catch (error) {
+                                                            setUploadError(error instanceof Error ? error.message : 'Failed to save answer.');
                                                           } finally {
                                                             setAnsweringAction(null);
                                                           }
@@ -2100,14 +2152,15 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                         onClick={async () => {
                                                           setAnsweringAction(txAnswerKey);
                                                           try {
-                                                            await answerMoneyActionRequest({
-                                                              record_id: linkedAction.recordId,
+                                                            await replyToClientAreaActionRequest('fibu', linkedAction.recordId, {
                                                               transaction_id: linkedAction.transaction_id,
                                                               answer: 'no_receipt_available',
                                                             });
                                                             setOpenAnswerKey(null);
                                                             notify(t3(lang, 'Saved: No receipt available.', 'Gespeichert: Kein Beleg verfügbar.', 'تم الحفظ.'));
                                                             await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                          } catch (error) {
+                                                            setUploadError(error instanceof Error ? error.message : 'Failed to save answer.');
                                                           } finally {
                                                             setAnsweringAction(null);
                                                           }
@@ -2553,14 +2606,23 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       <button
                         key={id}
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
+                          const previousMode = cashMode;
                           setCashMode(id);
                           setCashModeHydrated(true);
-                          void createRecord.mutateAsync({
-                            record_type: 'cash_settings',
-                            status: 'submitted',
-                            data: { cash_mode: id },
-                          }).catch(() => {});
+                          try {
+                            await createRecord.mutateAsync({
+                              record_type: 'cash_settings',
+                              status: 'submitted',
+                              data: { cash_mode: id },
+                            });
+                            setUploadError(null);
+                          } catch (error) {
+                            setCashMode(previousMode);
+                            setUploadError(
+                              error instanceof Error ? error.message : 'Failed to save cash mode.',
+                            );
+                          }
                         }}
                         className={`rounded-xl py-2 text-xs font-bold transition ${
                           cashMode === id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
@@ -3212,7 +3274,16 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 setStatementUpload(null);
                 void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
                 if (clientFolderKey) {
-                  fetchClientMoneySummary(clientFolderKey).then((res) => { if (res) setMoneySummary(res); }).catch(() => {});
+                  fetchClientMoneySummary(clientFolderKey)
+                    .then((res) => {
+                      setMoneySummary(res);
+                      setMoneySummaryError(null);
+                    })
+                    .catch((error: unknown) => {
+                      setMoneySummaryError(
+                        error instanceof Error ? error.message : 'Failed to load bookkeeping summary.',
+                      );
+                    });
                 }
                 notify(
                   stmt.drive_sync_status === 'failed'
