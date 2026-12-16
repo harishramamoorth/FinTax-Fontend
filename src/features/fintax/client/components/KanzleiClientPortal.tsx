@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -79,12 +79,41 @@ export default function KanzleiClientPortal({
 }: KanzleiClientPortalProps) {
   const [openArea, setOpenArea] = useState<ClientPortalAreaKey | null>(controlledArea ?? null);
   const [onlyActionAreas, setOnlyActionAreas] = useState<boolean>(false);
+  const areaSwitcherRef = useRef<HTMLDivElement | null>(null);
+  const selectedAreaTabRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (controlledArea !== undefined) {
       setOpenArea(controlledArea);
     }
   }, [controlledArea]);
+
+  useEffect(() => {
+    const scroller = areaSwitcherRef.current;
+    const selectedTab = selectedAreaTabRef.current;
+    if (!scroller || !selectedTab) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (getComputedStyle(scroller).direction === 'rtl') {
+        selectedTab.scrollIntoView({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'nearest',
+          inline: 'center',
+        });
+        return;
+      }
+
+      const targetLeft =
+        selectedTab.offsetLeft - (scroller.clientWidth - selectedTab.offsetWidth) / 2;
+      scroller.scrollTo({
+        left: Math.max(0, Math.min(scroller.scrollWidth - scroller.clientWidth, targetLeft)),
+        behavior: reducedMotion ? 'auto' : 'smooth',
+      });
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [openArea]);
 
   const selectArea = (area: ClientPortalAreaKey | null) => {
     setOpenArea(area);
@@ -617,7 +646,12 @@ export default function KanzleiClientPortal({
         </div>
 
         {/* Swipeable Quick Area Switcher Bar with Per-Area Counts */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pt-2.5 border-t border-slate-100 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div
+          ref={areaSwitcherRef}
+          role="tablist"
+          aria-label={t3(lang, 'Switch client area', 'Kundenbereich wechseln', 'تبديل مساحة العميل')}
+          className="relative flex min-w-0 snap-x snap-mandatory items-center gap-2 overflow-x-auto border-t border-[var(--portal-line,#DCE6F7)] pt-2.5 pb-1 touch-pan-x scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           {areaTiles
             .filter((t) => !visibleAreas || visibleAreas.includes(t.key))
             .map((tile) => {
@@ -627,14 +661,21 @@ export default function KanzleiClientPortal({
                 <button
                   key={tile.key}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
+                  ref={active ? selectedAreaTabRef : undefined}
                   onClick={() => selectArea(tile.key)}
-                  className={`inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition shrink-0 cursor-pointer ${
+                  className={`inline-flex min-h-11 shrink-0 snap-center cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#2F6BFF)] ${
                     active
-                      ? 'bg-slate-900 text-white shadow-2xs'
-                      : 'bg-slate-50 text-slate-600 border border-slate-200 hover:bg-teal-50 hover:text-teal-800'
+                      ? 'border-[var(--portal-primary,#2F6BFF)] bg-[var(--portal-primary,#2F6BFF)] text-white shadow-md shadow-blue-900/15'
+                      : 'border-[var(--portal-line,#DCE6F7)] bg-[var(--portal-card,#FFFFFF)] text-[var(--portal-muted,#7B88A6)] hover:bg-[var(--portal-tint,#E6EEFF)] hover:text-[var(--portal-ink,#0F1B3D)]'
                   }`}
                 >
-                  <TileIcon className={`size-3.5 shrink-0 ${active ? 'text-teal-400' : ''}`} />
+                  <TileIcon
+                    className={`size-3.5 shrink-0 ${
+                      active ? 'text-white' : 'text-[var(--portal-primary,#2F6BFF)]'
+                    }`}
+                  />
                   <span>{tile.title}</span>
                   <span
                     className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
@@ -642,7 +683,7 @@ export default function KanzleiClientPortal({
                         ? 'bg-white/20 text-white'
                         : tile.actionCount > 0
                           ? 'bg-rose-100 text-rose-700'
-                          : 'bg-white text-slate-700'
+                          : 'bg-[var(--portal-tint,#E6EEFF)] text-[var(--portal-ink,#0F1B3D)]'
                     }`}
                   >
                     {tile.docCount}

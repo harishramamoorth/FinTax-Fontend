@@ -65,6 +65,42 @@ function formatShortDate(isoDate?: string): string {
   return isoDate;
 }
 
+function cashSourceLabel({
+  group,
+  sourceGroup,
+  cashMethod,
+  sourceType,
+  description,
+}: {
+  group?: string;
+  sourceGroup?: string;
+  cashMethod?: string;
+  sourceType?: string;
+  description?: string;
+}): string {
+  const documentGroup = (group || '').toLowerCase();
+  const originGroup = (sourceGroup || '').toLowerCase();
+  const method = (cashMethod || '').toLowerCase();
+  const details = (description || '').toLowerCase();
+
+  if (originGroup === 'z_report' || documentGroup === 'z_report') return 'Cash register';
+  if (originGroup === 'cash_book_page' || documentGroup === 'cash_book_page') return 'On paper';
+  if (documentGroup === 'cash_entry') return 'In the app';
+  if (/cash register|register|till|z[\s-]*report/.test(method) || /^\s*z[- ]?\d+\b|tageslosung/.test(details)) {
+    return 'Cash register';
+  }
+  if (/paper|papier|handwritten/.test(method)) return 'On paper';
+  if (originGroup === 'cash_receipt') return 'Uploaded cash document';
+  if (/client app|in the app|app cash/.test(method)) return 'In the app';
+  if (documentGroup === 'cash_receipt') return 'Cash receipt';
+  if (documentGroup === 'cash_statement') return 'Cash statement';
+  return sourceType === 'receipt_ocr' ? 'In the app' : 'Cash book';
+}
+
+function cashEntryRecordId(note?: string): string | null {
+  return note?.match(/^Client cash entry\s+(.+)$/)?.[1]?.trim() || null;
+}
+
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -190,6 +226,20 @@ export default function AdminBookkeepingPage({
     });
   }, []);
 
+  useEffect(() => {
+    const refreshVisibleData = () => {
+      if (document.visibilityState === 'visible') {
+        setRefreshKey((key) => key + 1);
+      }
+    };
+    const timer = window.setInterval(refreshVisibleData, 30_000);
+    document.addEventListener('visibilitychange', refreshVisibleData);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisibleData);
+    };
+  }, []);
+
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return clients;
@@ -224,7 +274,8 @@ export default function AdminBookkeepingPage({
       (record) =>
         record.record_type === 'bookkeeping_submission' &&
         record.status !== 'draft' &&
-        record.data.document_group === 'cash_entry',
+        record.data.document_group === 'cash_entry' &&
+        !record.data.superseded_by_cash_statement_id,
     ),
     [records],
   );
@@ -294,10 +345,29 @@ export default function AdminBookkeepingPage({
     const cashGroups = new Set(['cash_entry', 'cash_book_page', 'z_report', 'cash_receipt', 'cash_statement']);
     return records.filter((r) => {
       if (r.record_type !== 'bookkeeping_submission') return false;
-      const grp = String((r.data as Record<string, unknown>)?.document_group || '').toLowerCase();
+      const data = (r.data || {}) as Record<string, unknown>;
+      if (data.superseded_by_cash_statement_id) return false;
+      const grp = String(data.document_group || '').toLowerCase();
       return cashGroups.has(grp);
     });
   }, [records]);
+  const cashRecordsById = useMemo(
+    () => new Map(cashRecords.map((record) => [record.id, record])),
+    [cashRecords],
+  );
+  const cashTransactionSource = (transaction: MoneyTransactionItem, statements: MoneyStatementItem[]) => {
+    const linkedRecordId = transaction.note.match(/^Client cash (?:entry|statement)\s+(.+)$/)?.[1]?.trim();
+    const linkedRecord = linkedRecordId ? cashRecordsById.get(linkedRecordId) : undefined;
+    const data = (linkedRecord?.data || {}) as Record<string, unknown>;
+    const statement = statements.find((item) => item.id === transaction.statement_id);
+    return cashSourceLabel({
+      group: String(data.document_group || ''),
+      sourceGroup: String(data.source_document_group || ''),
+      cashMethod: String(data.cash_method || statement?.cash_method || ''),
+      sourceType: String(data.source_type || ''),
+      description: transaction.description,
+    });
+  };
 
   const cashMonths = useMemo(() => {
     const monthsSet = new Set<string>(
@@ -1285,16 +1355,50 @@ export default function AdminBookkeepingPage({
                 const fid = String(data.file_id || '');
                 const fname = String(data.file_name || '').trim().toLowerCase();
                 if ((fid && stmtFileIds.has(fid)) || (fname && stmtFileNames.has(fname))) return false;
+                if (grp === 'cash_entry') {
+                  return !txs.some((transaction) => cashEntryRecordId(transaction.note) === r.id);
+                }
                 return txs.length === 0 || Boolean(fid);
               });
               const openTxs = txs.filter(
                 (t) => Number(t.amount_out) > 0 && (t.status === 'unmatched' || t.status === 'partial'),
               );
               const csvDone = generatedCsvKeys.has(`cash:${month}`);
-              const hasTyped =
-                monthCashStmts.some((s) => s.source === 'manual' && s.cash_method === 'Client app cash book') ||
-                monthCashRecords.some((r) => String((r.data as Record<string, unknown>)?.document_group || '') === 'cash_entry');
-              const sourceLabel = hasTyped ? 'Typed in app' : 'Uploaded & read';
+              const cashSourceStats = new Map<string, { count: number; cashIn: number; cashOut: number; currency: string }>();
+              const addCashSource = (label: string, cashIn: number, cashOut: number, currency: string) => {
+                const current = cashSourceStats.get(label) || { count: 0, cashIn: 0, cashOut: 0, currency };
+                current.count += 1;
+                current.cashIn += cashIn;
+                current.cashOut += cashOut;
+                cashSourceStats.set(label, current);
+              };
+              for (const transaction of txs) {
+                addCashSource(
+                  cashTransactionSource(transaction, monthCashStmts),
+                  Number(transaction.amount_in) || 0,
+                  Number(transaction.amount_out) || 0,
+                  transaction.currency || 'EUR',
+                );
+              }
+              for (const rec of monthCashRecords) {
+                const data = (rec.data || {}) as Record<string, unknown>;
+                const direction = String(data.direction || '').toLowerCase();
+                const amount = Math.abs(Number(data.amount) || 0);
+                addCashSource(cashSourceLabel({
+                  group: String(data.document_group || ''),
+                  sourceGroup: String(data.source_document_group || ''),
+                  cashMethod: String(data.cash_method || ''),
+                  sourceType: String(data.source_type || ''),
+                  description: String(data.description || ''),
+                }), direction === 'income' ? amount : 0, direction === 'expense' ? amount : 0, 'EUR');
+              }
+              const sourceSummaries = Array.from(cashSourceStats, ([label, stats]) => ({ label, ...stats }));
+              const sourceLabels = sourceSummaries.map((summary) => summary.label);
+              const sourceLabel = sourceLabels.length === 1
+                ? sourceLabels[0]
+                : sourceLabels.length > 1
+                  ? 'Mixed methods'
+                  : 'Uploaded & read';
               const cashDocs = (detail?.documents || []).filter((d) => {
                 const dt = d.document_type.toLowerCase();
                 return (d.month || '').slice(0, 7) === month && (dt.includes('cash') || dt.includes('z_report') || dt.includes('z-report'));
@@ -1308,6 +1412,7 @@ export default function AdminBookkeepingPage({
                 return m === month && (grp === 'cash_receipt' || grp === 'z_report' || grp === 'cash_book_page') && (!fname || !cashDocFileNames.has(fname));
               });
               const totalCashEntries = txs.length + monthCashRecords.length;
+              const usedKNumbers = new Set(txs.map((_, idx) => `K-${String(idx + 1).padStart(3, '0')}`));
 
               return (
                 <div key={month} className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
@@ -1329,6 +1434,24 @@ export default function AdminBookkeepingPage({
 
                   {isExpanded && (
                     <div className="p-4 space-y-4">
+                      {sourceLabels.length > 0 && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {sourceSummaries.map(({ label, count, cashIn, cashOut, currency }) => (
+                            <div key={label} className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-800">{label}</span>
+                                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                  {count} {count === 1 ? 'entry' : 'entries'}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-x-3 text-[11px]">
+                                <span className="font-semibold text-emerald-700">In {formatMoneyLocale(cashIn, currency)}</span>
+                                <span className="font-semibold text-rose-700">Out {formatMoneyLocale(cashOut, currency)}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       {monthCashStmts.length > 0 && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2">
                           <span className="text-[11px] font-semibold text-slate-600">
@@ -1382,7 +1505,12 @@ export default function AdminBookkeepingPage({
                                   <tr key={tx.id} className={isOpen ? 'bg-rose-50/50' : ''}>
                                     <td className="px-3 py-2 font-mono text-slate-500">K-{String(idx + 1).padStart(3, '0')}</td>
                                     <td className="px-3 py-2 font-mono whitespace-nowrap">{tx.date}</td>
-                                    <td className="px-3 py-2 font-medium text-slate-900">{tx.description}</td>
+                                    <td className="px-3 py-2 font-medium text-slate-900">
+                                      <div>{tx.description}</div>
+                                      <span className="mt-1 inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                        {cashTransactionSource(tx, monthCashStmts)}
+                                      </span>
+                                    </td>
                                     <td className={`px-3 py-2 text-right font-mono font-bold ${isOut ? 'text-rose-700' : 'text-emerald-700'}`}>
                                       {formatMoneyLocale(amt, tx.currency)}
                                     </td>
@@ -1443,7 +1571,22 @@ export default function AdminBookkeepingPage({
                                 const amt = isExpense ? -Math.abs(rawAmt) : rawAmt;
                                 const fileId = String(data.file_id || '');
                                 const fileName = String(data.file_name || data.description || grp || 'Cash item');
-                                const kNum = String(data.k_number || `K-${String(txs.length + idx + 1).padStart(3, '0')}`);
+                                const methodLabel = cashSourceLabel({
+                                  group: grp,
+                                  sourceGroup: String(data.source_document_group || ''),
+                                  cashMethod: String(data.cash_method || ''),
+                                  sourceType: String(data.source_type || ''),
+                                  description: String(data.description || ''),
+                                });
+                                const preferredKNum = String(data.k_number || '').trim();
+                                let nextKNumIndex = txs.length + idx + 1;
+                                let kNum = preferredKNum;
+                                if (!kNum || usedKNumbers.has(kNum)) {
+                                  do {
+                                    kNum = `K-${String(nextKNumIndex++).padStart(3, '0')}`;
+                                  } while (usedKNumbers.has(kNum));
+                                }
+                                usedKNumbers.add(kNum);
                                 const dateStr = String(data.date || month);
                                 return (
                                   <tr key={`rec-${rec.id}`}>
@@ -1461,8 +1604,8 @@ export default function AdminBookkeepingPage({
                                       ) : (
                                         <span>{String(data.description || fileName)}</span>
                                       )}
-                                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                                        {grp.replace(/_/g, ' ')}
+                                      <span className="ml-2 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                        {methodLabel}
                                       </span>
                                     </td>
                                     <td className={`px-3 py-2 text-right font-mono font-bold ${isExpense ? 'text-rose-700' : 'text-emerald-700'}`}>

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -47,6 +48,14 @@ import { resolveClientUploadPeriod } from '../../domain/clientDocumentArea';
 import AreaDocumentPage from './AreaDocumentPage';
 import type { ClientAreaPageProps } from './types';
 import { uploadAccountingDriveFile } from '@/services/driveFiles';
+import { triggerPaddleOcr, type PaddleOcrRecord } from '@/services/paddleOcr';
+import {
+  looksLikeCashStatement,
+  parseCashStatementOcr,
+  parseOcrMoney,
+  type ParsedCashStatement,
+  type ParsedCashStatementTransaction,
+} from './cashStatementOcr';
 import { subscribeLiveEvents } from '@/services/liveEvents';
 import StatementUploadWizard from '../../components/StatementUploadWizard';
 
@@ -143,6 +152,11 @@ function formatShortDayMonth(dateStr: string): string {
 
 export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Live API Hooks
   const { data: records = [], isPending } = useClientAreaRecords('fibu');
@@ -384,38 +398,127 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
   // Live Cash Balance & Counts for Selected Period
   const cashMetrics = useMemo(() => {
-    let balance = 0;
     let totalIn = 0;
     let totalOut = 0;
     let cashStatements = 0;
     let zReports = 0;
     let cashReceipts = 0;
     let paperPages = 0;
+    const completedStatements: Array<Record<string, JsonValue>> = [];
+    const statementSourceIds = new Set<string>();
+    const importedTransactions: ParsedCashStatementTransaction[] = [];
 
     for (const r of periodRecords) {
       const d = r.data as Record<string, JsonValue>;
       const group = strVal(d.document_group);
-      if (group === 'cash_entry') {
-        const amt = Number(strVal(d.amount)) || 0;
-        if (strVal(d.direction) === 'expense') {
-          totalOut += amt;
-          balance -= amt;
+      if (group === 'cash_statement') {
+        if (strVal(d.import_status) === 'complete') {
+          completedStatements.push(d);
+          const sourceFileId = strVal(d.source_file_id);
+          if (sourceFileId) statementSourceIds.add(sourceFileId);
+          if (Array.isArray(d.transactions)) {
+            for (const item of d.transactions) {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+              const transaction = item as Record<string, JsonValue>;
+              const amount = typeof transaction.amount === 'number'
+                ? transaction.amount
+                : Number(strVal(transaction.amount));
+              const direction = strVal(transaction.direction);
+              const date = strVal(transaction.date);
+              const description = strVal(transaction.description);
+              if (
+                Number.isFinite(amount) &&
+                amount > 0 &&
+                (direction === 'income' || direction === 'expense') &&
+                date
+              ) {
+                importedTransactions.push({ date, description, direction, amount });
+              }
+            }
+          }
         } else {
-          totalIn += amt;
-          balance += amt;
+          const sourceFileId = strVal(d.source_file_id);
+          if (sourceFileId && strVal(d.import_status) !== 'needs_review') {
+            statementSourceIds.add(sourceFileId);
+          }
         }
-      } else if (group === 'cash_statement') {
-        cashStatements += 1;
-        const closing = Number(strVal(d.closing_balance));
-        if (Number.isFinite(closing) && closing !== 0) balance = closing;
       } else if (group === 'z_report') {
         zReports += 1;
-      } else if (group === 'cash_receipt') {
-        cashReceipts += 1;
       } else if (group === 'cash_book_page') {
         paperPages += 1;
       }
     }
+    const statementRecords = periodRecords.filter(
+      (r) => strVal((r.data as Record<string, JsonValue>).document_group) === 'cash_statement',
+    );
+    const completedStatementIds = new Set(
+      statementRecords
+        .filter((r) => strVal((r.data as Record<string, JsonValue>).import_status) === 'complete')
+        .map((r) => strVal((r.data as Record<string, JsonValue>).source_file_id))
+        .filter(Boolean),
+    );
+    const countedStatementIds = new Set<string>();
+    for (const statement of statementRecords) {
+      const data = statement.data as Record<string, JsonValue>;
+      const sourceFileId = strVal(data.source_file_id);
+      if (strVal(data.import_status) === 'needs_review' && completedStatementIds.has(sourceFileId)) continue;
+      const key = sourceFileId || statement.id;
+      if (!countedStatementIds.has(key)) {
+        countedStatementIds.add(key);
+        cashStatements += 1;
+      }
+    }
+
+    const importedKeys = new Map<string, number>();
+    for (const transaction of importedTransactions) {
+      const key = `${transaction.date}|${transaction.direction}|${transaction.amount.toFixed(2)}`;
+      importedKeys.set(key, (importedKeys.get(key) || 0) + 1);
+      if (transaction.direction === 'income') totalIn += transaction.amount;
+      else totalOut += transaction.amount;
+    }
+
+    for (const r of periodRecords) {
+      const d = r.data as Record<string, JsonValue>;
+      if (strVal(d.document_group) !== 'cash_entry') continue;
+      const amount = Number(strVal(d.amount)) || 0;
+      const direction = strVal(d.direction) === 'expense' ? 'expense' : 'income';
+      const sourceFileId = strVal(d.source_file_id);
+      if (strVal(d.source_type) === 'receipt_ocr' && statementSourceIds.has(sourceFileId)) continue;
+
+      const key = `${strVal(d.date)}|${direction}|${amount.toFixed(2)}`;
+      const duplicateCount = importedKeys.get(key) || 0;
+      if (duplicateCount > 0) {
+        importedKeys.set(key, duplicateCount - 1);
+        continue;
+      }
+      if (direction === 'expense') totalOut += amount;
+      else totalIn += amount;
+    }
+
+    const statements = periodRecords
+      .filter((r) => {
+        const data = r.data as Record<string, JsonValue>;
+        return strVal(data.document_group) === 'cash_statement' && strVal(data.import_status) !== 'needs_review';
+      })
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const latestStatement = statements[statements.length - 1]?.data as Record<string, JsonValue> | undefined;
+    const openingValue = latestStatement ? strVal(latestStatement.opening_balance) : '';
+    const closingValue = latestStatement ? strVal(latestStatement.closing_balance) : '';
+    const openingBalance = openingValue ? Number(openingValue) : NaN;
+    const closingBalance = closingValue ? Number(closingValue) : NaN;
+    const balance = Number.isFinite(openingBalance)
+      ? openingBalance + totalIn - totalOut
+      : Number.isFinite(closingBalance)
+        ? closingBalance
+        : totalIn - totalOut;
+    cashReceipts = periodRecords.filter((r) => {
+      const d = r.data as Record<string, JsonValue>;
+      return (
+        strVal(d.document_group) === 'cash_receipt' &&
+        !statementSourceIds.has(strVal(d.file_id))
+      );
+    }).length;
+
     return { balance, totalIn, totalOut, cashStatements, zReports, cashReceipts, paperPages };
   }, [periodRecords]);
 
@@ -891,7 +994,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   };
 
   const handleRecordCashItem = async (
-    group: 'cash_entry' | 'cash_month_submitted' | 'z_report' | 'cash_receipt' | 'cash_book_page',
+    group: 'cash_entry' | 'cash_month_submitted' | 'cash_statement' | 'z_report' | 'cash_receipt' | 'cash_book_page',
     extra: Record<string, JsonValue> = {},
   ): Promise<boolean> => {
     try {
@@ -912,6 +1015,41 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       return false;
     }
   };
+
+  const saveCashStatement = async (
+    fileId: string,
+    fileName: string,
+    sourceGroup: 'z_report' | 'cash_receipt' | 'cash_book_page',
+    ocrRecord: PaddleOcrRecord | null,
+    parsed: ParsedCashStatement | null,
+    statementPeriod = periodKey,
+  ): Promise<boolean> =>
+    handleRecordCashItem('cash_statement', {
+      period: statementPeriod,
+      file_id: fileId,
+      file_name: fileName,
+      source_file_id: fileId,
+      source_file_name: fileName,
+      drive_path: `FiBu/Kasse/${statementPeriod}/`,
+      source_document_group: sourceGroup,
+      ocr_record_id: ocrRecord?.id || '',
+      ocr_confidence: ocrRecord?.ocr_confidence ?? 0,
+      import_status: parsed ? 'complete' : 'needs_review',
+      opening_balance: parsed?.openingBalance ?? null,
+      closing_balance: parsed?.closingBalance ?? null,
+      total_in: parsed?.totalIn ?? null,
+      total_out: parsed?.totalOut ?? null,
+      transactions: parsed
+        ? parsed.transactions.map(
+            (transaction): Record<string, JsonValue> => ({
+              date: transaction.date,
+              description: transaction.description,
+              direction: transaction.direction,
+              amount: transaction.amount,
+            }),
+          )
+        : [],
+    });
 
   const handleCashDocumentUpload = async (
     group: 'z_report' | 'cash_receipt' | 'cash_book_page',
@@ -944,6 +1082,76 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
     const alreadyUploaded = isActiveUploadedFilename(file.name);
     if (alreadyUploaded) {
+      const legacyOcrEntry = records.find((record) => {
+        const data = record.data as Record<string, JsonValue>;
+        return (
+          strVal(data.document_group) === 'cash_entry' &&
+          strVal(data.source_type) === 'receipt_ocr' &&
+          strVal(data.source_file_name).trim().toLowerCase() === file.name.trim().toLowerCase()
+        );
+      });
+      const pendingStatement = records.find((record) => {
+        const data = record.data as Record<string, JsonValue>;
+        return (
+          strVal(data.document_group) === 'cash_statement' &&
+          strVal(data.import_status) === 'needs_review' &&
+          strVal(data.source_file_name).trim().toLowerCase() === file.name.trim().toLowerCase()
+        );
+      });
+      const completedStatement = records.some((record) => {
+        const data = record.data as Record<string, JsonValue>;
+        return (
+          strVal(data.document_group) === 'cash_statement' &&
+          strVal(data.import_status) === 'complete' &&
+          strVal(data.source_file_name).trim().toLowerCase() === file.name.trim().toLowerCase()
+        );
+      });
+      const priorRecord = legacyOcrEntry || pendingStatement;
+      if (!completedStatement && priorRecord && (pendingStatement || looksLikeCashStatement(file.name, ''))) {
+        const legacyData = priorRecord.data as Record<string, JsonValue>;
+        const legacyFileId = strVal(legacyData.source_file_id || legacyData.file_id);
+        setUploadError(null);
+        setUploadingFiles(true);
+        try {
+          if (!legacyFileId) throw new Error('The previous OCR entry is missing its source file reference.');
+          const ocrRecord = await triggerPaddleOcr(
+            file,
+            clientFolder,
+            'Accounting',
+            'Cash statement',
+            { allowMockFallback: false },
+          );
+          const parsed = parseCashStatementOcr(file.name, ocrRecord);
+          if (!parsed) {
+            throw new Error('The statement transactions did not reconcile with its opening and closing balances.');
+          }
+          const legacyPeriod = strVal(legacyData.period) || periodKey;
+          const saved = await saveCashStatement(legacyFileId, file.name, group, ocrRecord, parsed, legacyPeriod);
+          if (!saved) throw new Error('The statement totals could not be saved.');
+          notify(
+            t3(
+              lang,
+              `Statement corrected: Cash In €${parsed.totalIn.toFixed(2)}, Cash Out €${parsed.totalOut.toFixed(2)}, balance €${parsed.closingBalance.toFixed(2)}.`,
+              `Kassenbericht korrigiert: Einnahmen €${parsed.totalIn.toFixed(2)}, Ausgaben €${parsed.totalOut.toFixed(2)}, Bestand €${parsed.closingBalance.toFixed(2)}.`,
+              `تم تصحيح الكشف: نقد وارد €${parsed.totalIn.toFixed(2)}، صادر €${parsed.totalOut.toFixed(2)}، الرصيد €${parsed.closingBalance.toFixed(2)}.`,
+            ),
+          );
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : 'Statement reprocessing failed.';
+          setUploadError(
+            t3(
+              lang,
+              `Statement was not corrected: ${reason} No new cash totals were added.`,
+              `Der Kassenbericht wurde nicht korrigiert: ${reason} Es wurden keine neuen Kassenbeträge hinzugefügt.`,
+              `لم يتم تصحيح الكشف: ${reason} لم تتم إضافة مبالغ نقدية جديدة.`,
+            ),
+          );
+        } finally {
+          setUploadingFiles(false);
+        }
+        return;
+      }
+
       const msg = t3(
         lang,
         `Duplicate file blocked: "${file.name}" has already been uploaded.`,
@@ -957,6 +1165,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
     setUploadError(null);
     setUploadingFiles(true);
+    let fileUploaded = false;
     try {
       const uploaded = await uploadAccountingDriveFile(
         file,
@@ -969,12 +1178,123 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         }),
         { allowLocalFallback: false, createDemoOcrRecord: false, documentGroup: group },
       );
+      fileUploaded = true;
+      let ocrRecord: PaddleOcrRecord | null = null;
+      let ocrError: unknown = null;
+      try {
+        ocrRecord = await triggerPaddleOcr(
+          file,
+          clientFolder,
+          'Accounting',
+          group === 'cash_receipt' ? 'Cash receipt' : 'Cash statement',
+          { allowMockFallback: false },
+        );
+      } catch (error) {
+        ocrError = error;
+      }
+
+      if (looksLikeCashStatement(file.name, ocrRecord?.raw_text || '')) {
+        const parsed = ocrRecord ? parseCashStatementOcr(file.name, ocrRecord) : null;
+        const saved = await saveCashStatement(uploaded.id, uploaded.filename, group, ocrRecord, parsed);
+        if (!saved) throw new Error('The file uploaded but its cash statement record could not be saved.');
+        if (parsed) {
+          notify(
+            t3(
+              lang,
+              `Cash statement imported: Cash In €${parsed.totalIn.toFixed(2)}, Cash Out €${parsed.totalOut.toFixed(2)}, closing balance €${parsed.closingBalance.toFixed(2)}.`,
+              `Kassenbericht importiert: Einnahmen €${parsed.totalIn.toFixed(2)}, Ausgaben €${parsed.totalOut.toFixed(2)}, Schlussbestand €${parsed.closingBalance.toFixed(2)}.`,
+              `تم استيراد الكشف: نقد وارد €${parsed.totalIn.toFixed(2)}، صادر €${parsed.totalOut.toFixed(2)}، الرصيد الختامي €${parsed.closingBalance.toFixed(2)}.`,
+            ),
+          );
+        } else {
+          setUploadError(
+            t3(
+              lang,
+              'Statement file saved for review. OCR could not reconcile its transactions with the opening and closing balances, so no cash totals were changed.',
+              'Kassenbericht zur Prüfung gespeichert. Die OCR-Werte stimmen nicht mit Anfangs- und Schlussbestand überein; die Kassenbeträge wurden nicht geändert.',
+              'تم حفظ الكشف للمراجعة. تعذر على OCR مطابقة العمليات مع الرصيدين الافتتاحي والختامي، لذلك لم تتغير الإجماليات.',
+            ),
+          );
+        }
+        return;
+      }
+
       const saved = await handleRecordCashItem(group, {
         file_id: uploaded.id,
         file_name: uploaded.filename,
         drive_path: `FiBu/Kasse/${periodKey}/`,
+        ocr_record_id: ocrRecord?.id || '',
       });
       if (!saved) throw new Error('The file uploaded but its bookkeeping record could not be saved.');
+
+      if (group === 'cash_receipt') {
+        try {
+          if (ocrError) throw ocrError;
+          if (!ocrRecord) throw new Error('OCR did not return a record.');
+          const amount = parseOcrMoney(ocrRecord.entities?.gross_amount || '');
+          const documentDate = ocrRecord.entities?.document_date?.trim() || '';
+          const counterparty = ocrRecord.entities?.counterparty?.trim() || '';
+          const missingFields = ocrRecord.required_fields_status?.missing_fields || [];
+          const requiredCashFieldsMissing = missingFields.some((field) =>
+            ['counterparty', 'document_date', 'gross_amount'].includes(field),
+          );
+          const unreadable = /unreadable|wrong category/i.test(ocrRecord.status);
+
+          if (
+            !amount ||
+            amount <= 0 ||
+            ocrRecord.entities?.currency?.toUpperCase() !== 'EUR' ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(documentDate) ||
+            !counterparty ||
+            requiredCashFieldsMissing ||
+            unreadable ||
+            !Number.isFinite(ocrRecord.ocr_confidence) ||
+            ocrRecord.ocr_confidence < 0.65
+          ) {
+            throw new Error('OCR could not reliably confirm the receipt date, vendor, and EUR total.');
+          }
+
+          const entrySaved = await handleRecordCashItem('cash_entry', {
+            k_number: `K-OCR-${uploaded.id.slice(-8).toUpperCase()}`,
+            direction: 'expense',
+            amount,
+            description: counterparty.slice(0, 120),
+            date: documentDate,
+            source_type: 'receipt_ocr',
+            source_file_id: uploaded.id,
+            source_file_name: uploaded.filename,
+            ocr_record_id: ocrRecord.id,
+            ocr_confidence: ocrRecord.ocr_confidence,
+          });
+          if (!entrySaved) {
+            throw new Error('The receipt was saved, but its cash expense could not be added.');
+          }
+
+          notify(
+            t3(
+              lang,
+              `Receipt saved; €${amount.toFixed(2)} was added to Cash Out from OCR.`,
+              `Beleg gespeichert; €${amount.toFixed(2)} wurde per OCR zu den Ausgaben hinzugefügt.`,
+              `تم حفظ الإيصال وإضافة €${amount.toFixed(2)} إلى النقد الصادر عبر OCR.`,
+            ),
+          );
+        } catch (ocrError) {
+          const reason = ocrError instanceof Error ? ocrError.message : 'OCR did not return a reliable amount.';
+          setUploadError(
+            t3(
+              lang,
+              `Receipt saved, but no cash amount was added: ${reason} You can enter it manually in the app.`,
+              `Beleg gespeichert, aber kein Betrag wurde hinzugefügt: ${reason} Sie können den Betrag manuell in der App eingeben.`,
+              `تم حفظ الإيصال، لكن لم تتم إضافة مبلغ: ${reason} يمكنك إدخاله يدويًا في التطبيق.`,
+            ),
+          );
+        }
+      } else if (group === 'z_report') {
+        const message = ocrError
+          ? 'Z-report saved, but OCR was unavailable; no cash totals were changed.'
+          : 'Z-report saved. Its gross total was not added because it can include card sales.';
+        notify(t3(lang, message, message, message));
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
       const ibanMatch = reason.match(/IBAN\s+([A-Z]{2}\d{2}[A-Z0-9]{10,30}).*?\(([A-Z]{2}\d{2}[A-Z0-9]{10,30})\)/i);
@@ -1071,8 +1391,23 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           setAddOpen(true);
         }
       } else {
+        const uploadMessage = fileUploaded
+          ? t3(
+              lang,
+              `File uploaded but its cash record was not saved: ${reason}`,
+              `Datei hochgeladen, aber der Kassenbeleg wurde nicht gespeichert: ${reason}`,
+              `تم رفع الملف ولكن لم يُحفظ سجل النقد: ${reason}`,
+            )
+          : /failed to fetch|networkerror|load failed/i.test(reason)
+            ? t3(
+                lang,
+                'Could not reach FinTax file storage. The upload could not be confirmed; check the shared cash file list before retrying. No cash total was added.',
+                'Der FinTax-Dateispeicher ist nicht erreichbar. Der Upload konnte nicht bestätigt werden; prüfen Sie vor einem erneuten Versuch die gemeinsame Kassen-Dateiliste. Es wurde kein Betrag hinzugefügt.',
+                'تعذر الوصول إلى تخزين FinTax. لم يتم تأكيد الرفع؛ تحقق من قائمة ملفات النقد المشتركة قبل إعادة المحاولة. لم تتم إضافة أي مبلغ.',
+              )
+            : t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`);
         setUploadError(
-          t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
+          uploadMessage,
         );
       }
     } finally {
@@ -1081,20 +1416,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#f5f6f8] text-slate-900 antialiased">
+    <div className="bg-[#f5f6f8] text-slate-900 antialiased">
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-lg">
+        <div className="fixed bottom-32 left-4 right-4 z-[60] mx-auto flex max-w-xl items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-lg sm:bottom-5 sm:left-auto sm:right-5 sm:w-auto">
           <Check className="size-4 text-emerald-400" />
           <span>{toast}</span>
         </div>
       )}
       {(uploadError || moneySummaryError) && uploadStep === 'closed' && (
-        <p role="alert" className="fixed bottom-20 left-4 right-4 z-40 mx-auto max-w-xl rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 shadow-lg">
+        <p role="alert" className="fixed bottom-32 left-4 right-4 z-[60] mx-auto max-w-xl rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 shadow-lg sm:bottom-5">
           {[uploadError, moneySummaryError].filter(Boolean).join(' ')}
         </p>
       )}
 
-      <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 space-y-5">
+      <div className="mx-auto max-w-6xl space-y-5 px-3 py-4 pb-32 sm:px-6 sm:py-6 sm:pb-6 lg:px-8">
         {/* TOP HEADER */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
@@ -2590,7 +2925,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                     <button
                       type="button"
                       onClick={() => setStatementUpload({ type: 'cash' })}
-                      className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                      className="min-h-11 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                     >
                       {t3(lang, 'Upload cash statement', 'Kassenbericht hochladen', 'رفع كشف النقد')}
                     </button>
@@ -2624,7 +2959,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             );
                           }
                         }}
-                        className={`rounded-xl py-2 text-xs font-bold transition ${
+                        className={`min-h-11 rounded-xl px-1 py-2 text-[10px] font-bold transition sm:px-2 sm:text-xs ${
                           cashMode === id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
                         }`}
                       >
@@ -2654,6 +2989,49 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   return null;
                 })()}
 
+                <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {t3(lang, 'Shared cash overview', 'Gemeinsame Kassenübersicht', 'نظرة عامة موحدة على النقد')}
+                    </h3>
+                    <span className="text-xs font-semibold text-slate-500">{monthYearLabel}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-50 border border-slate-200/80 p-2.5 sm:gap-3 sm:p-3">
+                    <div className="min-w-0 rounded-xl border border-emerald-100 bg-white px-2 py-2 sm:px-3">
+                      <div className="text-[9px] font-bold uppercase tracking-wide text-slate-500 sm:text-[10px] sm:tracking-wider">
+                        {t3(lang, 'Cash In', 'Einnahmen', 'الوارد')}
+                      </div>
+                      <div className="mt-1 whitespace-nowrap text-xs font-extrabold text-emerald-700 tabular-nums sm:text-base">
+                        +€{cashMetrics.totalIn.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="min-w-0 rounded-xl border border-rose-100 bg-white px-2 py-2 sm:px-3">
+                      <div className="text-[9px] font-bold uppercase tracking-wide text-slate-500 sm:text-[10px] sm:tracking-wider">
+                        {t3(lang, 'Cash Out', 'Ausgaben', 'المصروف')}
+                      </div>
+                      <div className="mt-1 whitespace-nowrap text-xs font-extrabold text-rose-700 tabular-nums sm:text-base">
+                        −€{cashMetrics.totalOut.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="min-w-0 rounded-xl border border-blue-100 bg-white px-2 py-2 sm:px-3">
+                      <div className="text-[9px] font-bold uppercase tracking-wide text-slate-500 sm:text-[10px] sm:tracking-wider">
+                        {t3(lang, 'Balance', 'Bestand', 'الرصيد')}
+                      </div>
+                      <div className="mt-1 whitespace-nowrap text-xs font-extrabold text-slate-900 tabular-nums sm:text-base">
+                        €{cashMetrics.balance.toFixed(2)}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="m-0 text-[11px] leading-relaxed text-slate-500">
+                    {t3(
+                      lang,
+                      'Totals use saved cash entries and statement balances. Clear receipt OCR is added as Cash Out; paper pages and register reports stay in the shared file list and do not change totals automatically.',
+                      'Summen basieren auf gespeicherten Kassenbuchungen und Kassenberichten. Klar erkannte Belege werden automatisch als Ausgabe gebucht; Papierseiten und Kassenberichte bleiben in der gemeinsamen Dateiliste und ändern die Summen nicht automatisch.',
+                      'تعتمد الإجماليات على قيود النقد المحفوظة وأرصدة الكشوف. تُضاف الإيصالات التي يتعرف عليها OCR بوضوح كمصروفات؛ أما الصفحات الورقية وتقارير الكاشير فتبقى في قائمة الملفات المشتركة ولا تغيّر الإجماليات تلقائيًا.',
+                    )}
+                  </p>
+                </div>
+
                 {cashMode === 'app' && (() => {
                   const isCashMonthSent = cashPeriodRecords.some(
                     (r) => strVal((r.data as Record<string, JsonValue>).document_group) === 'cash_month_submitted',
@@ -2670,33 +3048,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         )}
                       </div>
                     )}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-2 rounded-2xl bg-slate-50 border border-slate-200/80 p-3">
-                      <div>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          {t3(lang, 'Cash In', 'Einnahmen', 'الوارد')}
-                        </div>
-                        <div className="text-sm sm:text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
-                          +€{cashMetrics.totalIn.toFixed(2)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          {t3(lang, 'Cash Out', 'Ausgaben', 'المصروف')}
-                        </div>
-                        <div className="text-sm sm:text-base font-extrabold text-rose-700 tabular-nums mt-0.5">
-                          −€{cashMetrics.totalOut.toFixed(2)}
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          {t3(lang, 'Balance', 'Bestand', 'الرصيد')}
-                        </div>
-                        <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
-                          €{cashMetrics.balance.toFixed(2)}
-                        </div>
-                      </div>
-                    </div>
-
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -2811,7 +3162,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         )}
                       </p>
                     </div>
-                    <label className="cursor-pointer flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
+                    <label className="min-h-12 cursor-pointer flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
                       <Camera className="size-4" />
                       <span>
                         {uploadingFiles
@@ -2854,7 +3205,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       </p>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
+                      <label className="min-h-12 cursor-pointer flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 py-3 text-xs font-extrabold text-white transition">
                         <Camera className="size-4" />
                         <span>
                           {uploadingFiles
@@ -2875,7 +3226,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           }}
                         />
                       </label>
-                      <label className="cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-3 text-xs font-extrabold text-slate-800 transition">
+                      <label className="min-h-12 cursor-pointer flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 py-3 text-xs font-extrabold text-slate-800 transition">
                         <FileSpreadsheet className="size-4 text-emerald-700" />
                         <span>
                           {uploadingFiles
@@ -2903,7 +3254,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   </div>
                 )}
 
-                <label className="cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between gap-3 shadow-2xs">
+                <label className="min-h-14 cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between gap-3 shadow-2xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
                       <Receipt className="size-5" />
@@ -2922,13 +3273,16 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       {cashMetrics.cashReceipts}
                     </span>
                     <span className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800">
-                      {uploadingFiles ? t3(lang, 'Uploading...', 'Lädt...', 'جارٍ الرفع...') : t3(lang, 'Upload', 'Hochladen', 'رفع')}
+                      {uploadingFiles
+                        ? t3(lang, 'Processing...', 'Wird verarbeitet...', 'جارٍ المعالجة...')
+                        : t3(lang, 'Upload', 'Hochladen', 'رفع')}
                     </span>
                   </div>
                   <input
                     type="file"
                     accept="application/pdf,image/*"
                     className="hidden"
+                    disabled={uploadingFiles}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       e.target.value = '';
@@ -2980,12 +3334,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 {(() => {
                   const seenCashFileIds = new Set(
                     cashPeriodRecords
-                      .map((rec) => strVal((rec.data as Record<string, JsonValue>).file_id).trim())
+                      .map((rec) => {
+                        const data = rec.data as Record<string, JsonValue>;
+                        return strVal(data.file_id || data.source_file_id).trim();
+                      })
                       .filter(Boolean),
                   );
                   const seenCashFileNames = new Set(
                     cashPeriodRecords
-                      .map((rec) => strVal((rec.data as Record<string, JsonValue>).file_name).trim().toLowerCase())
+                      .map((rec) => {
+                        const data = rec.data as Record<string, JsonValue>;
+                        return strVal(data.file_name || data.source_file_name).trim().toLowerCase();
+                      })
                       .filter(Boolean),
                   );
                   const extraCashDocs = cashDocs.filter((doc) => {
@@ -2993,20 +3353,56 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                     if (doc.name && seenCashFileNames.has(doc.name.trim().toLowerCase())) return false;
                     return true;
                   });
-                  const appEntries = cashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'cash_entry');
-                  const paperPages = cashPeriodRecords.filter((rec) => {
-                    const g = strVal((rec.data as Record<string, JsonValue>).document_group);
-                    return g === 'cash_book_page' || g === 'cash_statement';
+                  const importedStatementFileIds = new Set(
+                    cashPeriodRecords
+                      .filter((rec) => {
+                        const data = rec.data as Record<string, JsonValue>;
+                        return (
+                          strVal(data.document_group) === 'cash_statement' &&
+                          strVal(data.import_status) === 'complete'
+                        );
+                      })
+                      .map((rec) => strVal((rec.data as Record<string, JsonValue>).source_file_id))
+                      .filter(Boolean),
+                  );
+                  const visibleCashPeriodRecords = cashPeriodRecords.filter((rec) => {
+                    const data = rec.data as Record<string, JsonValue>;
+                    const group = strVal(data.document_group);
+                    const sourceFileId = strVal(data.source_file_id);
+                    const fileId = strVal(data.file_id);
+                    if (
+                      group === 'cash_statement' &&
+                      strVal(data.import_status) === 'needs_review' &&
+                      importedStatementFileIds.has(sourceFileId)
+                    ) {
+                      return false;
+                    }
+                    if (
+                      group === 'cash_entry' &&
+                      strVal(data.source_type) === 'receipt_ocr' &&
+                      importedStatementFileIds.has(sourceFileId)
+                    ) {
+                      return false;
+                    }
+                    return !(group === 'cash_receipt' && importedStatementFileIds.has(fileId));
                   });
-                  const zReports = cashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'z_report');
-                  const cashReceipts = cashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'cash_receipt');
+                  const appEntries = visibleCashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'cash_entry');
+                  const cashStatements = visibleCashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'cash_statement');
+                  const paperPages = visibleCashPeriodRecords.filter((rec) => {
+                    const g = strVal((rec.data as Record<string, JsonValue>).document_group);
+                    return g === 'cash_book_page';
+                  });
+                  const zReports = visibleCashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'z_report');
+                  const cashReceipts = visibleCashPeriodRecords.filter((rec) => strVal((rec.data as Record<string, JsonValue>).document_group) === 'cash_receipt');
 
                   const renderRecordRow = (rec: (typeof cashPeriodRecords)[number]) => {
                     const d = rec.data as Record<string, JsonValue>;
                     const g = strVal(d.document_group);
                     const isEntry = g === 'cash_entry';
                     const isExpense = isEntry && strVal(d.direction) === 'expense';
+                    const isOcrEntry = isEntry && strVal(d.source_type) === 'receipt_ocr';
                     const amtVal = Number(strVal(d.amount) || 0).toFixed(2);
+                    const closingBalance = Number(strVal(d.closing_balance));
                     const title = isEntry
                       ? strVal(d.description) || 'Cash entry'
                       : strVal(d.file_name) || g.replace(/_/g, ' ');
@@ -3018,7 +3414,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           : g === 'cash_book_page'
                             ? t3(lang, 'Paper Cash Book', 'Kassenbuch-Seite', 'صفحة دفتر نقدي')
                             : isEntry
-                              ? strVal(d.date) || monthYearLabel
+                            ? isOcrEntry
+                              ? t3(lang, 'Receipt OCR', 'Beleg-OCR', 'OCR الإيصال')
+                              : strVal(d.date) || monthYearLabel
                               : t3(lang, 'Cash Receipt', 'Barbeleg', 'إيصال نقدي');
                     return (
                       <div key={rec.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition">
@@ -3041,6 +3439,21 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               <span className="text-[11px] text-emerald-700 font-semibold">
                                 {t3(lang, 'Synced ✓', 'Gespeichert ✓', 'محفوظ ✓')}
                               </span>
+                              {g === 'cash_statement' && strVal(d.import_status) === 'complete' && (
+                                <span className="text-[10px] text-slate-500">
+                                  {t3(
+                                    lang,
+                                    `In €${Number(strVal(d.total_in)).toFixed(2)} · Out €${Number(strVal(d.total_out)).toFixed(2)}`,
+                                    `Ein €${Number(strVal(d.total_in)).toFixed(2)} · Aus €${Number(strVal(d.total_out)).toFixed(2)}`,
+                                    `وارد €${Number(strVal(d.total_in)).toFixed(2)} · صادر €${Number(strVal(d.total_out)).toFixed(2)}`,
+                                  )}
+                                </span>
+                              )}
+                              {g === 'cash_statement' && strVal(d.import_status) === 'needs_review' && (
+                                <span className="text-[10px] font-semibold text-amber-700">
+                                  {t3(lang, 'Needs review · totals unchanged', 'Prüfung nötig · Summen unverändert', 'بحاجة للمراجعة · الإجماليات دون تغيير')}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -3049,9 +3462,17 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             {isExpense ? `−€${amtVal}` : `+€${amtVal}`}
                           </span>
                         ) : (
-                          <span className="shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                            {t3(lang, 'File ✓', 'Datei ✓', 'ملف ✓')}
-                          </span>
+                          g === 'cash_statement' &&
+                          strVal(d.import_status) === 'complete' &&
+                          Number.isFinite(closingBalance) ? (
+                            <span className="shrink-0 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
+                              €{closingBalance.toFixed(2)}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                              {t3(lang, 'File ✓', 'Datei ✓', 'ملف ✓')}
+                            </span>
+                          )
                         )}
                       </div>
                     );
@@ -3064,11 +3485,11 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       {t3(lang, `Cash files & entries (${monthYearLabel})`, `Kassenbelege & Buchungen (${monthYearLabel})`, `ملفات وسجلات النقد (${monthYearLabel})`)}
                     </h3>
                     <span className="text-xs font-bold text-slate-500">
-                      {cashPeriodRecords.length + extraCashDocs.length}
+                      {visibleCashPeriodRecords.length + extraCashDocs.length}
                     </span>
                   </div>
 
-                  {cashPeriodRecords.length === 0 && extraCashDocs.length === 0 ? (
+                  {visibleCashPeriodRecords.length === 0 && extraCashDocs.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-5 text-center text-xs text-slate-500">
                       {t3(
                         lang,
@@ -3083,12 +3504,26 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between px-1">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                              {t3(lang, 'In the app · Cash book entries', 'In der App · Kassenbuchungen', 'في التطبيق · قيود الصندوق')}
+                              {t3(lang, 'Cash transactions', 'Kassenbuchungen', 'حركات النقد')}
                             </span>
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">{appEntries.length}</span>
                           </div>
                           <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
                             {appEntries.map(renderRecordRow)}
+                          </div>
+                        </div>
+                      )}
+
+                      {cashStatements.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between px-1">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                              {t3(lang, 'Cash statements', 'Kassenberichte', 'كشوف النقد')}
+                            </span>
+                            <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">{cashStatements.length}</span>
+                          </div>
+                          <div className="divide-y divide-slate-100 rounded-2xl border border-blue-100 bg-white overflow-hidden">
+                            {cashStatements.map(renderRecordRow)}
                           </div>
                         </div>
                       )}
@@ -3249,8 +3684,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         </div>
       </div>
 
-      {statementUpload && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
+      {mounted && statementUpload && createPortal(
+        <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
           <div className="mx-auto my-2 max-w-4xl rounded-2xl bg-white p-3 shadow-2xl sm:my-8 sm:p-5">
             <div className="mb-3 flex justify-end">
               <button
@@ -3298,13 +3733,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               }}
             />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* MODAL: ADD BANK ACCOUNT */}
-      {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4">
+      {mounted && addOpen && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 shadow-2xl space-y-4 sm:p-6">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-extrabold text-slate-900">
                 {t3(lang, 'Add account', 'Konto hinzufügen', 'إضافة حساب')}
@@ -3452,13 +3888,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               </button>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* MODAL: UPLOAD SOURCE, MULTI-PAGE SCANNER & AUTO-CLASSIFICATION */}
-      {uploadStep !== 'closed' && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4">
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-6 shadow-2xl space-y-4">
+      {mounted && uploadStep !== 'closed' && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 shadow-2xl space-y-4 sm:p-6">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-extrabold text-slate-900">
                 {uploadStep === 'source' && t3(lang, 'Upload document', 'Dokument hochladen', 'رفع مستند')}
@@ -3667,7 +4104,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

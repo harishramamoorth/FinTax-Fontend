@@ -255,6 +255,8 @@ export interface AdminClientBookkeepingRecord {
     money_account_id?: string;
     notes?: string;
     period?: string;
+    source_document_group?: string;
+    superseded_by_cash_statement_id?: string;
     admin_note?: string;
     message?: string;
     items?: Array<{
@@ -466,6 +468,7 @@ export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoney
   const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
   const res = await fetchWithBackendFallback(`/api/money/admin/clients${qs}`, {
     headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    cache: 'no-store',
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking list.');
   const data: unknown = await res.json();
@@ -487,6 +490,7 @@ export async function fetchAdminClientMoneyDetail(
   const query = qs.toString() ? `?${qs.toString()}` : '';
   const res = await fetchWithBackendFallback(`/api/money/admin/client/${encodeURIComponent(clientId)}${query}`, {
     headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+    cache: 'no-store',
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
   const data: unknown = await res.json();
@@ -504,6 +508,7 @@ export async function fetchAdminClientBookkeepingRecords(
     `/api/client/areas/staff/fibu/records?${query.toString()}`,
     {
       headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+      cache: 'no-store',
     },
   );
   if (!res.ok) {

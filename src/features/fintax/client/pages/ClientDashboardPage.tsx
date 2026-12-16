@@ -632,80 +632,82 @@ export default function ClientDashboardPage({
       {activeTab === 'months' && (
         <>
           {/* Hero / Welcome Section */}
-          <section
-            aria-label="Client dashboard greeting"
-            className="relative overflow-hidden rounded-2xl border border-[#22375d] bg-gradient-to-br from-[#0f1f3d] via-[#18345d] to-[#244b77] p-3.5 sm:p-5 text-white shadow-[0_16px_38px_-24px_rgba(15,31,61,.65)]"
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -end-12 -top-20 size-40 sm:size-56 rounded-full border-[20px] sm:border-[28px] border-white/[.04]"
-            />
-            <div className="relative flex flex-col gap-2.5 sm:gap-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-semibold uppercase tracking-[.14em] text-[#e3c36d]">
-                  {t3(
-                    safeLang,
-                    'FinTax Consulting Client Portal',
-                    'FinTax Consulting Mandantenportal',
-                    'بوابة عملاء FinTax للاستشارات',
-                  )}
-                </p>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-white/90 shrink-0">
-                  <span className="size-1.5 rounded-full bg-emerald-400" />
-                  {t3(safeLang, 'Active Client', 'Aktiver Mandant', 'عميل نشط')}
-                </span>
-              </div>
+          {dashboardView !== 'areas' && (
+            <section
+              aria-label="Client dashboard greeting"
+              className="relative overflow-hidden rounded-2xl border border-[#22375d] bg-gradient-to-br from-[#0f1f3d] via-[#18345d] to-[#244b77] p-3.5 sm:p-5 text-white shadow-[0_16px_38px_-24px_rgba(15,31,61,.65)]"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -end-12 -top-20 size-40 sm:size-56 rounded-full border-[20px] sm:border-[28px] border-white/[.04]"
+              />
+              <div className="relative flex flex-col gap-2.5 sm:gap-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-[.14em] text-[#e3c36d]">
+                    {t3(
+                      safeLang,
+                      'FinTax Consulting Client Portal',
+                      'FinTax Consulting Mandantenportal',
+                      'بوابة عملاء FinTax للاستشارات',
+                    )}
+                  </p>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-white/90 shrink-0">
+                    <span className="size-1.5 rounded-full bg-emerald-400" />
+                    {t3(safeLang, 'Active Client', 'Aktiver Mandant', 'عميل نشط')}
+                  </span>
+                </div>
 
-              <div>
-                <h1 className="font-serif text-lg sm:text-2xl font-semibold tracking-tight text-white leading-tight break-words">
-                  {greeting}, <span className="text-[#e3c36d]">{clientCompanyName}</span>
-                </h1>
-                <p className="mt-0.5 text-[11px] sm:text-xs text-white/80 line-clamp-1 sm:line-clamp-none">
-                  {t3(
-                    safeLang,
-                    'Your documents and monthly checklist, all in one place.',
-                    'Ihre Dokumente und monatliche Checkliste an einem Ort.',
-                    'مستنداتك وقائمتك الشهرية، كلها في مكان واحد.',
-                  )}
-                  <span className="hidden sm:inline">
-                    {' '}
-                    · {advisorFirm} · {t3(safeLang, 'Advisor ID:', 'Berater-ID:', 'معرف المستشار:')}{' '}
-                    {advisorId}
-                  </span>
-                </p>
-              </div>
+                <div>
+                  <h1 className="font-serif text-lg sm:text-2xl font-semibold tracking-tight text-white leading-tight break-words">
+                    {greeting}, <span className="text-[#e3c36d]">{clientCompanyName}</span>
+                  </h1>
+                  <p className="mt-0.5 text-[11px] sm:text-xs text-white/80 line-clamp-1 sm:line-clamp-none">
+                    {t3(
+                      safeLang,
+                      'Your documents and monthly checklist, all in one place.',
+                      'Ihre Dokumente und monatliche Checkliste an einem Ort.',
+                      'مستنداتك وقائمتك الشهرية، كلها في مكان واحد.',
+                    )}
+                    <span className="hidden sm:inline">
+                      {' '}
+                      · {advisorFirm} · {t3(safeLang, 'Advisor ID:', 'Berater-ID:', 'معرف المستشار:')}{' '}
+                      {advisorId}
+                    </span>
+                  </p>
+                </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] items-center gap-2.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => handleTabChange('tasks')}
-                  className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs text-white text-left hover:bg-white/15 transition cursor-pointer min-h-[42px]"
-                >
-                  <CalendarClock className="size-3.5 text-[#F0D18B] shrink-0" />
-                  <span className="font-medium text-white/80">
-                    {t3(safeLang, 'Next:', 'Weiter:', 'التالي:')}
-                  </span>
-                  <span className="font-semibold text-white truncate text-[11px] sm:text-xs">
-                    {checklistSummary}
-                  </span>
-                  <span className="ms-auto text-[10px] text-[#e3c36d] font-bold shrink-0">
-                    {t3(safeLang, 'Checklist →', 'Liste →', 'القائمة ←')}
-                  </span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] items-center gap-2.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange('tasks')}
+                    className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs text-white text-left hover:bg-white/15 transition cursor-pointer min-h-[42px]"
+                  >
+                    <CalendarClock className="size-3.5 text-[#F0D18B] shrink-0" />
+                    <span className="font-medium text-white/80">
+                      {t3(safeLang, 'Next:', 'Weiter:', 'التالي:')}
+                    </span>
+                    <span className="font-semibold text-white truncate text-[11px] sm:text-xs">
+                      {checklistSummary}
+                    </span>
+                    <span className="ms-auto text-[10px] text-[#e3c36d] font-bold shrink-0">
+                      {t3(safeLang, 'Checklist →', 'Liste →', 'القائمة ←')}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleTabChange('upload')}
-                  className="client-main-upload-action flex items-center justify-center gap-2 rounded-xl bg-[#0B7F99] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#096A80] active:scale-[0.99] min-h-[42px] w-full sm:w-auto shrink-0 cursor-pointer"
-                >
-                  <Upload className="size-3.5" />
-                  <span>
-                    {t3(safeLang, 'Upload a document', 'Dokument hochladen', 'رفع مستند')}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange('areas')}
+                    className="client-main-upload-action flex items-center justify-center gap-2 rounded-xl bg-[#0B7F99] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#096A80] active:scale-[0.99] min-h-[42px] w-full sm:w-auto shrink-0 cursor-pointer"
+                  >
+                    <Upload className="size-3.5" />
+                    <span>
+                      {t3(safeLang, 'Upload a document', 'Dokument hochladen', 'رفع مستند')}
+                    </span>
+                  </button>
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* Sub-View Selector */}
           <div className="flex items-center justify-between gap-3">

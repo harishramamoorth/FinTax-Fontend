@@ -683,7 +683,8 @@ export async function triggerPaddleOcr(
   file: File,
   clientFolder = '07_002_haris',
   category = 'Accounting',
-  documentType?: string
+  documentType?: string,
+  options?: { allowMockFallback?: boolean },
 ): Promise<PaddleOcrRecord> {
   const is_image = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name);
   const preview_url = typeof URL !== 'undefined' ? URL.createObjectURL(file) : undefined;
@@ -708,7 +709,11 @@ export async function triggerPaddleOcr(
       saveLocalPaddleOcrRecord(record);
       return record;
     }
+    if (options?.allowMockFallback === false) {
+      throw new Error(`OCR request failed (${response.status}).`);
+    }
   } catch (err) {
+    if (options?.allowMockFallback === false) throw err;
     console.warn('Backend OCR extraction fallback to client-side pipeline:', err);
   }
 

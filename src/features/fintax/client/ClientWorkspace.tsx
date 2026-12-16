@@ -1471,89 +1471,89 @@ export default function ClientWorkspace({
         </div>
       </div>
 
-      {/* Mobile Floating Action Button & Bottom Dock (84px Ink & Emerald spec) */}
+      {/* Mobile client navigation dock */}
       {!cameraOpen && (
         <>
           <nav
             aria-label={t3(lang, 'Primary navigation', 'Hauptnavigation', 'التنقل الرئيسي')}
             style={{ touchAction: 'manipulation', pointerEvents: 'auto' }}
-            className="client-bottom-nav cp-dock fixed bottom-0 inset-x-0 z-50 h-[calc(76px+env(safe-area-inset-bottom))] bg-[var(--portal-card,#FFFFFF)] border-t border-[var(--portal-line,#E3E9E6)] px-1.5 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] min-[1025px]:hidden pointer-events-auto"
+            className="client-bottom-nav min-[1025px]:hidden pointer-events-auto"
           >
-            <ul className="mx-auto grid max-w-lg grid-cols-4 items-start" style={{ pointerEvents: 'auto' }}>
+            <ul className="client-mobile-nav-list mx-auto grid w-full max-w-lg grid-cols-4" style={{ pointerEvents: 'auto' }}>
               <li className="flex justify-center" style={{ pointerEvents: 'auto' }}>
-                <button
+                <motion.button
                   type="button"
                   onClick={() => goToDashboardTab('months')}
                   aria-current={dashboardTab === 'months' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
-                    dashboardTab === 'months'
-                      ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
-                      : 'text-[var(--portal-muted,#5A6B65)]'
-                  }`}
+                  whileTap={reduce ? undefined : { scale: 0.94 }}
+                  transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 26 }}
+                  className={`client-nav-item ${dashboardTab === 'months' ? 'is-active' : ''}`}
                 >
-                  <Home className="size-[22px]" strokeWidth={1.8} />
-                  <span>{t3(lang, 'Home', 'Startseite', 'الرئيسية')}</span>
-                </button>
+                  <motion.span className={`client-nav-icon ${dashboardTab === 'months' ? 'client-mobile-nav-highlight' : ''}`}>
+                    <Home className="size-[22px]" strokeWidth={1.9} />
+                  </motion.span>
+                  <span className="client-nav-label">{t3(lang, 'Home', 'Startseite', 'الرئيسية')}</span>
+                </motion.button>
               </li>
 
               <li className="flex justify-center" style={{ pointerEvents: 'auto' }}>
-                <button
+                <motion.button
                   type="button"
                   onClick={() => goToDashboardTab('areas')}
                   aria-label={t3(lang, 'All 7 areas', 'Alle 7 Bereiche', 'جميع الأقسام')}
                   aria-current={dashboardTab === 'areas' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
-                    dashboardTab === 'areas'
-                      ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
-                      : 'text-[var(--portal-muted,#5A6B65)]'
-                  }`}
+                  whileTap={reduce ? undefined : { scale: 0.94 }}
+                  transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 26 }}
+                  className={`client-nav-item ${dashboardTab === 'areas' ? 'is-active' : ''}`}
                 >
-                  <FolderOpen className="size-[22px]" strokeWidth={1.8} />
-                  <span>{t3(lang, 'Areas', 'Bereiche', 'الأقسام')}</span>
-                </button>
+                  <motion.span className={`client-nav-icon ${dashboardTab === 'areas' ? 'client-mobile-nav-highlight' : ''}`}>
+                    <FolderOpen className="size-[22px]" strokeWidth={1.9} />
+                  </motion.span>
+                  <span className="client-nav-label">{t3(lang, 'Areas', 'Bereiche', 'الأقسام')}</span>
+                </motion.button>
               </li>
 
               <li className="flex justify-center" style={{ pointerEvents: 'auto' }}>
-                <button
+                <motion.button
                   type="button"
                   onClick={() => goToDashboardTab('tasks')}
                   aria-current={dashboardTab === 'tasks' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
-                    dashboardTab === 'tasks'
-                      ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
-                      : 'text-[var(--portal-muted,#5A6B65)]'
-                  }`}
+                  whileTap={reduce ? undefined : { scale: 0.94 }}
+                  transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 26 }}
+                  className={`client-nav-item ${dashboardTab === 'tasks' ? 'is-active' : ''}`}
                 >
-                  <div className="relative">
-                    <MessageSquareText className="size-[22px]" strokeWidth={1.8} />
-                    {openMessagesCount > 0 && (
-                      <em className="not-italic absolute -top-1 -end-3 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#B42318] px-1 text-[11px] font-bold text-white">
-                        {openMessagesCount}
-                      </em>
-                    )}
-                  </div>
-                  <span>{t3(lang, 'Messages', 'Nachrichten', 'الرسائل')}</span>
-                </button>
+                  <motion.span className={`client-nav-icon ${dashboardTab === 'tasks' ? 'client-mobile-nav-highlight' : ''}`}>
+                    <span className="relative">
+                      <MessageSquareText className="size-[22px]" strokeWidth={1.9} />
+                      {openMessagesCount > 0 && (
+                        <em className="not-italic absolute -top-1 -end-3 inline-flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[#B42318] px-1 text-[11px] font-bold text-white">
+                          {openMessagesCount}
+                        </em>
+                      )}
+                    </span>
+                  </motion.span>
+                  <span className="client-nav-label">{t3(lang, 'Messages', 'Nachrichten', 'الرسائل')}</span>
+                </motion.button>
               </li>
 
               <li className="flex justify-center" style={{ pointerEvents: 'auto' }}>
-                <button
+                <motion.button
                   type="button"
                   onClick={() => goToDashboardTab('settings')}
                   aria-current={dashboardTab === 'settings' ? 'page' : undefined}
                   style={{ pointerEvents: 'auto' }}
-                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-0.5 rounded-[10px] text-xs transition active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
-                    dashboardTab === 'settings'
-                      ? 'font-bold text-[var(--portal-primary,#0E7A5A)]'
-                      : 'text-[var(--portal-muted,#5A6B65)]'
-                  }`}
+                  whileTap={reduce ? undefined : { scale: 0.94 }}
+                  transition={reduce ? { duration: 0 } : { type: 'spring', stiffness: 520, damping: 26 }}
+                  className={`client-nav-item ${dashboardTab === 'settings' ? 'is-active' : ''}`}
                 >
-                  <Settings className="size-[22px]" strokeWidth={1.8} />
-                  <span>{t3(lang, 'Account', 'Konto', 'الحساب')}</span>
-                </button>
+                  <motion.span className={`client-nav-icon ${dashboardTab === 'settings' ? 'client-mobile-nav-highlight' : ''}`}>
+                    <Settings className="size-[22px]" strokeWidth={1.9} />
+                  </motion.span>
+                  <span className="client-nav-label">{t3(lang, 'Account', 'Konto', 'الحساب')}</span>
+                </motion.button>
               </li>
             </ul>
           </nav>

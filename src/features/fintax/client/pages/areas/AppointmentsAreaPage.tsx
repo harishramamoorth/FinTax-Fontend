@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Building2,
   CalendarPlus,
@@ -828,9 +829,13 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
       </div>
 
       {/* Mobile Bottom Sheet for Detail / Booking / Reschedule */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 lg:hidden">
-          <div className="w-full max-w-lg rounded-t-3xl bg-white p-5 shadow-2xl max-h-[88vh] overflow-y-auto">
+      {mobileOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/50 p-4 lg:hidden">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto overscroll-contain rounded-3xl bg-white p-5 shadow-2xl"
+          >
             <div className="mb-2 flex justify-end">
               <button
                 type="button"
@@ -842,7 +847,8 @@ export default function AppointmentsAreaPage({ lang }: ClientAreaPageProps) {
             </div>
             <InspectorContent />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
