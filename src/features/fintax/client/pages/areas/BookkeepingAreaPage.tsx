@@ -19,9 +19,6 @@ import {
   MessageSquare,
   Plus,
   Receipt,
-  Send,
-  Sparkles,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -34,6 +31,7 @@ import {
 } from '../../api/clientAreaQueries';
 import type { JsonValue } from '../../api/clientAreaApi';
 import {
+  answerMoneyActionRequest,
   fetchClientMoneySummary,
   type ClientMoneySummary,
   type MoneyStatementItem,
@@ -76,13 +74,13 @@ interface PendingDoc {
 
 interface StatementUploadState {
   type: 'bank' | 'cash';
+  month?: string;
   accountId?: string;
   iban?: string;
   bankName?: string;
   file?: File;
 }
 
-// Deterministic German BLZ directory subset (full lookup runs on backend)
 const DE_BLZ_MAP: Record<string, string> = {
   '37040044': 'Commerzbank',
   '10050000': 'Berliner Sparkasse',
@@ -95,10 +93,6 @@ const DE_BLZ_MAP: Record<string, string> = {
 
 function cleanIban(raw: string): string {
   return raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-}
-
-function isValidIbanMod97(raw: string, countryCode?: string): boolean {
-  return validateIbanCountryAware(raw, countryCode).valid;
 }
 
 function resolveBankName(raw: string): string {
@@ -116,7 +110,6 @@ function resolveBankName(raw: string): string {
   return `SEPA Bank (${iban.slice(0, 2)})`;
 }
 
-// Default: previous month until the 10th, then current month
 function initialPeriod(): Date {
   const now = new Date();
   return now.getDate() <= 10
@@ -135,10 +128,24 @@ function cleanClientCounterparty(raw: string): string {
     .trim() || raw;
 }
 
+function formatMonthDisplay(ym: string, locale: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return ym;
+  const [yy, mm] = ym.split('-').map(Number);
+  return new Date(yy, mm - 1, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
+}
+
+function formatShortDayMonth(dateStr: string): string {
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+    const [, mm, dd] = dateStr.slice(0, 10).split('-');
+    return `${dd}/${mm}`;
+  }
+  return dateStr;
+}
+
 export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const { lang } = props;
 
-  // Live API Hooks (No demo data)
+  // Live API Hooks
   const { data: records = [], isPending } = useClientAreaRecords('fibu');
   const queryClient = useQueryClient();
   const createRecord = useCreateClientAreaRecord('fibu');
@@ -175,6 +182,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [statementUpload, setStatementUpload] = useState<StatementUploadState | null>(null);
   const [bankNote, setBankNote] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Month-by-Month #konto State
+  const [expandedBankMonths, setExpandedBankMonths] = useState<Record<string, boolean>>({});
+  const [bankMonthTabs, setBankMonthTabs] = useState<Record<string, 'statement' | 'receipts'>>({});
+  const [openAnswerKey, setOpenAnswerKey] = useState<string | null>(null);
+  const [actionAnswerDrafts, setActionAnswerDrafts] = useState<Record<string, string>>({});
+  const [answeringAction, setAnsweringAction] = useState<string | null>(null);
+
   const [ibanMismatchAlert, setIbanMismatchAlert] = useState<{
     expectedIban: string;
     detectedIban: string;
@@ -224,13 +239,22 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
       }
     });
+    const hasPending = (moneySummary?.statements ?? []).some(
+      (s) => s.balance_status === 'pending' || s.status === 'Received',
+    );
+    const pollTimer = hasPending
+      ? window.setInterval(() => {
+          refreshSummary();
+          void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+        }, 3000)
+      : null;
     return () => {
       active = false;
       unsub();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
     };
-  }, [clientFolderKey, periodKey, records.length, queryClient]);
+  }, [clientFolderKey, periodKey, records.length, queryClient, moneySummary?.statements]);
 
-  // Derive Live Bank Accounts, Period Submissions & Office Queries from Backend Records
   const bankAccounts = useMemo<BankAccountItem[]>(() => {
     const map = new Map<string, BankAccountItem>();
     for (const r of records) {
@@ -264,7 +288,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     [records, periodKey],
   );
 
-  // Live Chips & Money Tracking Values per Bank Account
   const accountStats = useMemo(() => {
     const stats: Record<
       string,
@@ -289,7 +312,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       );
       const periodStmt = periodStmts[0] || null;
       const latestStmt =
-        (periodStmt && (Number(periodStmt.total_in) > 0 || Number(periodStmt.total_out) > 0 || Number(periodStmt.closing_balance) !== 0)
+        (periodStmt &&
+        (Number(periodStmt.total_in) > 0 || Number(periodStmt.total_out) > 0 || Number(periodStmt.closing_balance) !== 0)
           ? periodStmt
           : null) ||
         nonZeroStmt ||
@@ -297,7 +321,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         matchingStmts[0] ||
         null;
       stats[acc.id] = {
-        hasStatement: Boolean(periodStmt),
+        hasStatement: Boolean(periodStmt || matchingStmts.length > 0),
         receipts: 0,
         latestStmt,
         periodStmt,
@@ -305,23 +329,28 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       };
     }
 
-    for (const r of periodRecords) {
+    const seenReceiptKeys = new Set<string>();
+    for (const r of records) {
       const d = r.data as Record<string, JsonValue>;
       const accId = strVal(d.account_id);
       if (!accId || !stats[accId]) continue;
       const fileName = strVal(d.file_name);
       const isMismatchedStatement = moneyStatements.some(
-        (s) => s.iban_mismatch && s.filename === fileName && s.month === periodKey,
+        (s) => s.iban_mismatch && s.filename === fileName,
       );
       if (strVal(d.document_group) === 'bank_statement' && !isMismatchedStatement) {
         stats[accId].hasStatement = true;
       }
       if (strVal(d.document_group) === 'receipt') {
-        stats[accId].receipts += Number(strVal(d.count)) || 1;
+        const dedupKey = `${accId}|${strVal(d.period)}|${(strVal(d.file_id) || fileName).toLowerCase()}`;
+        if (!seenReceiptKeys.has(dedupKey)) {
+          seenReceiptKeys.add(dedupKey);
+          stats[accId].receipts += 1;
+        }
       }
     }
     return stats;
-  }, [bankAccounts, periodRecords, moneySummary, periodKey]);
+  }, [bankAccounts, records, moneySummary, periodKey]);
 
   const totalBankBalance = useMemo(() => {
     let sum = 0;
@@ -411,13 +440,11 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     [docs, cashDocs],
   );
 
-  // Live "Query from FinTax" banner item (status === 'needs_information')
   const openQueryRecord = useMemo(
     () => records.find((r) => r.status === 'needs_information' && r.record_type !== 'action_request') || null,
     [records],
   );
 
-  // Structured itemized Action Requests from Admin Money Tracking
   const openActionRequestItems = useMemo(() => {
     const out: Array<{
       recordId: string;
@@ -432,6 +459,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       reason: string;
       admin_note: string;
     }> = [];
+    const seenActionKeys = new Set<string>();
     for (const r of records) {
       if (r.record_type !== 'action_request' || r.status !== 'needs_information') continue;
       const rdata = (r.data || {}) as Record<string, any>;
@@ -439,6 +467,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       const items = Array.isArray(rdata.items) ? rdata.items : [];
       for (const it of items) {
         if (!it || it.resolved) continue;
+        const key = `${it.transaction_id || ''}|${it.statement_id || ''}|${it.date || ''}|${it.clean_counterparty || ''}|${it.amount || ''}`;
+        if (seenActionKeys.has(key)) continue;
+        seenActionKeys.add(key);
         out.push({
           recordId: r.id,
           transaction_id: it.transaction_id ? String(it.transaction_id) : undefined,
@@ -512,68 +543,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       setTargetAccountId(createdId);
     }
     notify(t3(lang, `${bankName} ···· ${cleaned.slice(-4)} added.`, `${bankName} hinzugefügt.`, `تمت إضافة ${bankName}.`));
-    if (createdId && pendingDocs.length > 0 && ibanMismatchAlert && ibanMismatchAlert.detectedIban.toUpperCase() === cleaned.toUpperCase()) {
+    if (
+      createdId &&
+      pendingDocs.length > 0 &&
+      ibanMismatchAlert &&
+      ibanMismatchAlert.detectedIban.toUpperCase() === cleaned.toUpperCase()
+    ) {
       setIbanMismatchAlert(null);
       await uploadPendingDocsToAccount(createdId, {
         id: createdId,
         moneyAccountId: createdMoneyAccountId,
         ibanClean: cleaned,
       });
-    }
-  };
-
-  const uploadReceiptsDirectly = async (files: File[]) => {
-    if (!targetAccountId || !files.length) return;
-    const clientFolder = props.clientKey?.trim();
-    if (!clientFolder) {
-      setUploadError(
-        t3(
-          lang,
-          'Your client folder is not available. Please sign in again before uploading.',
-          'Ihr Mandantenordner ist nicht verfügbar. Bitte melden Sie sich erneut an.',
-          'مجلد العميل غير متاح. يرجى تسجيل الدخول مرة أخرى قبل الرفع.',
-        ),
-      );
-      return;
-    }
-    setUploadingFiles(true);
-    setUploadError(null);
-    try {
-      for (const file of files) {
-        const uploaded = await uploadAccountingDriveFile(
-          file,
-          clientFolder,
-          'Accounting',
-          'receipt',
-          resolveClientUploadPeriod({
-            year: periodDate.getFullYear(),
-            month: periodDate.getMonth() + 1,
-          }),
-          { allowLocalFallback: false, createDemoOcrRecord: false },
-        );
-        await createRecord.mutateAsync({
-          record_type: 'bookkeeping_submission',
-          status: 'submitted',
-          data: {
-            period: periodKey,
-            account_id: targetAccountId,
-            document_group: 'receipt',
-            file_id: uploaded.id,
-            file_name: uploaded.filename,
-            drive_path: `FiBu/Bank/${periodKey}/`,
-          },
-        });
-      }
-      setUploadStep('closed');
-      setPendingDocs([]);
-      setScanFiles([]);
-      setScanPages([]);
-      notify(t3(lang, `${files.length} receipt(s) uploaded & saved.`, `${files.length} Beleg(e) hochgeladen.`, `تم رفع ${files.length} إيصال(ات).`));
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Upload failed.';
-      setUploadError(t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`));
-    } finally {
-      setUploadingFiles(false);
     }
   };
 
@@ -753,13 +734,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         });
         fetchClientMoneySummary(clientFolder)
           .then((res) => {
-            if (res) setMoneySummary(res);
+            if (res) {
+              setMoneySummary(res);
+              const detectedMonth = res.statements?.find((s) => s.filename === uploadedStmt.filename)?.month;
+              if (detectedMonth) {
+                setExpandedBankMonths((prev) => ({ ...prev, [detectedMonth]: true }));
+              }
+            }
           })
           .catch(() => {});
       }
       setUploadStep('closed');
       setTargetAccountId(null);
       setSelectedBankAccountId(effectiveAccountId);
+      setExpandedBankMonths((prev) => ({ ...prev, [periodKey]: true }));
       setPendingDocs([]);
       setScanFiles([]);
       setScanPages([]);
@@ -1094,7 +1082,11 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 {route === 'bank' && selectedBankAccount && `${selectedBankAccount.bankName} ···· ${selectedBankAccount.last4}`}
                 {route === 'kasse' && t3(lang, 'Cash', 'Kasse', 'النقد')}
               </h1>
-              <p className="text-xs text-slate-500">{monthYearLabel}</p>
+              <p className="text-xs text-slate-500">
+                {route === 'bank' && selectedBankAccount
+                  ? t3(lang, 'Documents by month', 'Unterlagen nach Monat', 'المستندات حسب الشهر')
+                  : monthYearLabel}
+              </p>
             </div>
           </div>
 
@@ -1178,7 +1170,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             if (isCash) {
                               setRoute('kasse');
                             } else {
-                              if (matchedAcc) setSelectedBankAccountId(matchedAcc.id);
+                              if (matchedAcc) {
+                                setSelectedBankAccountId(matchedAcc.id);
+                                setTargetAccountId(matchedAcc.id);
+                                if (/^\d{4}-\d{2}$/.test(item.month)) {
+                                  setExpandedBankMonths((prev) => ({ ...prev, [item.month]: true }));
+                                  setBankMonthTabs((prev) => ({ ...prev, [item.month]: 'receipts' }));
+                                }
+                              }
                               setRoute('bank');
                             }
                             setUploadStep('source');
@@ -1194,10 +1193,10 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 )}
               </div>
             )}
+
             {/* ==================== ROUTE: #start ==================== */}
             {route === 'start' && (
               <>
-                {/* Period Month Switcher */}
                 <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-2 shadow-2xs">
                   <button
                     type="button"
@@ -1225,7 +1224,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   </button>
                 </div>
 
-                {/* Live Query from FinTax (Rendered only when backend has an open query) */}
                 {openQueryRecord && (
                   <form
                     onSubmit={async (e) => {
@@ -1320,7 +1318,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   )}
                 </p>
 
-                {/* TWO CARDS ONLY: Bank & Cash */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <button
                     type="button"
@@ -1488,8 +1485,10 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                     </div>
                   </div>
                 )}
+
                 {selectedBankAccount ? (
                   <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+                    {/* Account Header */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-700">
@@ -1507,16 +1506,14 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedBankAccountId(null)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700"
-                        >
-                          <ArrowLeft className="size-3.5" />
-                          <span>{t3(lang, 'All accounts', 'Alle Konten', 'كل الحسابات')}</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBankAccountId(null)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700"
+                      >
+                        <ArrowLeft className="size-3.5" />
+                        <span>{t3(lang, 'All accounts', 'Alle Konten', 'كل الحسابات')}</span>
+                      </button>
                     </div>
 
                     {(() => {
@@ -1541,8 +1538,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         (sum, stmt) => sum + (Number.parseFloat(stmt.total_out || '0') || 0),
                         0,
                       );
+
                       const rawAccountMoneyStmts = (moneySummary?.statements ?? []).filter((s) => {
-                        if (s.type !== 'bank') return false;
+                        if (s.type !== 'bank' || s.iban_mismatch) return false;
                         const sIban = cleanIban(s.iban || '');
                         return (
                           (sIban && sIban === selectedBankAccount.ibanClean) ||
@@ -1556,27 +1554,59 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         seenStmtKeys.add(key);
                         return true;
                       });
-                      const accRecords = periodRecords.filter(
-                        (r) => strVal((r.data as Record<string, JsonValue>).account_id) === selectedBankAccount.id,
-                      );
-                      const matchingBankDocs = bankDocs.filter((doc) => {
-                        const txt = `${doc.name || ''} ${doc.note || ''} ${doc.documentType || ''}`.toLowerCase();
-                        return txt.includes(selectedBankAccount.last4.toLowerCase());
+
+                      const accountRecordRows = records.filter((record) => {
+                        const data = record.data as Record<string, JsonValue>;
+                        return (
+                          strVal(data.account_id) === selectedBankAccount.id ||
+                          (selectedBankAccount.moneyAccountId &&
+                            strVal(data.money_account_id) === selectedBankAccount.moneyAccountId)
+                        );
                       });
+
+                      const monthSet = new Set<string>(
+                        accountMoneyStmts.map((stmt) => stmt.month).filter((m) => /^\d{4}-\d{2}$/.test(m)),
+                      );
+                      for (const record of accountRecordRows) {
+                        const month = strVal((record.data as Record<string, JsonValue>).period);
+                        if (/^\d{4}-\d{2}$/.test(month)) monthSet.add(month);
+                      }
+                      if (monthSet.size === 0) monthSet.add(periodKey);
+                      const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+
+                      // Deduplicate missing transactions globally by date + description + amount
+                      const rawMissingDocs = (moneySummary?.documents_needed || []).filter((tx) => {
+                        const txIban = cleanIban(tx.iban || '');
+                        if (txIban && selectedBankAccount.ibanClean) return txIban === selectedBankAccount.ibanClean;
+                        if (selectedBankAccount.moneyAccountId && tx.account_id) {
+                          return tx.account_id === selectedBankAccount.moneyAccountId;
+                        }
+                        return true;
+                      });
+                      const seenTxKeys = new Set<string>();
+                      const allMissingDocs = rawMissingDocs.filter((tx) => {
+                        const key = `${tx.date}|${cleanClientCounterparty(tx.description).toLowerCase()}|${tx.unexplained_amount}`;
+                        if (seenTxKeys.has(key)) return false;
+                        seenTxKeys.add(key);
+                        return true;
+                      });
+
+                      const allActionItemsForAccount = openActionRequestItems.filter(
+                        (it) => it.account_label.includes(selectedBankAccount.last4) || bankAccounts.length === 1,
+                      );
 
                       return (
                         <div className="space-y-4">
-                          {/* Live Account Value Summary from Money Tracking */}
+                          {/* Live Account Value Summary Card */}
                           {activeStmt && (
                             <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3.5 space-y-2">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                 <span className="font-bold text-slate-600">
-                                  {st.periodStmts.length > 1
-                                    ? t3(lang, `Monthly totals · ${st.periodStmts.length} statements`, `Monatssummen · ${st.periodStmts.length} Auszüge`, `إجمالي الشهر · ${st.periodStmts.length} كشوف`)
-                                    : t3(lang, 'Latest Statement Value', 'Aktueller Kontostand', 'قيمة الكشف الأخيرة')} · {activeStmt.month}
+                                  {t3(lang, 'Latest Statement Value', 'Aktueller Kontostand', 'قيمة الكشف الأخيرة')} ·{' '}
+                                  {formatMonthDisplay(activeStmt.month, locale)}
                                 </span>
                                 <span
-                                  className={`rounded-full px-2 py-0.5 font-bold ${
+                                  className={`rounded-full px-2.5 py-0.5 font-bold ${
                                     activeStmt.balance_status === 'verified'
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : activeStmt.balance_status === 'mismatch'
@@ -1588,7 +1618,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                     ? t3(lang, 'Balanced ✓', 'Abgestimmt ✓', 'متوازن ✓')
                                     : activeStmt.balance_status === 'mismatch'
                                       ? t3(lang, 'Check mismatch', 'Abweichung prüfen', 'يحتاج مراجعة')
-                                      : t3(lang, 'Pending', 'Ausstehend', 'قيد الانتظار')}
+                                      : t3(lang, 'Checking ...', 'Wird geprüft ...', 'قيد الفحص ...')}
                                 </span>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-2">
@@ -1610,9 +1640,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                 </div>
                                 <div className="text-left sm:text-right">
                                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                                    {st.periodStmts.length > 1
-                                      ? t3(lang, 'Latest Closing', 'Letzter Endsaldo', 'آخر رصيد إغلاق')
-                                      : t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
+                                    {t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
                                   </div>
                                   <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
                                     {formatMoneyLocale(Number.parseFloat(activeStmt.closing_balance || '0') || 0, activeStmt.currency || 'EUR')}
@@ -1622,179 +1650,686 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             </div>
                           )}
 
-                          {/* Unified Upload Button (Source Sheet: Camera / Gallery / File -> Auto-classify Statement or Receipt) */}
-                          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 flex flex-wrap items-center justify-between gap-3">
-                            <div className="space-y-1 min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-extrabold text-indigo-950">
-                                  {t3(lang, 'Upload statements & receipts', 'Kontoauszüge & Belege hochladen', 'رفع كشوف الحساب والإيصالات')}
-                                </span>
-                                {st.hasStatement ? (
-                                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                    {t3(lang, 'Statement ✓', 'Kontoauszug ✓', 'الكشف ✓')}
-                                  </span>
-                                ) : (
-                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                    {t3(lang, 'Statement missing', 'Kontoauszug fehlt', 'الكشف مفقود')}
-                                  </span>
-                                )}
-                                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                                  {t3(lang, 'Receipts:', 'Belege:', 'الإيصالات:')} {st.receipts}
-                                </span>
-                              </div>
-                              <p className="text-[11px] leading-relaxed text-slate-600">
+                          {/* ==================== DOCUMENTS BY MONTH (#konto) ==================== */}
+                          <div className="space-y-2.5">
+                            <div className="px-0.5">
+                              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                                {t3(lang, 'Documents by month', 'Unterlagen nach Monat', 'المستندات حسب الشهر')}
+                              </h3>
+                              <p className="text-[11px] text-slate-500">
                                 {t3(
                                   lang,
-                                  'Upload via Camera, Gallery, or File (PDF/CSV). Statements and receipts are classified automatically for you to confirm.',
-                                  'Per Kamera, Galerie oder Datei (PDF/CSV) hochladen. Kontoauszüge und Belege werden automatisch erkannt.',
-                                  'ارفع عبر الكاميرا أو المعرض أو ملف (PDF/CSV). يتم تصنيف كشوف الحساب والإيصالات تلقائياً.',
+                                  'Tap a month to see statement and receipts.',
+                                  'Tippen Sie auf einen Monat für Kontoauszug und Belege.',
+                                  'اضغط على الشهر لعرض الكشف والإيصالات.',
                                 )}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
+
+                            {months.map((month, mIdx) => {
+                              const isExpanded = expandedBankMonths[month] ?? (mIdx === 0);
+                              const activeTab = bankMonthTabs[month] || 'statement';
+                              const monthStatements = accountMoneyStmts.filter((stmt) => stmt.month === month);
+                              const monthRecords = accountRecordRows.filter(
+                                (record) => strVal((record.data as Record<string, JsonValue>).period) === month,
+                              );
+
+                              // Deduplicate receipts within the month
+                              const seenMonthReceiptKeys = new Set<string>();
+                              const monthReceipts = monthRecords.filter((record) => {
+                                const d = record.data as Record<string, JsonValue>;
+                                if (strVal(d.document_group) !== 'receipt') return false;
+                                const dedupKey = (strVal(d.file_id) || strVal(d.file_name)).trim().toLowerCase();
+                                if (dedupKey && seenMonthReceiptKeys.has(dedupKey)) return false;
+                                if (dedupKey) seenMonthReceiptKeys.add(dedupKey);
+                                return true;
+                              });
+
+                              const monthMissing = allMissingDocs.filter((tx) => tx.date.slice(0, 7) === month);
+                              const monthActionItems = allActionItemsForAccount.filter((it) => it.month === month);
+
+                              const isClosedMonth = monthRecords.some(
+                                (r) => Boolean((r.data as Record<string, JsonValue>).month_closed),
+                              );
+                              const isChecking = monthStatements.some(
+                                (s) => s.balance_status === 'pending' || s.status === 'Received',
+                              );
+                              const hasStmt = monthStatements.length > 0;
+                              const toCheckCount = monthActionItems.length;
+                              const missingCount = monthMissing.length;
+                              const monthDisplayName = formatMonthDisplay(month, locale);
+
+                              const openMonthUploadModal = () => {
+                                const [yy, mm] = month.split('-').map(Number);
+                                setPeriodDate(new Date(yy, mm - 1, 1));
                                 setTargetAccountId(selectedBankAccount.id);
                                 setScanPages([]);
                                 setScanFiles([]);
                                 setPendingDocs([]);
                                 setUploadError(null);
                                 setUploadStep('source');
-                              }}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs shrink-0"
-                            >
-                              <Upload className="size-4" />
-                              <span>{t3(lang, 'Upload', 'Hochladen', 'رفع')}</span>
-                            </button>
-                          </div>
+                              };
 
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                            <span>{monthYearLabel}</span>
-                          </div>
-
-                          {accRecords.length === 0 && matchingBankDocs.length === 0 && accountMoneyStmts.length === 0 ? (
-                            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center space-y-2">
-                              <p className="text-sm font-bold text-slate-700">
-                                {t3(
-                                  lang,
-                                  'No documents uploaded for this account yet',
-                                  'Noch keine Dokumente für dieses Konto hochgeladen',
-                                  'لم يتم رفع مستندات لهذا الحساب بعد',
-                                )}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                {t3(
-                                  lang,
-                                  'Use "Upload Bank Statement" or "Add Receipt / Bill" above to add documents to this account.',
-                                  'Nutzen Sie oben „Kontoauszug hochladen“ oder „Beleg / Rechnung hinzufügen“.',
-                                  'استخدم "رفع كشف الحساب" أو "إضافة إيصال / فاتورة" أعلاه لإضافة مستندات إلى هذا الحساب.',
-                                )}
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
-                              {accountMoneyStmts.map((stmt) => (
-                                <div key={`mt-${stmt.id}`} className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
-                                      <FileSpreadsheet className="size-4" />
-                                    </div>
-                                    <div className="min-w-0">
-                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{stmt.filename}</div>
-                                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500">
-                                        <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
-                                          {stmt.month}
-                                        </span>
-                                        <span>
-                                          {t3(lang, 'Open', 'Anfang', 'البداية')}: {formatMoneyLocale(Number.parseFloat(stmt.opening_balance || '0') || 0, stmt.currency || 'EUR')} →{' '}
-                                          {t3(lang, 'Close', 'Ende', 'النهاية')}: <strong>{formatMoneyLocale(Number.parseFloat(stmt.closing_balance || '0') || 0, stmt.currency || 'EUR')}</strong>
-                                        </span>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <span
-                                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                                      stmt.iban_mismatch
-                                        ? 'bg-rose-50 border border-rose-200 text-rose-800'
-                                        : stmt.balance_status === 'verified'
-                                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
-                                        : stmt.balance_status === 'mismatch'
-                                          ? 'bg-amber-50 border border-amber-200 text-amber-800'
-                                          : 'bg-slate-100 text-slate-700'
-                                    }`}
+                              return (
+                                <div
+                                  key={month}
+                                  className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs transition"
+                                >
+                                  {/* Collapsed Month Header */}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedBankMonths((prev) => ({ ...prev, [month]: !isExpanded }))
+                                    }
+                                    className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-slate-50/80 transition"
                                   >
-                                    {stmt.iban_mismatch
-                                      ? t3(lang, 'IBAN mismatch · excluded from totals', 'IBAN-Abweichung · nicht eingerechnet', 'اختلاف IBAN · مستبعد من الإجمالي')
-                                      : stmt.status}
-                                  </span>
-                                </div>
-                              ))}
-                              {accRecords
-                                .filter((rec, idx, arr) => {
-                                  const d = rec.data as Record<string, JsonValue>;
-                                  const group = strVal(d.document_group);
-                                  const fileName = strVal(d.file_name);
-                                  if (group === 'bank_statement' && accountMoneyStmts.some((s) => s.filename === fileName || s.month === strVal(d.period))) {
-                                    return false;
-                                  }
-                                  if (fileName && arr.findIndex((r) => strVal((r.data as Record<string, JsonValue>).file_name) === fileName) !== idx) {
-                                    return false;
-                                  }
-                                  return true;
-                                })
-                                .map((rec) => {
-                                const d = rec.data as Record<string, JsonValue>;
-                                const group = strVal(d.document_group);
-                                const isStatement = group === 'bank_statement';
-                                const fileName = strVal(d.file_name) || (isStatement ? 'Bank Statement' : 'Receipt');
-                                return (
-                                  <div key={rec.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition">
-                                    <div className="flex items-center gap-3 min-w-0">
-                                      <div className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${isStatement ? 'bg-indigo-50 text-indigo-700' : 'bg-sky-50 text-sky-700'}`}>
-                                        {isStatement ? <FileSpreadsheet className="size-4" /> : <Receipt className="size-4" />}
-                                      </div>
-                                      <div className="min-w-0">
-                                        <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{fileName}</div>
-                                        <div className="flex items-center gap-2 mt-0.5">
-                                          <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${isStatement ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700'}`}>
-                                            {isStatement
-                                              ? t3(lang, 'Bank Statement', 'Kontoauszug', 'كشف حساب')
-                                              : t3(lang, 'Receipt / Bill', 'Beleg / Rechnung', 'إيصال / فاتورة')}
-                                          </span>
-                                          <span className="text-[11px] text-slate-400">{monthYearLabel}</span>
-                                        </div>
-                                      </div>
-                                    </div>
-                                    <span className="shrink-0 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                                      {t3(lang, 'Synced ✓', 'Gespeichert ✓', 'تم الحفظ ✓')}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                              {matchingBankDocs
-                                .filter((doc, idx, arr) => {
-                                  if (accountMoneyStmts.some((s) => s.filename === doc.name)) return false;
-                                  if (accRecords.some((r) => strVal((r.data as Record<string, JsonValue>).file_name) === doc.name)) return false;
-                                  return arr.findIndex((d) => d.name === doc.name) === idx;
-                                })
-                                .map((doc) => (
-                                <div key={doc.id} className="p-3.5 flex items-center justify-between gap-3 bg-white">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
-                                      <FileText className="size-4" />
-                                    </div>
                                     <div className="min-w-0">
-                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">{doc.name}</div>
-                                      <div className="text-[11px] text-slate-500">{doc.documentType || monthYearLabel}</div>
+                                      <div className="text-sm font-extrabold text-slate-900">
+                                        {monthDisplayName}
+                                      </div>
+                                      <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                        <span
+                                          className={
+                                            hasStmt ? 'font-semibold text-emerald-700' : 'text-amber-700 font-medium'
+                                          }
+                                        >
+                                          {hasStmt
+                                            ? t3(lang, 'Statement ✓', 'Kontoauszug ✓', 'الكشف ✓')
+                                            : t3(lang, 'statement missing', 'Kontoauszug fehlt', 'الكشف مفقود')}
+                                        </span>
+                                        <span>·</span>
+                                        <span>
+                                          {t3(lang, 'Receipts:', 'Belege:', 'الإيصالات:')} {monthReceipts.length}
+                                        </span>
+                                      </div>
                                     </div>
-                                  </div>
-                                  <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                                    {doc.status || 'Synced'}
-                                  </span>
+
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {isClosedMonth ? (
+                                        <span className="rounded-full bg-slate-200 px-3 py-1 text-[11px] font-bold text-slate-700">
+                                          {t3(lang, 'Closed', 'Abgeschlossen', 'مغلق')}
+                                        </span>
+                                      ) : isChecking ? (
+                                        <span className="rounded-full bg-slate-100 border border-slate-200 px-3 py-1 text-[11px] font-bold text-slate-600">
+                                          {t3(lang, 'checking ...', 'wird geprüft ...', 'قيد الفحص ...')}
+                                        </span>
+                                      ) : !hasStmt ? (
+                                        <span className="rounded-full bg-amber-100 border border-amber-200 px-3 py-1 text-[11px] font-bold text-amber-900">
+                                          {t3(lang, 'statement missing', 'Auszug fehlt', 'الكشف مفقود')}
+                                        </span>
+                                      ) : toCheckCount > 0 ? (
+                                        <span className="rounded-full bg-amber-100 border border-amber-200 px-3 py-1 text-[11px] font-bold text-amber-900">
+                                          {t3(
+                                            lang,
+                                            `${toCheckCount} to check`,
+                                            `${toCheckCount} prüfen`,
+                                            `${toCheckCount} للمراجعة`,
+                                          )}
+                                        </span>
+                                      ) : missingCount > 0 ? (
+                                        <span className="rounded-full bg-rose-100 border border-rose-200 px-3 py-1 text-[11px] font-bold text-rose-800">
+                                          {t3(
+                                            lang,
+                                            `${missingCount} missing`,
+                                            `${missingCount} fehlend`,
+                                            `${missingCount} مفقود`,
+                                          )}
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-full bg-emerald-100 border border-emerald-200 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                                          {t3(lang, 'complete', 'vollständig', 'مكتمل')}
+                                        </span>
+                                      )}
+                                      <ChevronRight
+                                        className={`size-4 text-slate-400 transition-transform ${
+                                          isExpanded ? 'rotate-90' : ''
+                                        }`}
+                                      />
+                                    </div>
+                                  </button>
+
+                                  {/* Expanded Month Content */}
+                                  {isExpanded && (
+                                    <div className="border-t border-slate-200 bg-slate-50/50 p-4 space-y-3.5">
+                                      {isClosedMonth && (
+                                        <div className="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-xs text-slate-700">
+                                          {t3(
+                                            lang,
+                                            'This month is closed for accounting export. Please contact FinTax to agree on any additions.',
+                                            'Dieser Monat ist abgeschlossen. Bitte stimmen Sie Ergänzungen mit FinTax ab.',
+                                            'هذا الشهر مغلق. يرجى التواصل مع FinTax لأي إضافات.',
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {/* Receipt summary */}
+                                      <div className="rounded-2xl border border-indigo-100 bg-white p-3.5 shadow-2xs">
+                                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-900">
+                                          <span>{t3(lang, 'Receipt overview', 'Belegübersicht', 'نظرة عامة على الإيصالات')}</span>
+                                        </div>
+                                        <p className="text-xs text-slate-600 mt-1">
+                                          {t3(
+                                            lang,
+                                            `${monthReceipts.length} with receipt · ${missingCount} without receipt · ${toCheckCount} receipt(s) to check`,
+                                            `${monthReceipts.length} mit Beleg · ${missingCount} ohne Beleg · ${toCheckCount} Beleg(e) prüfen`,
+                                            `${monthReceipts.length} بإيصال · ${missingCount} بدون إيصال · ${toCheckCount} للمراجعة`,
+                                          )}
+                                        </p>
+                                      </div>
+
+                                      {/* List 1: "Please correct these receipts" */}
+                                      {monthActionItems.length > 0 && (
+                                        <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 space-y-2.5">
+                                          <div className="text-xs font-extrabold text-amber-950">
+                                            {t3(
+                                              lang,
+                                              'Please correct these receipts',
+                                              'Bitte korrigieren Sie diese Belege',
+                                              'يرجى تصحيح هذه الإيصالات',
+                                            )}
+                                          </div>
+                                          <div className="space-y-2">
+                                            {monthActionItems.map((act, idx) => {
+                                              const itemKey = `${act.recordId}:${act.transaction_id || act.statement_id || idx}`;
+                                              const isAnswerOpen = openAnswerKey === itemKey;
+                                              return (
+                                                <div
+                                                  key={itemKey}
+                                                  className="rounded-xl border border-amber-200 bg-white p-3 space-y-2.5"
+                                                >
+                                                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                                    <div className="min-w-0 flex-1">
+                                                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-900">
+                                                        <FileText className="size-3.5 text-amber-600 shrink-0" />
+                                                        <span className="truncate">
+                                                          {cleanClientCounterparty(act.clean_counterparty)}
+                                                        </span>
+                                                        <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                                          {t3(lang, 'requested by FinTax', 'von FinTax angefordert', 'مطلوب من FinTax')}
+                                                        </span>
+                                                      </div>
+                                                      <div className="text-[11px] text-amber-900 mt-0.5">
+                                                        {act.admin_note ||
+                                                          (act.amount && act.amount !== '0.00'
+                                                            ? t3(
+                                                                lang,
+                                                                `Amount differs or missing proof (${formatMoneyLocale(act.amount, act.currency)})`,
+                                                                `Betrag weicht ab oder Beleg fehlt (${formatMoneyLocale(act.amount, act.currency)})`,
+                                                                `المبلغ مختلف أو الإيصال مفقود (${formatMoneyLocale(act.amount, act.currency)})`,
+                                                              )
+                                                            : t3(lang, 'Proof required by tax office', 'Nachweis erforderlich', 'مطلوب إثبات'))}
+                                                      </div>
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                      {!isClosedMonth && (
+                                                        <button
+                                                          type="button"
+                                                          onClick={openMonthUploadModal}
+                                                          className="rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+                                                        >
+                                                          {t3(lang, 'Upload again', 'Erneut hochladen', 'إعادة الرفع')}
+                                                        </button>
+                                                      )}
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          setOpenAnswerKey(isAnswerOpen ? null : itemKey)
+                                                        }
+                                                        className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                                                      >
+                                                        {t3(lang, 'Answer', 'Antworten', 'إجابة')}
+                                                      </button>
+                                                    </div>
+                                                  </div>
+
+                                                  {isAnswerOpen && (
+                                                    <div className="border-t border-slate-100 pt-2.5 space-y-2">
+                                                      <div className="flex flex-wrap gap-1.5">
+                                                        <button
+                                                          type="button"
+                                                          disabled={answeringAction === itemKey}
+                                                          onClick={async () => {
+                                                            setAnsweringAction(itemKey);
+                                                            try {
+                                                              await answerMoneyActionRequest({
+                                                                record_id: act.recordId,
+                                                                transaction_id: act.transaction_id,
+                                                                statement_id: act.statement_id,
+                                                                answer: 'receipt_will_follow',
+                                                              });
+                                                              setOpenAnswerKey(null);
+                                                              notify(t3(lang, 'Saved: Receipt will follow.', 'Gespeichert: Beleg folgt.', 'تم الحفظ: الإيصال قادم.'));
+                                                              await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                            } catch (err) {
+                                                              setUploadError(err instanceof Error ? err.message : 'Failed to save answer.');
+                                                            } finally {
+                                                              setAnsweringAction(null);
+                                                            }
+                                                          }}
+                                                          className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+                                                        >
+                                                          {t3(lang, 'Receipt will follow', 'Beleg folgt', 'الإيصال قادم')}
+                                                        </button>
+                                                        <button
+                                                          type="button"
+                                                          disabled={answeringAction === itemKey}
+                                                          onClick={async () => {
+                                                            setAnsweringAction(itemKey);
+                                                            try {
+                                                              await answerMoneyActionRequest({
+                                                                record_id: act.recordId,
+                                                                transaction_id: act.transaction_id,
+                                                                statement_id: act.statement_id,
+                                                                answer: 'no_receipt_available',
+                                                              });
+                                                              setOpenAnswerKey(null);
+                                                              notify(t3(lang, 'Saved: No receipt available.', 'Gespeichert: Kein Beleg verfügbar.', 'تم الحفظ: لا يوجد إيصال.'));
+                                                              await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                            } catch (err) {
+                                                              setUploadError(err instanceof Error ? err.message : 'Failed to save answer.');
+                                                            } finally {
+                                                              setAnsweringAction(null);
+                                                            }
+                                                          }}
+                                                          className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-100"
+                                                        >
+                                                          {t3(lang, 'No receipt available', 'Kein Beleg verfügbar', 'لا يوجد إيصال')}
+                                                        </button>
+                                                      </div>
+                                                      <div className="flex items-center gap-1.5">
+                                                        <input
+                                                          type="text"
+                                                          value={actionAnswerDrafts[itemKey] || ''}
+                                                          onChange={(e) =>
+                                                            setActionAnswerDrafts((prev) => ({
+                                                              ...prev,
+                                                              [itemKey]: e.target.value,
+                                                            }))
+                                                          }
+                                                          placeholder={t3(
+                                                            lang,
+                                                            'Free comment (e.g. discount, partial payment)...',
+                                                            'Freier Kommentar (z. B. Skonto, Teilzahlung)...',
+                                                            'تعليق حر (مثل خصم أو دفعة جزئية)...',
+                                                          )}
+                                                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px]"
+                                                        />
+                                                        <button
+                                                          type="button"
+                                                          disabled={answeringAction === itemKey || !(actionAnswerDrafts[itemKey] || '').trim()}
+                                                          onClick={async () => {
+                                                            const comment = (actionAnswerDrafts[itemKey] || '').trim();
+                                                            if (!comment) return;
+                                                            setAnsweringAction(itemKey);
+                                                            try {
+                                                              await answerMoneyActionRequest({
+                                                                record_id: act.recordId,
+                                                                transaction_id: act.transaction_id,
+                                                                statement_id: act.statement_id,
+                                                                answer: 'comment',
+                                                                comment,
+                                                              });
+                                                              setOpenAnswerKey(null);
+                                                              notify(t3(lang, 'Comment sent to FinTax.', 'Kommentar gesendet.', 'تم إرسال التعليق.'));
+                                                              await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                            } catch (err) {
+                                                              setUploadError(err instanceof Error ? err.message : 'Failed to send comment.');
+                                                            } finally {
+                                                              setAnsweringAction(null);
+                                                            }
+                                                          }}
+                                                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:opacity-40"
+                                                        >
+                                                          {t3(lang, 'Send', 'Senden', 'إرسال')}
+                                                        </button>
+                                                      </div>
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {/* List 2: "Receipt missing for these transactions" — Single Upload Action */}
+                                      {monthMissing.length > 0 && (
+                                        <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-3.5 space-y-2.5">
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700">
+                                              {t3(
+                                                lang,
+                                                `Receipt missing for these transactions (${monthMissing.length})`,
+                                                `Beleg fehlt für diese Buchungen (${monthMissing.length})`,
+                                                `الإيصال مفقود لهذه العمليات (${monthMissing.length})`,
+                                              )}
+                                            </div>
+                                            {!isClosedMonth && (
+                                              <button
+                                                type="button"
+                                                onClick={openMonthUploadModal}
+                                                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-2xs"
+                                              >
+                                                <Upload className="size-3" />
+                                                <span>
+                                                  {t3(
+                                                    lang,
+                                                    `Upload missing receipts (${monthMissing.length})`,
+                                                    `Fehlende Belege hochladen (${monthMissing.length})`,
+                                                    `رفع الإيصالات المفقودة (${monthMissing.length})`,
+                                                  )}
+                                                </span>
+                                              </button>
+                                            )}
+                                          </div>
+
+                                          <div className="divide-y divide-rose-100 rounded-xl border border-rose-200/80 bg-white overflow-hidden">
+                                            {monthMissing.map((tx, idx) => {
+                                              const linkedAction = monthActionItems.find(
+                                                (a) => a.transaction_id === tx.transaction_id,
+                                              );
+                                              const txAnswerKey = `missing:${tx.transaction_id || idx}`;
+                                              const isTxAnswerOpen = openAnswerKey === txAnswerKey;
+                                              return (
+                                                <div
+                                                  key={`${tx.transaction_id || idx}-${tx.date}`}
+                                                  className="px-3 py-2.5 space-y-2"
+                                                >
+                                                  <div className="flex items-center justify-between gap-2.5">
+                                                    <div className="min-w-0 flex-1">
+                                                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-slate-900">
+                                                        <span>
+                                                          {formatShortDayMonth(tx.date)} · {cleanClientCounterparty(tx.description)}
+                                                        </span>
+                                                        {linkedAction && (
+                                                          <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                                            {t3(lang, 'requested by FinTax', 'von FinTax angefordert', 'مطلوب من FinTax')}
+                                                          </span>
+                                                        )}
+                                                      </div>
+                                                      <div className="text-[11px] font-mono font-bold text-rose-700 mt-0.5">
+                                                        −{formatMoneyLocale(tx.unexplained_amount, tx.currency || 'EUR')}
+                                                      </div>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                      {linkedAction && (
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            setOpenAnswerKey(isTxAnswerOpen ? null : txAnswerKey)
+                                                          }
+                                                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                                                        >
+                                                          {t3(lang, 'Answer', 'Antworten', 'إجابة')}
+                                                        </button>
+                                                      )}
+                                                      <span className="flex size-6 items-center justify-center rounded-full bg-rose-100 text-rose-700 text-[11px] font-extrabold">
+                                                        !
+                                                      </span>
+                                                    </div>
+                                                  </div>
+
+                                                  {isTxAnswerOpen && linkedAction && (
+                                                    <div className="border-t border-slate-100 pt-2 flex flex-wrap items-center gap-1.5">
+                                                      <button
+                                                        type="button"
+                                                        disabled={answeringAction === txAnswerKey}
+                                                        onClick={async () => {
+                                                          setAnsweringAction(txAnswerKey);
+                                                          try {
+                                                            await answerMoneyActionRequest({
+                                                              record_id: linkedAction.recordId,
+                                                              transaction_id: linkedAction.transaction_id,
+                                                              answer: 'receipt_will_follow',
+                                                            });
+                                                            setOpenAnswerKey(null);
+                                                            notify(t3(lang, 'Saved: Receipt will follow.', 'Gespeichert: Beleg folgt.', 'تم الحفظ.'));
+                                                            await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                          } finally {
+                                                            setAnsweringAction(null);
+                                                          }
+                                                        }}
+                                                        className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950"
+                                                      >
+                                                        {t3(lang, 'Receipt will follow', 'Beleg folgt', 'الإيصال قادم')}
+                                                      </button>
+                                                      <button
+                                                        type="button"
+                                                        disabled={answeringAction === txAnswerKey}
+                                                        onClick={async () => {
+                                                          setAnsweringAction(txAnswerKey);
+                                                          try {
+                                                            await answerMoneyActionRequest({
+                                                              record_id: linkedAction.recordId,
+                                                              transaction_id: linkedAction.transaction_id,
+                                                              answer: 'no_receipt_available',
+                                                            });
+                                                            setOpenAnswerKey(null);
+                                                            notify(t3(lang, 'Saved: No receipt available.', 'Gespeichert: Kein Beleg verfügbar.', 'تم الحفظ.'));
+                                                            await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+                                                          } finally {
+                                                            setAnsweringAction(null);
+                                                          }
+                                                        }}
+                                                        className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-800"
+                                                      >
+                                                        {t3(lang, 'No receipt available', 'Kein Beleg verfügbar', 'لا يوجد إيصال')}
+                                                      </button>
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {/* 2-Tab Segmented Switcher: Statement | Receipts (X) */}
+                                      <div className="grid grid-cols-2 rounded-xl bg-slate-200/80 p-1">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setBankMonthTabs((prev) => ({ ...prev, [month]: 'statement' }))
+                                          }
+                                          className={`rounded-lg py-2 text-xs font-extrabold transition ${
+                                            activeTab === 'statement'
+                                              ? 'bg-white text-slate-900 shadow-2xs'
+                                              : 'text-slate-600 hover:text-slate-900'
+                                          }`}
+                                        >
+                                          {t3(lang, 'Statement', 'Kontoauszug', 'كشف الحساب')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setBankMonthTabs((prev) => ({ ...prev, [month]: 'receipts' }))
+                                          }
+                                          className={`rounded-lg py-2 text-xs font-extrabold transition ${
+                                            activeTab === 'receipts'
+                                              ? 'bg-white text-slate-900 shadow-2xs'
+                                              : 'text-slate-600 hover:text-slate-900'
+                                          }`}
+                                        >
+                                          {t3(
+                                            lang,
+                                            `Receipts (${monthReceipts.length})`,
+                                            `Belege (${monthReceipts.length})`,
+                                            `الإيصالات (${monthReceipts.length})`,
+                                          )}
+                                        </button>
+                                      </div>
+
+                                      {/* TAB 1: STATEMENT */}
+                                      {activeTab === 'statement' && (
+                                        <div className="space-y-2">
+                                          {monthStatements.length > 0 ? (
+                                            monthStatements.map((stmt) => (
+                                              <div
+                                                key={stmt.id}
+                                                className="rounded-2xl border border-slate-200 bg-white p-3.5 flex items-center justify-between gap-3"
+                                              >
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                  <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
+                                                    <FileSpreadsheet className="size-4" />
+                                                  </div>
+                                                  <div className="min-w-0">
+                                                    <div className="truncate text-xs sm:text-sm font-bold text-slate-900">
+                                                      {stmt.filename}
+                                                    </div>
+                                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                                      {t3(lang, 'Open', 'Anfang', 'البداية')}:{' '}
+                                                      {formatMoneyLocale(Number.parseFloat(stmt.opening_balance || '0') || 0, stmt.currency || 'EUR')}{' '}
+                                                      · {t3(lang, 'Close', 'Ende', 'النهاية')}:{' '}
+                                                      <strong className="text-slate-800">
+                                                        {formatMoneyLocale(Number.parseFloat(stmt.closing_balance || '0') || 0, stmt.currency || 'EUR')}
+                                                      </strong>
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                                <span
+                                                  className={`shrink-0 flex size-7 items-center justify-center rounded-full text-xs font-extrabold ${
+                                                    stmt.balance_status === 'verified'
+                                                      ? 'bg-emerald-100 text-emerald-700'
+                                                      : 'bg-amber-100 text-amber-800'
+                                                  }`}
+                                                  title={stmt.status}
+                                                >
+                                                  {stmt.balance_status === 'verified' ? '✓' : '!'}
+                                                </span>
+                                              </div>
+                                            ))
+                                          ) : (
+                                            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
+                                              {t3(
+                                                lang,
+                                                `No bank statement uploaded for ${monthDisplayName} yet.`,
+                                                `Für ${monthDisplayName} wurde noch kein Kontoauszug hochgeladen.`,
+                                                `لم يتم رفع كشف حساب لشهر ${monthDisplayName} بعد.`,
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {/* TAB 2: RECEIPTS (X) */}
+                                      {activeTab === 'receipts' && (
+                                        <div className="space-y-2">
+                                          {monthReceipts.length > 0 ? (
+                                            monthReceipts.map((record) => {
+                                              const d = record.data as Record<string, JsonValue>;
+                                              const fname = strVal(d.file_name) || 'Receipt';
+                                              const isPayslip = Boolean(d.payslip_from_fintax) || /lohnabrechnung|payslip/i.test(fname);
+                                              const isConfirmed = Boolean(d.confirmed_by_fintax);
+                                              const isFlagged = monthActionItems.some((a) =>
+                                                fname.toLowerCase().includes(a.clean_counterparty.toLowerCase()),
+                                              );
+                                              return (
+                                                <div
+                                                  key={record.id}
+                                                  className={`rounded-2xl border p-3 flex items-center justify-between gap-3 ${
+                                                    isFlagged
+                                                      ? 'border-amber-300 bg-amber-50/70'
+                                                      : isConfirmed
+                                                        ? 'border-slate-200 bg-slate-100/70'
+                                                        : 'border-slate-200 bg-white'
+                                                  }`}
+                                                >
+                                                  <div className="flex items-center gap-3 min-w-0">
+                                                    <div
+                                                      className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
+                                                        isFlagged
+                                                          ? 'bg-amber-100 text-amber-800'
+                                                          : isConfirmed
+                                                            ? 'bg-slate-200 text-slate-600'
+                                                            : 'bg-sky-50 text-sky-700'
+                                                      }`}
+                                                    >
+                                                      <Receipt className="size-4" />
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                                        {fname}
+                                                      </div>
+                                                      <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                                        <span>{monthDisplayName}</span>
+                                                        {isPayslip && (
+                                                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                                            {t3(lang, 'payslip from FinTax', 'Lohnabrechnung von FinTax', 'قسيمة راتب من FinTax')}
+                                                          </span>
+                                                        )}
+                                                        {isConfirmed && (
+                                                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                                                            {t3(lang, 'confirmed by FinTax', 'von FinTax bestätigt', 'مؤكد من FinTax')}
+                                                          </span>
+                                                        )}
+                                                      </div>
+                                                    </div>
+                                                  </div>
+                                                  <span
+                                                    className={`shrink-0 flex size-7 items-center justify-center rounded-full text-xs font-extrabold ${
+                                                      isFlagged
+                                                        ? 'bg-amber-200 text-amber-900'
+                                                        : isConfirmed
+                                                          ? 'bg-slate-200 text-slate-600'
+                                                          : 'bg-emerald-100 text-emerald-700'
+                                                    }`}
+                                                  >
+                                                    {isFlagged ? '!' : '✓'}
+                                                  </span>
+                                                </div>
+                                              );
+                                            })
+                                          ) : (
+                                            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
+                                              {t3(
+                                                lang,
+                                                `No receipts uploaded for ${monthDisplayName} yet.`,
+                                                `Für ${monthDisplayName} wurden noch keine Belege hochgeladen.`,
+                                                `لم يتم رفع إيصالات لشهر ${monthDisplayName} بعد.`,
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+
+                                      {/* Single Month Upload Button */}
+                                      {!isClosedMonth && (
+                                        <button
+                                          type="button"
+                                          onClick={openMonthUploadModal}
+                                          className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 py-2.5 text-xs font-extrabold text-white shadow-2xs transition flex items-center justify-center gap-1.5"
+                                        >
+                                          <Upload className="size-3.5" />
+                                          <span>
+                                            {t3(
+                                              lang,
+                                              `Upload for ${monthDisplayName}`,
+                                              `Für ${monthDisplayName} hochladen`,
+                                              `رفع مستندات ${monthDisplayName}`,
+                                            )}
+                                          </span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
-                              ))}
-                            </div>
-                          )}
+                              );
+                            })}
+                          </div>
+
+                          {/* Footer Hint */}
+                          <p className="text-xs text-slate-400 flex items-center gap-1.5 pt-1">
+                            <Lock className="size-3.5 shrink-0" />
+                            <span>
+                              {t3(
+                                lang,
+                                'Change or delete an account? FinTax does that – just let us know.',
+                                'Konto ändern oder löschen? FinTax übernimmt das – geben Sie uns einfach Bescheid.',
+                                'لتغيير أو حذف حساب، تتولى FinTax ذلك – فقط أخبرنا.',
+                              )}
+                            </span>
+                          </p>
                         </div>
                       );
                     })()}
@@ -1991,10 +2526,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
               </div>
             )}
 
-            {/* ==================== ROUTE: #kasse ==================== */}
+            {/* ==================== ROUTE: #kasse (UNCHANGED) ==================== */}
             {route === 'kasse' && (
               <div className="space-y-4">
-                {/* Persistent Mode Selector */}
                 <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="block text-sm font-extrabold text-slate-900">
@@ -2046,7 +2580,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   </p>
                 </div>
 
-                {/* Mode-Specific Block */}
                 {(() => {
                   const savedModeRec = records.find((r) => r.record_type === 'cash_settings');
                   const savedModeVal = savedModeRec ? strVal((savedModeRec.data as Record<string, JsonValue>).cash_mode) : '';
@@ -2058,6 +2591,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   }
                   return null;
                 })()}
+
                 {cashMode === 'app' && (() => {
                   const isCashMonthSent = cashPeriodRecords.some(
                     (r) => strVal((r.data as Record<string, JsonValue>).document_group) === 'cash_month_submitted',
@@ -2074,7 +2608,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         )}
                       </div>
                     )}
-                    {/* 3-Card Cash Summary */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-2 rounded-2xl bg-slate-50 border border-slate-200/80 p-3">
                       <div>
                         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -2102,7 +2635,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       </div>
                     </div>
 
-                    {/* Clear 2-Button Toggle: Received vs Paid Out */}
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -2309,7 +2841,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   </div>
                 )}
 
-                {/* Cash Receipts Row (Always visible in all 3 modes) */}
                 <label className="cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between gap-3 shadow-2xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -2346,7 +2877,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   />
                 </label>
 
-                {/* Additional Z Report Row (shown in app and paper modes) */}
                 {(cashMode === 'app' || cashMode === 'paper') && (
                   <label className="cursor-pointer rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 p-4 flex items-center justify-between gap-3 shadow-2xs">
                     <div className="flex items-center gap-3 min-w-0">
@@ -2385,7 +2915,6 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   </label>
                 )}
 
-                {/* Visible Uploaded Cash Documents & Entries List */}
                 {(() => {
                   const seenCashFileIds = new Set(
                     cashPeriodRecords
@@ -2673,7 +3202,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             <StatementUploadWizard
               clientFolder={props.clientKey?.trim() || ''}
               stmtType={statementUpload.type}
-              defaultMonth={periodKey}
+              defaultMonth={statementUpload.month || periodKey}
               initialAccountId={statementUpload.accountId}
               initialIban={statementUpload.iban}
               initialBankName={statementUpload.bankName}
