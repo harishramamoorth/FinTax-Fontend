@@ -29,6 +29,7 @@ import type { MonthlyPeriod } from '../../shared/storage/models';
 import type { ClientProfile } from '../domain/clientProfile';
 import { t3 } from '../clientPageUtils';
 import { usePortalLanguage } from '../../shared/portalLanguage';
+import type { ClientAreaRecord } from '../api/clientAreaApi';
 const ClientMonthlyDashboard = dynamic(() => import('../components/ClientMonthlyDashboard'), { ssr: false });
 const ClientUploadInterface = dynamic(() => import('../components/ClientUploadInterface'), { ssr: false });
 import type { UploadAreaId } from '../components/portal/types';
@@ -125,6 +126,10 @@ interface ClientDashboardPageProps {
   onToggleTheme?: () => void;
   onLanguageChange?: (lang: 'en' | 'de' | 'ar') => void;
   onOpenHelp?: () => void;
+  correspondenceRecords?: ClientAreaRecord[];
+  bookkeepingRecords?: ClientAreaRecord[];
+  liveMessagesLoading?: boolean;
+  liveMessagesError?: string;
 }
 
 export default function ClientDashboardPage({
@@ -148,6 +153,10 @@ export default function ClientDashboardPage({
   onToggleTheme,
   onLanguageChange,
   onOpenHelp,
+  correspondenceRecords = [],
+  bookkeepingRecords = [],
+  liveMessagesLoading = false,
+  liveMessagesError = '',
 }: ClientDashboardPageProps) {
   const session = typeof window !== 'undefined' ? readDemoSession() : null;
   const resolvedClientFolder = useMemo(() => {
@@ -847,6 +856,16 @@ export default function ClientDashboardPage({
             clientKey={resolvedClientFolder}
             companyName={clientCompanyName}
             onRefresh={portalSync.refresh}
+            correspondenceRecords={correspondenceRecords}
+            bookkeepingRecords={bookkeepingRecords}
+            liveMessagesLoading={liveMessagesLoading}
+            liveMessagesError={liveMessagesError}
+            onOpenBookkeeping={() => {
+              setPortalArea('fibu');
+              setPortalSubAction(null);
+              setDashboardView('areas');
+              handleTabChange('months');
+            }}
           />
         </motion.div>
       )}

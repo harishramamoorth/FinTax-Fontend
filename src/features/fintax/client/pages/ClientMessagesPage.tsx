@@ -7,6 +7,7 @@ import {
   BellRing,
   CheckCircle2,
   ChevronRight,
+  FileUp,
   Inbox,
   MessageSquarePlus,
   MessageSquareText,
@@ -21,6 +22,7 @@ import { PORTAL_ITEM_TYPES } from '../domain/itemTypes';
 import { ItemThread } from '../components/portal/shared/ItemThread';
 import { StatusBadge } from '../components/portal/shared/StatusBadge';
 import ClientMessageComposer from '../components/portal/shared/ClientMessageComposer';
+import type { ClientAreaRecord, JsonValue } from '../api/clientAreaApi';
 
 interface ClientMessagesPageProps {
   lang: PortalLanguage;
@@ -31,9 +33,36 @@ interface ClientMessagesPageProps {
   clientKey: string;
   companyName: string;
   focusItemId?: string | null;
+  correspondenceRecords: ClientAreaRecord[];
+  bookkeepingRecords: ClientAreaRecord[];
+  liveMessagesLoading: boolean;
+  liveMessagesError: string;
+  onOpenBookkeeping: () => void;
 }
 
 type InboxFilter = 'all' | 'action' | 'open' | 'done';
+
+function isDataObject(value: unknown): value is Record<string, JsonValue> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function dataText(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+
+function requestItems(record: ClientAreaRecord): Record<string, JsonValue>[] {
+  const items = record.data.items;
+  return Array.isArray(items)
+    ? items.filter((item): item is Record<string, JsonValue> => isDataObject(item) && item.resolved !== true)
+    : [];
+}
+
+function formatRecordDate(value: string): string {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : value;
+}
 
 export default function ClientMessagesPage({
   lang,
@@ -44,6 +73,11 @@ export default function ClientMessagesPage({
   clientKey,
   companyName,
   focusItemId,
+  correspondenceRecords,
+  bookkeepingRecords,
+  liveMessagesLoading,
+  liveMessagesError,
+  onOpenBookkeeping,
 }: ClientMessagesPageProps) {
   const [filter, setFilter] = useState<InboxFilter>('all');
   const [search, setSearch] = useState('');
@@ -65,6 +99,61 @@ export default function ClientMessagesPage({
     () => queries.filter((q) => !q.answered),
     [queries],
   );
+  const liveCorrespondence = useMemo(
+    () => correspondenceRecords
+      .filter((record) => ['correspondence', 'letter'].includes(record.record_type))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    [correspondenceRecords],
+  );
+  const liveActionRequests = useMemo(
+    () => bookkeepingRecords
+      .filter((record) => record.record_type === 'action_request')
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    [bookkeepingRecords],
+  );
+  const activeLiveRequestCount = liveActionRequests.filter((record) => (
+    record.status === 'needs_information' && requestItems(record).length > 0
+  )).length;
+  const activeLiveQueryCount = liveCorrespondence.filter((record) => (
+    record.status === 'needs_information'
+  )).length;
+
+  const visibleLiveCorrespondence = liveCorrespondence.filter((record) => {
+    const isDone = ['done', 'approved', 'rejected'].includes(record.status);
+    if (filter === 'action' && record.status !== 'needs_information') return false;
+    if (filter === 'open' && isDone) return false;
+    if (filter === 'done' && !isDone) return false;
+    const term = search.trim().toLowerCase();
+    if (!term) return true;
+    const data = record.data;
+    return [
+      record.id,
+      dataText(data.subject),
+      dataText(data.notes),
+      dataText(data.query_text),
+      dataText(data.fintax_reply),
+      dataText(data.staff_reply),
+    ].some((value) => value.toLowerCase().includes(term));
+  });
+  const visibleLiveActionRequests = liveActionRequests.filter((record) => {
+    const unresolvedItems = requestItems(record);
+    const isOpen = record.status === 'needs_information' && unresolvedItems.length > 0;
+    if (filter === 'action' && !isOpen) return false;
+    if (filter === 'open' && !isOpen) return false;
+    if (filter === 'done' && isOpen) return false;
+    const term = search.trim().toLowerCase();
+    if (!term) return true;
+    const data = record.data;
+    const itemText = unresolvedItems.map((item) => [
+      dataText(item.clean_counterparty),
+      dataText(item.account_label),
+      dataText(item.date),
+      dataText(item.amount),
+    ].join(' ')).join(' ');
+    return `${record.id} ${dataText(data.message)} ${dataText(data.admin_note)} ${itemText}`
+      .toLowerCase()
+      .includes(term);
+  });
 
   // Sort items: Open Rückfrage first -> In Bearbeitung -> Neu -> Erledigt
   const sortedItems = useMemo(() => {
@@ -105,12 +194,17 @@ export default function ClientMessagesPage({
 
   const counts = useMemo(
     () => ({
-      all: items.length,
-      action: items.filter((i) => i.status === 'Rückfrage').length,
-      open: items.filter((i) => i.status !== 'Erledigt').length,
-      done: items.filter((i) => i.status === 'Erledigt').length,
+      all: items.length + queries.length + liveCorrespondence.length + liveActionRequests.length,
+      action: items.filter((i) => i.status === 'Rückfrage').length + activeLiveQueryCount + activeLiveRequestCount,
+      open: items.filter((i) => i.status !== 'Erledigt').length
+        + liveCorrespondence.filter((record) => !['done', 'approved', 'rejected'].includes(record.status)).length
+        + activeLiveRequestCount
+        + unansweredQueries.length,
+      done: items.filter((i) => i.status === 'Erledigt').length
+        + liveCorrespondence.filter((record) => ['done', 'approved', 'rejected'].includes(record.status)).length
+        + liveActionRequests.filter((record) => requestItems(record).length === 0).length,
     }),
-    [items],
+    [items, queries, liveCorrespondence, liveActionRequests, activeLiveQueryCount, activeLiveRequestCount],
   );
 
   const handleQuickQueryReply = (queryId: string) => {
@@ -245,6 +339,156 @@ export default function ClientMessagesPage({
         </div>
       </header>
 
+      {liveMessagesError && (
+        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+          {t3(lang, 'Messages could not be refreshed:', 'Nachrichten konnten nicht aktualisiert werden:', 'تعذر تحديث الرسائل:')} {liveMessagesError}
+        </div>
+      )}
+      {liveMessagesLoading && correspondenceRecords.length === 0 && bookkeepingRecords.length === 0 && (
+        <div role="status" className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
+          {t3(lang, 'Loading messages and requests…', 'Nachrichten und Anfragen werden geladen…', 'جارٍ تحميل الرسائل والطلبات…')}
+        </div>
+      )}
+
+      {(visibleLiveCorrespondence.length > 0 || visibleLiveActionRequests.length > 0) && (
+        <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="m-0 flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                <MessageSquareText className="size-4 text-teal-700" />
+                {t3(lang, 'Live messages and requests', 'Aktuelle Nachrichten und Anfragen', 'الرسائل والطلبات المباشرة')}
+              </h2>
+              <p className="m-0 mt-1 text-[11px] text-slate-500">
+                {t3(lang, 'Updates from your FinTax team appear here automatically.', 'Nachrichten Ihres FinTax-Teams erscheinen hier automatisch.', 'تظهر تحديثات فريق FinTax هنا تلقائيًا.')}
+              </p>
+            </div>
+            {activeLiveQueryCount + activeLiveRequestCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-bold text-rose-800">
+                <BellRing className="size-3.5" />
+                {activeLiveQueryCount + activeLiveRequestCount} {t3(lang, 'need your attention', 'benötigen Ihre Aufmerksamkeit', 'تحتاج إلى انتباهك')}
+              </span>
+            )}
+          </div>
+
+          <div className="divide-y divide-slate-100">
+            {visibleLiveCorrespondence.map((record) => {
+              const data = record.data;
+              const subject = dataText(data.subject) || t3(lang, 'Message to FinTax', 'Nachricht an FinTax', 'رسالة إلى FinTax');
+              const clientMessage = dataText(data.notes) || dataText(data.note);
+              const adminQuestion = dataText(data.query_text) || dataText(data.query);
+              const adminReply = dataText(data.fintax_reply) || dataText(data.staff_reply);
+              const statusLabel = record.status === 'needs_information'
+                ? t3(lang, 'Action needed', 'Aktion erforderlich', 'مطلوب إجراء')
+                : ['done', 'approved'].includes(record.status)
+                  ? t3(lang, 'Completed', 'Abgeschlossen', 'مكتمل')
+                  : t3(lang, 'Sent to FinTax', 'An FinTax gesendet', 'أُرسلت إلى FinTax');
+              const fileNames = Array.isArray(data.file_names)
+                ? data.file_names.map(dataText).filter(Boolean)
+                : [];
+              return (
+                <article key={record.id} className="space-y-3 p-4 sm:p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="m-0 break-words text-sm font-extrabold text-slate-900">{subject}</h3>
+                      <p className="m-0 mt-1 text-[11px] text-slate-500">{formatRecordDate(record.created_at)}</p>
+                    </div>
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                      record.status === 'needs_information'
+                        ? 'bg-rose-100 text-rose-800'
+                        : ['done', 'approved'].includes(record.status)
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-700'
+                    }`}>
+                      {statusLabel}
+                    </span>
+                  </div>
+                  {clientMessage && (
+                    <div className="rounded-xl bg-slate-50 px-3.5 py-3">
+                      <p className="m-0 mb-1 text-[10px] font-extrabold uppercase tracking-wide text-slate-500">
+                        {t3(lang, 'Your message', 'Ihre Nachricht', 'رسالتك')}
+                      </p>
+                      <p className="m-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-800">{clientMessage}</p>
+                    </div>
+                  )}
+                  {adminQuestion && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3">
+                      <p className="m-0 mb-1 text-[10px] font-extrabold uppercase tracking-wide text-amber-800">
+                        {t3(lang, 'Message from FinTax', 'Nachricht von FinTax', 'رسالة من FinTax')}
+                      </p>
+                      <p className="m-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-amber-950">{adminQuestion}</p>
+                    </div>
+                  )}
+                  {adminReply && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3">
+                      <p className="m-0 mb-1 text-[10px] font-extrabold uppercase tracking-wide text-emerald-800">
+                        {t3(lang, 'FinTax reply', 'Antwort von FinTax', 'رد FinTax')}
+                      </p>
+                      <p className="m-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-emerald-950">{adminReply}</p>
+                    </div>
+                  )}
+                  {fileNames.length > 0 && (
+                    <p className="m-0 text-[11px] text-slate-500">
+                      {t3(lang, 'Attachments:', 'Anhänge:', 'المرفقات:')} {fileNames.join(', ')}
+                    </p>
+                  )}
+                </article>
+              );
+            })}
+
+            {visibleLiveActionRequests.map((record) => {
+              const unresolvedItems = requestItems(record);
+              const isOpen = record.status === 'needs_information' && unresolvedItems.length > 0;
+              const message = dataText(record.data.message) || dataText(record.data.admin_note);
+              return (
+                <article key={record.id} className="space-y-3 p-4 sm:p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="m-0 text-sm font-extrabold text-slate-900">
+                        {t3(lang, 'Receipt or document requested', 'Beleg oder Dokument angefordert', 'مطلوب إيصال أو مستند')}
+                      </h3>
+                      <p className="m-0 mt-1 text-[11px] text-slate-500">{formatRecordDate(record.updated_at)}</p>
+                    </div>
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${isOpen ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {isOpen
+                        ? t3(lang, 'Upload needed', 'Upload erforderlich', 'الرفع مطلوب')
+                        : t3(lang, 'Responded', 'Beantwortet', 'تم الرد')}
+                    </span>
+                  </div>
+                  {message && <p className="m-0 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700">{message}</p>}
+                  {unresolvedItems.length > 0 && (
+                    <ul className="m-0 list-none space-y-1.5 p-0">
+                      {unresolvedItems.map((item, index) => {
+                        const details = [
+                          dataText(item.date),
+                          dataText(item.clean_counterparty) || t3(lang, 'Missing document', 'Fehlender Beleg', 'مستند مفقود'),
+                          dataText(item.account_label),
+                          [dataText(item.amount), dataText(item.currency) || 'EUR'].filter(Boolean).join(' '),
+                        ].filter(Boolean);
+                        return (
+                          <li key={`${record.id}-${dataText(item.transaction_id) || dataText(item.statement_id) || index}`} className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                            {details.join(' · ')}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {isOpen && (
+                    <button
+                      type="button"
+                      onClick={onOpenBookkeeping}
+                      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-teal-700 px-3.5 text-xs font-bold text-white transition hover:bg-teal-800"
+                    >
+                      <FileUp className="size-4" />
+                      {t3(lang, 'Open Bookkeeping to upload', 'Buchhaltung öffnen und hochladen', 'افتح المحاسبة للرفع')}
+                    </button>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* DIRECT ADVISOR QUICK-ASK BANNER (When Admin sends a direct question) */}
       {queries.length > 0 && (
         <section className="rounded-3xl border border-rose-200 bg-rose-50/60 p-4 sm:p-5 space-y-3">
@@ -322,7 +566,7 @@ export default function ClientMessagesPage({
       )}
 
       {/* RESPONSIVE SPLIT-PANE INBOX (Left Thread List / Right Active Conversation) */}
-      {sortedItems.length === 0 ? (
+      {sortedItems.length === 0 ? visibleLiveCorrespondence.length === 0 && visibleLiveActionRequests.length === 0 && queries.length === 0 ? (
         <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center space-y-2 shadow-2xs">
           <Inbox className="mx-auto size-8 text-slate-400" />
           <div className="text-sm font-bold text-slate-800">
@@ -342,7 +586,7 @@ export default function ClientMessagesPage({
             )}
           </p>
         </div>
-      ) : (
+      ) : null : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
           {/* LEFT 5 COLUMNS: CONVERSATION LIST (Hidden on mobile when a thread is open) */}
           <div

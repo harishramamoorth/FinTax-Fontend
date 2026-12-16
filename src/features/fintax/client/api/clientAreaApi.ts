@@ -72,7 +72,7 @@ export function getClientAreaRecords(
   area: ClientPortalAreaKey,
   signal?: AbortSignal,
 ): Promise<ClientAreaRecord[]> {
-  return request<ClientAreaRecord[]>(`${area}/records`, { method: 'GET', signal });
+  return request<ClientAreaRecord[]>(`${area}/records`, { method: 'GET', signal, cache: 'no-store' });
 }
 
 export function createClientAreaRecord(

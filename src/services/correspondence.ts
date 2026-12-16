@@ -64,6 +64,44 @@ export async function fetchAdminCorrespondenceWorkspace(): Promise<AdminCorrespo
   return { records: body.records, clients: body.clients };
 }
 
+export async function createAdminCorrespondenceMessage(
+  clientFolder: string,
+  subject: string,
+  message: string,
+  sender: string,
+): Promise<{ id: string }> {
+  const sentAt = new Date().toISOString();
+  const response = await fetchWithBackendFallback(
+    '/api/client/areas/staff/post/records',
+    {
+      method: 'POST',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        client_folder: clientFolder,
+        record_type: 'correspondence',
+        status: 'needs_information',
+        data: {
+          subject,
+          sender,
+          requested_action: 'reply',
+          message_type: 'admin_message',
+          query_text: message,
+          history: [{ at: sentAt, note: `Message sent to client: ${message}` }],
+        },
+      }),
+    },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: 'Could not send message to the client.' }));
+    throw new Error(error.detail || 'Could not send message to the client.');
+  }
+  const body = await response.json() as { id?: unknown };
+  if (typeof body.id !== 'string' || !body.id) {
+    throw new Error('The message was sent, but the server returned an invalid correspondence record.');
+  }
+  return { id: body.id };
+}
+
 export async function updateAdminCorrespondenceRecord(
   recordId: string,
   status: AdminCorrespondenceStatus,

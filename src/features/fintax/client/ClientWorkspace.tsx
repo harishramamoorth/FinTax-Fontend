@@ -9,6 +9,7 @@ import {
   ShieldCheck, Moon, Sun, Upload, UploadCloud, UserRound, Wallet, X, Settings,
 } from 'lucide-react';
 import { usePortalSync } from './api/portalSync';
+import { useClientAreaRecords } from './api/clientAreaQueries';
 import { Badge, Button } from '@/components/ui/primitives';
 import { useLocation, useNavigate } from '@/lib/navigation';
 import {
@@ -494,9 +495,28 @@ export default function ClientWorkspace({
     contactName: activeClient.name || '',
     kd: 0,
   });
+  const correspondenceRecordsQuery = useClientAreaRecords('post', Boolean(normalizedClientKey), normalizedClientKey);
+  const bookkeepingRecordsQuery = useClientAreaRecords('fibu', Boolean(normalizedClientKey), normalizedClientKey);
+  const correspondenceRecords = correspondenceRecordsQuery.data || [];
+  const bookkeepingRecords = bookkeepingRecordsQuery.data || [];
+  const openAdminMessageCount = correspondenceRecords.filter((record) => (
+    record.status === 'needs_information'
+  )).length;
+  const openReceiptRequestCount = bookkeepingRecords.filter((record) => {
+    if (record.record_type !== 'action_request' || record.status !== 'needs_information') return false;
+    const items = record.data.items;
+    return Array.isArray(items) && items.some((item) => (
+      Boolean(item)
+      && typeof item === 'object'
+      && !Array.isArray(item)
+      && item.resolved !== true
+    ));
+  }).length;
   const openMessagesCount =
     portalSnapshot.items.filter((it) => it.status === 'Rückfrage').length +
-    portalSnapshot.queries.filter((q) => !q.answered).length;
+    portalSnapshot.queries.filter((q) => !q.answered).length +
+    openAdminMessageCount +
+    openReceiptRequestCount;
   const [tabHistory, setTabHistory] = useState<ClientDashboardTab[]>([]);
   const goToDashboardTab = (tab: ClientDashboardTab | 'documents' | 'upload') => {
     const nextTab = tab === 'documents' || tab === 'upload' ? 'months' : tab;
@@ -1176,7 +1196,7 @@ export default function ClientWorkspace({
                   </div>
                 </button>
 
-                <div className="client-navigation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 space-y-4">
+                <div className="client-navigation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain py-3 space-y-3">
                   {/* Navigation Links */}
                   <nav aria-label={t3(lang, 'Client workspace sections', 'Bereiche des Kundenbereichs', 'أقسام مساحة العميل')} className="space-y-1.5">
                     <p className="mb-2 px-1 text-[11px] font-bold uppercase tracking-[.14em] text-[var(--portal-muted,#5A6B65)]">
@@ -1246,28 +1266,48 @@ export default function ClientWorkspace({
                     })}
                   </nav>
 
-                  <section className="rounded-2xl bg-[var(--portal-tint,#E4F4EE)] p-3.5 text-sm text-[var(--portal-ink,#10231C)]">
-                    <strong className="block font-bold">{t3(lang, 'Your contact', 'Ihr Ansprechpartner', 'مستشارك')}</strong>
-                    <span className="mt-1 block">{portalSnapshot.capabilities.advisorName}</span>
-                    <span className="block text-[13px] opacity-85">{portalSnapshot.capabilities.advisorHours}</span>
-                  </section>
+                  {(portalSnapshot.capabilities.advisorName?.trim() || portalSnapshot.capabilities.advisorHours?.trim()) && (
+                    <section className="rounded-2xl bg-[var(--portal-tint,#E4F4EE)] p-3.5 text-sm text-[var(--portal-ink,#10231C)]">
+                      <strong className="block font-bold">{t3(lang, 'Your contact', 'Ihr Ansprechpartner', 'مستشارك')}</strong>
+                      {portalSnapshot.capabilities.advisorName?.trim() && (
+                        <span className="mt-1 block">{portalSnapshot.capabilities.advisorName}</span>
+                      )}
+                      {portalSnapshot.capabilities.advisorHours?.trim() && (
+                        <span className="block text-[13px] opacity-85">{portalSnapshot.capabilities.advisorHours}</span>
+                      )}
+                    </section>
+                  )}
 
                   {/* Preferences: Clean non-truncated section */}
                   <div className="client-navigation-settings space-y-2 rounded-2xl border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-page,#F5F7F6)] p-3">
                     <p className="text-[11px] font-bold uppercase tracking-[.14em] text-[var(--portal-muted,#5A6B65)]">{t3(lang, 'Preferences', 'Einstellungen', 'التفضيلات')}</p>
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <Languages className="size-4 text-[var(--portal-primary,#0E7A5A)] shrink-0" />
                         <span className="text-sm font-semibold text-[var(--portal-ink,#10231C)]">{t3(lang, 'Language', 'Sprache', 'اللغة')}</span>
                       </div>
-                      <div role="group" aria-label="Portal language" className="flex rounded-[10px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = darkMode ? 'light' : 'dark';
+                          safeStorage.setItem('fintax-client-theme', next);
+                          setThemeMode(next);
+                        }}
+                        className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] px-2.5 py-1 text-sm font-bold text-[var(--portal-ink,#10231C)] transition hover:bg-[var(--portal-tint,#E4F4EE)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)]"
+                        title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                      >
+                        {darkMode ? <Sun className="size-4 text-amber-500" /> : <Moon className="size-4 text-[var(--portal-muted,#5A6B65)]" />}
+                        <span>{darkMode ? 'Dark' : 'Light'}</span>
+                      </button>
+                    </div>
+                    <div role="group" aria-label="Portal language" className="grid grid-cols-3 gap-1 rounded-[10px] border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] p-1">
                         {(['en', 'de', 'ar'] as const).map((code) => (
                           <button
                             key={code}
                             type="button"
                             onClick={() => handleLanguageChange(code)}
                             aria-pressed={lang === code}
-                            className={`min-h-11 min-w-11 rounded-[8px] px-2 text-sm font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
+                            className={`min-h-10 w-full rounded-[8px] px-2 text-sm font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--portal-primary,#0E7A5A)] ${
                               lang === code
                                 ? 'bg-[var(--portal-primary,#0E7A5A)] text-white'
                                 : 'text-[var(--portal-muted,#5A6B65)] hover:bg-[var(--portal-page,#F5F7F6)] hover:text-[var(--portal-ink,#10231C)]'
@@ -1276,23 +1316,6 @@ export default function ClientWorkspace({
                             {code}
                           </button>
                         ))}
-                      </div>
-                    </div>
-
-                      <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = darkMode ? 'light' : 'dark';
-                          safeStorage.setItem('fintax-client-theme', next);
-                          setThemeMode(next);
-                        }}
-                        className="flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--portal-line,#E3E9E6)] bg-[var(--portal-card,#FFFFFF)] px-2.5 py-1 text-sm font-bold text-[var(--portal-ink,#10231C)] transition hover:bg-[var(--portal-tint,#E4F4EE)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--portal-primary,#0E7A5A)]"
-                        title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-                      >
-                        {darkMode ? <Sun className="size-4 text-amber-500" /> : <Moon className="size-4 text-[var(--portal-muted,#5A6B65)]" />}
-                        <span>{darkMode ? 'Dark' : 'Light'}</span>
-                      </button>
                       </div>
                     </div>
                 </div>
@@ -1376,6 +1399,15 @@ export default function ClientWorkspace({
           }}
           onLanguageChange={handleLanguageChange}
           onOpenHelp={openHelpGuide}
+          correspondenceRecords={correspondenceRecords}
+          bookkeepingRecords={bookkeepingRecords}
+          liveMessagesLoading={correspondenceRecordsQuery.isPending || bookkeepingRecordsQuery.isPending}
+          liveMessagesError={
+            [correspondenceRecordsQuery.error, bookkeepingRecordsQuery.error]
+              .filter(Boolean)
+              .map((error) => error instanceof Error ? error.message : 'Live messages could not be loaded.')
+              .join(' ')
+          }
         />
 
         {mounted && typeof document !== 'undefined' && cameraOpen && createPortal(

@@ -7,7 +7,10 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  LoaderCircle,
+  MessageSquareText,
   Search,
+  Send,
   X,
 } from 'lucide-react';
 import {
@@ -17,6 +20,7 @@ import {
 } from '@/services/driveFiles';
 import { subscribeLiveEvents } from '@/services/liveEvents';
 import {
+  createAdminCorrespondenceMessage,
   fetchAdminCorrespondenceWorkspace,
   updateAdminCorrespondenceRecord,
   type AdminCorrespondenceClient,
@@ -187,6 +191,7 @@ export default function AdminCorrespondencePage({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [creatingMessage, setCreatingMessage] = useState(false);
   const [selectedClientFolder, setSelectedClientFolder] = useState('');
   const [driveRefreshKey, setDriveRefreshKey] = useState(0);
   const [clientFiles, setClientFiles] = useState<DriveFile[]>([]);
@@ -204,6 +209,9 @@ export default function AdminCorrespondencePage({
   const [payInput, setPayInput] = useState('');
   const [askMode, setAskMode] = useState(false);
   const [askInput, setAskInput] = useState('');
+  const [newMessageSubject, setNewMessageSubject] = useState('');
+  const [newMessageText, setNewMessageText] = useState('');
+  const [newMessageError, setNewMessageError] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<{ name: string; url?: string; clientFolder: string } | null>(null);
 
@@ -499,6 +507,37 @@ export default function AdminCorrespondencePage({
     }
   };
 
+  const handleStartConversation = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedClient || !newMessageSubject.trim() || !newMessageText.trim()) return;
+
+    setCreatingMessage(true);
+    setNewMessageError('');
+    try {
+      const created = await createAdminCorrespondenceMessage(
+        selectedClient.client_folder,
+        newMessageSubject.trim(),
+        newMessageText.trim(),
+        actorName?.trim() || 'FinTax',
+      );
+      setNewMessageSubject('');
+      setNewMessageText('');
+      const refreshed = await refreshRecords();
+      if (refreshed) {
+        setSelectedClientFolder('');
+        setSelectedId(created.id);
+        setMobileDetailOpen(true);
+        notify('Message sent. The conversation is now open in Correspondence.');
+      } else {
+        notify('Message sent, but the inbox could not refresh. Use Refresh to view the conversation.');
+      }
+    } catch (error) {
+      setNewMessageError(error instanceof Error ? error.message : 'Could not send message to the client.');
+    } finally {
+      setCreatingMessage(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
@@ -738,9 +777,16 @@ export default function AdminCorrespondencePage({
                     <button
                       key={client.id}
                       type="button"
-                      onClick={() => setSelectedClientFolder(client.client_folder)}
+                      disabled={creatingMessage}
+                      onClick={() => {
+                        setSelectedClientFolder(client.client_folder);
+                        setNewMessageSubject('');
+                        setNewMessageText('');
+                        setNewMessageError('');
+                        setMobileDetailOpen(true);
+                      }}
                       aria-current={selected ? 'true' : undefined}
-                      className={`w-full rounded-lg border px-3 py-2 text-left transition ${selected ? 'border-emerald-200 bg-emerald-50' : 'border-transparent hover:border-slate-200 hover:bg-slate-50'}`}
+                      className={`w-full rounded-lg border px-3 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${selected ? 'border-emerald-200 bg-emerald-50' : 'border-transparent hover:border-slate-200 hover:bg-slate-50'}`}
                     >
                       <span className="block truncate text-xs font-semibold text-slate-800">{client.company_name}</span>
                       <span className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
@@ -787,6 +833,58 @@ export default function AdminCorrespondencePage({
                   ? `${selectedClientItems.length} saved correspondence submission${selectedClientItems.length === 1 ? '' : 's'} for this client.`
                   : 'No correspondence submission is saved yet. Files uploaded to the client’s Correspondence folder are listed below.'}
               </p>
+              <form
+                onSubmit={handleStartConversation}
+                className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5"
+              >
+                <div className="flex items-start gap-2">
+                  <MessageSquareText className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+                  <div>
+                    <h3 className="m-0 text-xs font-bold text-slate-900">Start a conversation</h3>
+                    <p className="m-0 mt-1 text-[11px] leading-relaxed text-slate-600">
+                      Send a message directly to this client. They can reply from their Correspondence area.
+                    </p>
+                  </div>
+                </div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Subject
+                  <input
+                    value={newMessageSubject}
+                    onChange={(event) => setNewMessageSubject(event.target.value)}
+                    maxLength={160}
+                    required
+                    disabled={creatingMessage}
+                    placeholder="What is this conversation about?"
+                    className="mt-1 min-h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none focus:border-emerald-700"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Message
+                  <textarea
+                    value={newMessageText}
+                    onChange={(event) => setNewMessageText(event.target.value)}
+                    maxLength={4000}
+                    rows={4}
+                    required
+                    disabled={creatingMessage}
+                    placeholder="Write your message to the client…"
+                    className="mt-1 min-h-24 w-full resize-y rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-emerald-700"
+                  />
+                </label>
+                {newMessageError && (
+                  <p role="alert" className="m-0 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                    {newMessageError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={creatingMessage || !newMessageSubject.trim() || !newMessageText.trim()}
+                  className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {creatingMessage ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-3.5" />}
+                  {creatingMessage ? 'Sending…' : 'Send message'}
+                </button>
+              </form>
               {clientFilesError && <p role="alert" className="m-0 rounded-lg bg-rose-50 p-3 text-xs text-rose-800">{clientFilesError}</p>}
               <section className="overflow-hidden rounded-xl border border-slate-200">
                 <div className="border-b border-slate-100 px-3 py-2">
