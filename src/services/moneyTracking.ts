@@ -332,6 +332,71 @@ function moneyAuthHeaders(headers: Record<string, string> = {}): Record<string, 
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStatementPreviewResult(value: unknown): value is StatementPreviewResult {
+  if (
+    !isRecord(value) ||
+    typeof value.filename !== 'string' ||
+    typeof value.file_hash !== 'string' ||
+    (value.source !== 'ocr' && value.source !== 'csv' && value.source !== 'manual') ||
+    typeof value.file_iban !== 'string' ||
+    !Array.isArray(value.transactions) ||
+    !value.transactions.every(
+      (transaction) =>
+        isRecord(transaction) &&
+        typeof transaction.date === 'string' &&
+        typeof transaction.description === 'string' &&
+        typeof transaction.amount_in === 'string' &&
+        typeof transaction.amount_out === 'string',
+    )
+  ) {
+    return false;
+  }
+  return value.duplicate === null || (
+    isRecord(value.duplicate) &&
+    typeof value.duplicate.id === 'string' &&
+    typeof value.duplicate.filename === 'string' &&
+    typeof value.duplicate.month === 'string' &&
+    typeof value.duplicate.iban === 'string' &&
+    typeof value.duplicate.created_at === 'string'
+  );
+}
+
+function isClientMoneySummary(value: unknown): value is ClientMoneySummary {
+  return (
+    isRecord(value) &&
+    typeof value.client_id === 'string' &&
+    Array.isArray(value.statements) &&
+    typeof value.expected_accounts_count === 'number' &&
+    typeof value.received_accounts_count === 'number' &&
+    Array.isArray(value.missing_accounts) &&
+    Array.isArray(value.alerts) &&
+    Array.isArray(value.documents_needed)
+  );
+}
+
+function isAdminClientMoneyDetail(value: unknown): value is AdminClientMoneyDetail {
+  return (
+    isRecord(value) &&
+    typeof value.client_id === 'string' &&
+    typeof value.currency === 'string' &&
+    isRecord(value.summary) &&
+    isRecord(value.excluded_iban_mismatch) &&
+    Array.isArray(value.accounts) &&
+    Array.isArray(value.statements) &&
+    Array.isArray(value.all_months) &&
+    Array.isArray(value.monthly_flow) &&
+    Array.isArray(value.top_counterparties) &&
+    Array.isArray(value.transactions) &&
+    Array.isArray(value.alerts) &&
+    Array.isArray(value.documents) &&
+    Array.isArray(value.audit_logs)
+  );
+}
+
 export async function fetchSavedBankAccounts(clientId: string): Promise<SavedBankAccount[]> {
   const res = await fetchWithBackendFallback(`/api/money/saved-accounts?client_id=${encodeURIComponent(clientId)}`, {
     headers: moneyAuthHeaders(),
@@ -355,7 +420,11 @@ export async function previewStatementExtraction(form: FormData): Promise<Statem
     const err = await res.json().catch(() => ({ detail: 'Extraction preview failed.' }));
     throw new Error(err.detail || 'Extraction preview failed.');
   }
-  return (await res.json()) as StatementPreviewResult;
+  const data: unknown = await res.json();
+  if (!isStatementPreviewResult(data)) {
+    throw new Error('Statement extraction preview response was invalid.');
+  }
+  return data;
 }
 
 export async function uploadMoneyStatement(form: FormData): Promise<MoneyStatementItem> {
@@ -386,11 +455,11 @@ export async function fetchClientMoneySummary(clientId: string, month?: string):
     const error = await res.json().catch(() => ({ detail: 'Failed to load bookkeeping summary.' }));
     throw new Error(error.detail || 'Failed to load bookkeeping summary.');
   }
-  const data = await res.json();
-  if (!data || !Array.isArray(data.statements) || !Array.isArray(data.documents_needed)) {
+  const data: unknown = await res.json();
+  if (!isClientMoneySummary(data)) {
     throw new Error('Bookkeeping summary response was invalid.');
   }
-  return data as ClientMoneySummary;
+  return data;
 }
 
 export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoneyClientSummary[]> {
@@ -399,8 +468,11 @@ export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoney
     headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking list.');
-  const data = await res.json();
-  return Array.isArray(data.clients) ? data.clients : [];
+  const data: unknown = await res.json();
+  if (!isRecord(data) || !Array.isArray(data.clients)) {
+    throw new Error('Client money-tracking list response was invalid.');
+  }
+  return data.clients as AdminMoneyClientSummary[];
 }
 
 export async function fetchAdminClientMoneyDetail(
@@ -417,7 +489,11 @@ export async function fetchAdminClientMoneyDetail(
     headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
   });
   if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
-  return (await res.json()) as AdminClientMoneyDetail;
+  const data: unknown = await res.json();
+  if (!isAdminClientMoneyDetail(data)) {
+    throw new Error('Client money-tracking detail response was invalid.');
+  }
+  return data;
 }
 
 export async function fetchAdminClientBookkeepingRecords(
