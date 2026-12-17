@@ -103,6 +103,13 @@ export async function fetchWithBackendFallback(endpoint: string, init?: RequestI
         continue;
       }
     }
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(currentBase)) {
+      activeBackendBaseUrl = null;
+      safeStorage.removeItem('fintax_active_backend_url');
+      throw new Error(
+        'The FinTax backend is not responding on localhost ports 8000 or 8001. Start the backend service and retry.',
+      );
+    }
     throw err;
   }
 }
@@ -170,6 +177,49 @@ async function readJson<T>(response: Response): Promise<T> {
     throw err;
   }
   return body as T;
+}
+
+function uploadWithProgress(
+  endpoint: string,
+  form: FormData,
+  onProgress: (progress: number) => void,
+  timeoutMs: number,
+): Promise<Response> {
+  const baseUrl = getBackendBaseUrl();
+  const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `${baseUrl}${path}`, true);
+    request.timeout = timeoutMs;
+    for (const [name, value] of Object.entries(getAuthHeaders())) {
+      request.setRequestHeader(name, value);
+    }
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    request.onload = () => {
+      if (!request.status) {
+        reject(new Error('The upload connection closed before the server responded.'));
+        return;
+      }
+      if (request.status < 500) {
+        activeBackendBaseUrl = baseUrl;
+        safeStorage.setItem('fintax_active_backend_url', baseUrl);
+      }
+      if (request.status >= 200 && request.status < 300) onProgress(100);
+      resolve(new Response(request.responseText, {
+        status: request.status,
+        statusText: request.statusText,
+        headers: { 'Content-Type': request.getResponseHeader('Content-Type') || 'application/json' },
+      }));
+    };
+    request.onerror = () => reject(new Error('Network error while uploading the file.'));
+    request.ontimeout = () => reject(new Error('Upload timed out. Please try again.'));
+    request.onabort = () => reject(new DOMException('Upload was cancelled.', 'AbortError'));
+    request.send(form);
+  });
 }
 
 export async function getAccountingDriveFiles(
@@ -292,6 +342,7 @@ export async function uploadAccountingDriveFile(
     accountId?: string;
     expectedIban?: string;
     documentGroup?: string;
+    onProgress?: (progress: number) => void;
   },
 ): Promise<DriveFile> {
   const localKey = `fintax-drive-files-${clientFolder || 'default'}`;
@@ -322,18 +373,22 @@ export async function uploadAccountingDriveFile(
       form.append('month', String(period.month));
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 180000);
     let response: Response;
-    try {
-      response = await fetchWithBackendFallback('/api/files/upload', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: form,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+    if (options?.onProgress) {
+      response = await uploadWithProgress('/api/files/upload', form, options.onProgress, 180000);
+    } else {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 180000);
+      try {
+        response = await fetchWithBackendFallback('/api/files/upload', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: form,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
     }
     const uploaded = await readJson<DriveFile>(response);
     if (!uploaded?.id) {
@@ -621,7 +676,9 @@ export async function deleteAccountingDriveFile(fileId: string, role: string = '
 
 export function driveFileContentUrl(fileId: string, download = false): string {
   const currentBase = getBackendBaseUrl();
-  const url = new URL(`/api/files/${encodeURIComponent(fileId)}/content`, `${currentBase}/`);
+  const baseUrl =
+    currentBase || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000');
+  const url = new URL(`/api/files/${encodeURIComponent(fileId)}/content`, baseUrl);
   if (download) url.searchParams.set('download', 'true');
   const token = getClientAuthToken();
   if (token) url.searchParams.set('token', token);
@@ -692,10 +749,13 @@ export async function updateBackendClientAccount(
 }
 
 export async function deleteBackendClientAccount(clientId: string): Promise<void> {
-  await fetchWithBackendFallback(`/api/clients/${encodeURIComponent(clientId)}`, {
+  const response = await fetchWithBackendFallback(`/api/clients/${encodeURIComponent(clientId)}`, {
     method: 'DELETE',
     headers: getAuthHeaders(),
-  }).catch(() => null);
+  });
+  if (!response.ok) {
+    await readJson<never>(response);
+  }
 }
 
 export async function getBackendClientAccounts(): Promise<BackendClientAccount[]> {

@@ -1,7 +1,7 @@
 import { getBackendBaseUrl } from './driveFiles';
 
 export interface LiveEventMessage {
-  type: 'files_updated' | 'pipeline_updated' | 'booking_updated' | string;
+  type: 'files_updated' | 'pipeline_updated' | 'booking_updated' | 'live_events_connected' | string;
   client_folder?: string;
   area?: string;
   stage?: string;
@@ -52,6 +52,11 @@ function connectSocket(): void {
           } catch {}
         }
       }, 25000);
+      listeners.forEach((cb) => {
+        try {
+          cb({ type: 'live_events_connected' });
+        } catch {}
+      });
     };
 
     ws.onmessage = (event) => {

@@ -61,6 +61,10 @@ export async function openProtectedFile(params: {
   const token = getClientAuthToken();
   const base = getBackendBaseUrl();
   const url = `${base}/api/files/${encodeURIComponent(params.fileId)}/content${params.download ? '?download=true' : ''}`;
+  const popup = params.download ? null : window.open('', '_blank');
+  if (!params.download && !popup) {
+    return { ok: false, error: 'Your browser blocked the new tab. Allow pop-ups and try again.' };
+  }
 
   try {
     const res = await fetch(url, {
@@ -69,6 +73,7 @@ export async function openProtectedFile(params: {
       credentials: 'include',
     });
     if (!res.ok) {
+      popup?.close();
       return { ok: false, error: `File access denied or unavailable (${res.status}).` };
     }
     const blob = await res.blob();
@@ -80,12 +85,14 @@ export async function openProtectedFile(params: {
       document.body.appendChild(a);
       a.click();
       a.remove();
-    } else {
-      window.open(objUrl, '_blank', 'noopener,noreferrer');
+    } else if (popup) {
+      popup.opener = null;
+      popup.location.href = objUrl;
     }
     setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
     return { ok: true };
   } catch {
+    popup?.close();
     return { ok: false, error: 'Could not reach file service. Please try again later.' };
   }
 }

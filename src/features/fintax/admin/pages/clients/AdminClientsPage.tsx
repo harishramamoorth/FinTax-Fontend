@@ -179,6 +179,7 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
   } | null>(null);
   const [loadingClientDocs, setLoadingClientDocs] = useState(false);
   const [adminDeletingFileId, setAdminDeletingFileId] = useState<string | null>(null);
+  const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
 
   // Create Client Modal State
@@ -521,14 +522,41 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
   };
 
   const handleDeleteClient = async (clientId: string) => {
+    if (deletingClientId) return;
+    const client = clientAccounts.find((account) => account.id === clientId);
+    const clientName = client?.company || client?.name || 'this client';
+    const confirmed = window.confirm(
+      `Permanently delete ${clientName} and its app records? Stored files and the client Drive folder will be moved to Google Drive Trash.`,
+    );
+    if (!confirmed) return;
+
+    setDeletingClientId(clientId);
     try {
-      await deleteBackendClientAccount(clientId);
-    } catch {
-      // Keep local client management available when the backend is offline.
+      const isBackendClientId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(clientId);
+      if (isBackendClientId) {
+        await deleteBackendClientAccount(clientId);
+      }
+
+      saveClientAccounts(clientAccounts.filter((clientAccount) => clientAccount.id !== clientId));
+      const nextCrmStore = { ...crmStore };
+      delete nextCrmStore[clientId];
+      persistCrmStore(nextCrmStore);
+      const folder = client?.client_folder || client?.clientFolder;
+      if (folder) safeStorage.removeItem(`fintax-drive-files-${folder.replace(/^clientauth\/?/, '')}`);
+      if (crmClientId === clientId) setCrmClientId(null);
+      setRevealedPasswords((previous) => {
+        const next = { ...previous };
+        delete next[clientId];
+        return next;
+      });
+      showNotice(isBackendClientId
+        ? 'Client login and related app data deleted. Drive files were moved to Google Drive Trash.'
+        : 'Local client and browser-cached data removed.');
+    } catch (error) {
+      showNotice(error instanceof Error ? `Client deletion failed: ${error.message}` : 'Client deletion failed.');
+    } finally {
+      setDeletingClientId(null);
     }
-    saveClientAccounts(clientAccounts.filter((client) => client.id !== clientId));
-    if (crmClientId === clientId) setCrmClientId(null);
-    showNotice('Client account removed.');
   };
 
   const openEditClientModal = (client: AdminClientAccount) => {
@@ -1526,10 +1554,14 @@ export default function AdminClientsPage({ documents, initialClientId }: AdminCl
                   <button
                     type="button"
                     onClick={() => handleDeleteClient(client.id)}
-                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors"
-                    title="Delete Client Account"
+                    disabled={deletingClientId === client.id}
+                    className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors disabled:opacity-50"
+                    aria-label={`Permanently delete ${client.company || client.name}`}
+                    title="Permanently delete client and related app data"
                   >
-                    <Trash2 className="size-3.5" />
+                    {deletingClientId === client.id
+                      ? <Loader2 className="size-3.5 animate-spin" />
+                      : <Trash2 className="size-3.5" />}
                   </button>
                 </div>
               </div>

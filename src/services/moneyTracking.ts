@@ -282,6 +282,7 @@ export interface AdminClientBookkeepingRecord {
 export interface ClientMoneySummary {
   client_id: string;
   statements: MoneyStatementItem[];
+  documents?: Array<MoneyDocumentItem & { drive_file_id: string }>;
   expected_accounts_count: number;
   received_accounts_count: number;
   missing_accounts: Array<{ account_id: string; label: string; type: string }>;
@@ -334,6 +335,28 @@ function moneyAuthHeaders(headers: Record<string, string> = {}): Record<string, 
   };
 }
 
+async function fetchAdminMoneyRead(endpoint: string): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetchWithBackendFallback(endpoint, {
+        headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
+        cache: 'no-store',
+      });
+      if (attempt === 0 && [502, 503, 504].includes(response.status)) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (attempt > 0 || !(error instanceof TypeError)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  }
+  throw lastError;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -376,7 +399,8 @@ function isClientMoneySummary(value: unknown): value is ClientMoneySummary {
     typeof value.received_accounts_count === 'number' &&
     Array.isArray(value.missing_accounts) &&
     Array.isArray(value.alerts) &&
-    Array.isArray(value.documents_needed)
+    Array.isArray(value.documents_needed) &&
+    (value.documents === undefined || Array.isArray(value.documents))
   );
 }
 
@@ -466,10 +490,7 @@ export async function fetchClientMoneySummary(clientId: string, month?: string):
 
 export async function fetchAdminMoneyClients(month?: string): Promise<AdminMoneyClientSummary[]> {
   const qs = month && month !== 'all' ? `?month=${encodeURIComponent(month)}` : '';
-  const res = await fetchWithBackendFallback(`/api/money/admin/clients${qs}`, {
-    headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
-    cache: 'no-store',
-  });
+  const res = await fetchAdminMoneyRead(`/api/money/admin/clients${qs}`);
   if (!res.ok) throw new Error('Failed to load client money-tracking list.');
   const data: unknown = await res.json();
   if (!isRecord(data) || !Array.isArray(data.clients)) {
@@ -488,10 +509,9 @@ export async function fetchAdminClientMoneyDetail(
   if (filters?.type && filters.type !== 'all') qs.set('type', filters.type);
   if (filters?.status && filters.status !== 'all') qs.set('status', filters.status);
   const query = qs.toString() ? `?${qs.toString()}` : '';
-  const res = await fetchWithBackendFallback(`/api/money/admin/client/${encodeURIComponent(clientId)}${query}`, {
-    headers: moneyAuthHeaders({ 'x-user-role': 'admin' }),
-    cache: 'no-store',
-  });
+  const res = await fetchAdminMoneyRead(
+    `/api/money/admin/client/${encodeURIComponent(clientId)}${query}`,
+  );
   if (!res.ok) throw new Error('Failed to load client money-tracking detail.');
   const data: unknown = await res.json();
   if (!isAdminClientMoneyDetail(data)) {

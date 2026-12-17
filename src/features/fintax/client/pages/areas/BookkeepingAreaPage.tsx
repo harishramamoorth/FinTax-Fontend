@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  ArrowUpRight,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
@@ -31,10 +32,13 @@ import {
   useReplyToClientAreaRecord,
 } from '../../api/clientAreaQueries';
 import { replyToClientAreaActionRequest, type JsonValue } from '../../api/clientAreaApi';
+import { openProtectedFile } from '../../api/portalApi';
 import {
+  fetchSavedBankAccounts,
   fetchClientMoneySummary,
   type ClientMoneySummary,
   type MoneyStatementItem,
+  type SavedBankAccount,
 } from '@/services/moneyTracking';
 import {
   IBAN_COUNTRIES,
@@ -142,12 +146,23 @@ function formatMonthDisplay(ym: string, locale: string): string {
   return new Date(yy, mm - 1, 1).toLocaleDateString(locale, { month: 'long', year: 'numeric' });
 }
 
+function protectedFileIdFromUrl(fileUrl: string): string {
+  return fileUrl.match(/\/api\/files\/([^/?#]+)\/content(?:[?#]|$)/)?.[1] || '';
+}
+
 function formatShortDayMonth(dateStr: string): string {
   if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
     const [, mm, dd] = dateStr.slice(0, 10).split('-');
     return `${dd}/${mm}`;
   }
   return dateStr;
+}
+
+function documentMonthKey(document: { periodId?: string; createdAt?: string; updatedAt?: string }): string {
+  const periodMonth = document.periodId?.match(/(\d{4}-\d{2})$/)?.[1];
+  if (periodMonth) return periodMonth;
+  const timestamp = document.updatedAt || document.createdAt || '';
+  return /^\d{4}-\d{2}/.test(timestamp) ? timestamp.slice(0, 7) : '';
 }
 
 export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
@@ -169,6 +184,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const [periodDate, setPeriodDate] = useState<Date>(initialPeriod);
   const [moneySummary, setMoneySummary] = useState<ClientMoneySummary | null>(null);
   const [moneySummaryError, setMoneySummaryError] = useState<string | null>(null);
+  const [savedMoneyAccounts, setSavedMoneyAccounts] = useState<SavedBankAccount[]>([]);
+  const [savedMoneyAccountsError, setSavedMoneyAccountsError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showArchiveMobile, setShowArchiveMobile] = useState(false);
   const [showActionRequests, setShowActionRequests] = useState(false);
@@ -200,6 +217,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   // Month-by-Month #konto State
   const [expandedBankMonths, setExpandedBankMonths] = useState<Record<string, boolean>>({});
   const [bankMonthTabs, setBankMonthTabs] = useState<Record<string, 'statement' | 'receipts'>>({});
+  const [showAllMissingReceipts, setShowAllMissingReceipts] = useState<Record<string, boolean>>({});
   const [openAnswerKey, setOpenAnswerKey] = useState<string | null>(null);
   const [actionAnswerDrafts, setActionAnswerDrafts] = useState<Record<string, string>>({});
   const [answeringAction, setAnsweringAction] = useState<string | null>(null);
@@ -250,9 +268,27 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             );
           }
         });
+      fetchSavedBankAccounts(clientFolderKey)
+        .then((accounts) => {
+          if (active) {
+            setSavedMoneyAccounts(accounts);
+            setSavedMoneyAccountsError(null);
+          }
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            setSavedMoneyAccountsError(
+              error instanceof Error ? error.message : 'Failed to load saved bank accounts.',
+            );
+          }
+        });
     };
     refreshSummary();
     const unsub = subscribeLiveEvents((evt) => {
+      if (evt.type === 'live_events_connected') {
+        refreshSummary();
+        return;
+      }
       if (
         evt.type === 'money_tracking_updated' ||
         evt.type === 'client_area_updated' ||
@@ -262,21 +298,11 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
       }
     });
-    const hasPending = (moneySummary?.statements ?? []).some(
-      (s) => s.balance_status === 'pending' || s.status === 'Received',
-    );
-    const pollTimer = hasPending
-      ? window.setInterval(() => {
-          refreshSummary();
-          void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
-        }, 3000)
-      : null;
     return () => {
       active = false;
       unsub();
-      if (pollTimer !== null) window.clearInterval(pollTimer);
     };
-  }, [clientFolderKey, periodKey, records.length, queryClient, moneySummary?.statements]);
+  }, [clientFolderKey, periodKey, records.length, queryClient]);
 
   const bankAccounts = useMemo<BankAccountItem[]>(() => {
     const map = new Map<string, BankAccountItem>();
@@ -294,8 +320,38 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         label: strVal(d.label) || undefined,
       });
     }
+    for (const account of savedMoneyAccounts) {
+      if (account.type !== 'bank') continue;
+      const ibanClean = cleanIban(account.iban);
+      if (!ibanClean) continue;
+      const existing = map.get(ibanClean);
+      if (existing) {
+        if (!existing.moneyAccountId) existing.moneyAccountId = account.id;
+        continue;
+      }
+      map.set(ibanClean, {
+        id: account.id,
+        moneyAccountId: account.id,
+        bankName: account.bank_name || resolveBankName(ibanClean),
+        last4: ibanClean.slice(-4),
+        ibanClean,
+        label: undefined,
+      });
+    }
+    for (const statement of moneySummary?.statements || []) {
+      if (statement.type !== 'bank' || statement.iban_mismatch) continue;
+      const ibanClean = cleanIban(statement.iban);
+      if (!ibanClean || map.has(ibanClean)) continue;
+      map.set(ibanClean, {
+        id: statement.account_id || statement.id,
+        moneyAccountId: statement.account_id,
+        bankName: statement.bank_name || resolveBankName(ibanClean),
+        last4: ibanClean.slice(-4),
+        ibanClean,
+      });
+    }
     return Array.from(map.values());
-  }, [records]);
+  }, [records, savedMoneyAccounts, moneySummary]);
 
   const selectedBankAccount = useMemo(
     () => bankAccounts.find((a) => a.id === selectedBankAccountId) || null,
@@ -365,9 +421,17 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         stats[accId].hasStatement = true;
       }
       if (strVal(d.document_group) === 'receipt') {
-        const dedupKey = `${accId}|${strVal(d.period)}|${(strVal(d.file_id) || fileName).toLowerCase()}`;
-        if (!seenReceiptKeys.has(dedupKey)) {
-          seenReceiptKeys.add(dedupKey);
+        const dedupKeys = [
+          strVal(d.file_id),
+          strVal(d.source_file_id),
+        ]
+          .filter(Boolean)
+          .map((fileId) => `${accId}|${strVal(d.period)}|file:${fileId.toLowerCase()}`);
+        if (fileName.trim()) {
+          dedupKeys.push(`${accId}|${strVal(d.period)}|name:${fileName.trim().toLowerCase()}`);
+        }
+        if (!dedupKeys.some((key) => seenReceiptKeys.has(key))) {
+          dedupKeys.forEach((key) => seenReceiptKeys.add(key));
           stats[accId].receipts += 1;
         }
       }
@@ -407,6 +471,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     const completedStatements: Array<Record<string, JsonValue>> = [];
     const statementSourceIds = new Set<string>();
     const importedTransactions: ParsedCashStatementTransaction[] = [];
+    const summaryCashStatements = (moneySummary?.statements || []).filter(
+      (statement) => statement.type === 'cash' && statement.month === periodKey,
+    );
+    for (const statement of summaryCashStatements) {
+      if (statement.drive_file_id) statementSourceIds.add(statement.drive_file_id);
+    }
 
     for (const r of periodRecords) {
       const d = r.data as Record<string, JsonValue>;
@@ -458,12 +528,29 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
         .filter(Boolean),
     );
     const countedStatementIds = new Set<string>();
+    const representedStatementKeys = new Set<string>();
     for (const statement of statementRecords) {
       const data = statement.data as Record<string, JsonValue>;
       const sourceFileId = strVal(data.source_file_id);
+      const fileName = strVal(data.file_name).trim().toLowerCase();
+      if (sourceFileId) representedStatementKeys.add(`id:${sourceFileId}`);
+      if (fileName) representedStatementKeys.add(`name:${fileName}`);
       if (strVal(data.import_status) === 'needs_review' && completedStatementIds.has(sourceFileId)) continue;
-      const key = sourceFileId || statement.id;
+      const key = sourceFileId ? `id:${sourceFileId}` : fileName ? `name:${fileName}` : `record:${statement.id}`;
       if (!countedStatementIds.has(key)) {
+        countedStatementIds.add(key);
+        cashStatements += 1;
+      }
+    }
+    for (const statement of summaryCashStatements) {
+      const fileId = statement.drive_file_id || '';
+      const fileName = statement.filename.trim().toLowerCase();
+      const key = fileId ? `id:${fileId}` : fileName ? `name:${fileName}` : `statement:${statement.id}`;
+      const alreadyRepresented = (
+        (fileId && representedStatementKeys.has(`id:${fileId}`)) ||
+        (fileName && representedStatementKeys.has(`name:${fileName}`))
+      );
+      if (!alreadyRepresented && !countedStatementIds.has(key)) {
         countedStatementIds.add(key);
         cashStatements += 1;
       }
@@ -495,6 +582,21 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
       else totalIn += amount;
     }
 
+    const localTotalIn = totalIn;
+    const localTotalOut = totalOut;
+    const unrepresentedSummaryStatements = summaryCashStatements.filter((statement) => {
+      const fileId = statement.drive_file_id || '';
+      const fileName = statement.filename.trim().toLowerCase();
+      return !(
+        (fileId && representedStatementKeys.has(`id:${fileId}`)) ||
+        (fileName && representedStatementKeys.has(`name:${fileName}`))
+      );
+    });
+    for (const statement of unrepresentedSummaryStatements) {
+      totalIn += Number(statement.total_in) || 0;
+      totalOut += Number(statement.total_out) || 0;
+    }
+
     const statements = periodRecords
       .filter((r) => {
         const data = r.data as Record<string, JsonValue>;
@@ -506,11 +608,20 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     const closingValue = latestStatement ? strVal(latestStatement.closing_balance) : '';
     const openingBalance = openingValue ? Number(openingValue) : NaN;
     const closingBalance = closingValue ? Number(closingValue) : NaN;
+    const closingByAccount = new Map<string, number>();
+    for (const statement of [...summaryCashStatements].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+      const accountKey = statement.account_id || [statement.cash_method, statement.custodian].filter(Boolean).join('|') || statement.id;
+      const closing = Number(statement.closing_balance);
+      if (Number.isFinite(closing)) closingByAccount.set(accountKey, closing);
+    }
+    const summaryClosingBalance = Array.from(closingByAccount.values()).reduce((sum, value) => sum + value, 0);
     const balance = Number.isFinite(openingBalance)
       ? openingBalance + totalIn - totalOut
       : Number.isFinite(closingBalance)
         ? closingBalance
-        : totalIn - totalOut;
+        : summaryCashStatements.length > 0 && statements.length === 0
+          ? summaryClosingBalance + localTotalIn - localTotalOut
+          : totalIn - totalOut;
     cashReceipts = periodRecords.filter((r) => {
       const d = r.data as Record<string, JsonValue>;
       return (
@@ -520,7 +631,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
     }).length;
 
     return { balance, totalIn, totalOut, cashStatements, zReports, cashReceipts, paperPages };
-  }, [periodRecords]);
+  }, [moneySummary, periodKey, periodRecords]);
 
   const cashPeriodRecords = useMemo(
     () =>
@@ -538,19 +649,86 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   );
 
   const docs = props.documents ?? [];
+  const monthDocs = useMemo(
+    () => docs.filter((doc) => documentMonthKey(doc) === periodKey),
+    [docs, periodKey],
+  );
+  const bookkeepingDocs = useMemo(
+    () =>
+      monthDocs.filter(
+        (doc) =>
+          doc.area === 'accounting' ||
+          (!doc.area && ['bank_statement', 'cash_book', 'receipt'].includes(doc.category)),
+      ),
+    [monthDocs],
+  );
   const cashDocs = useMemo(
     () =>
-      docs.filter((doc) => {
+      bookkeepingDocs.filter((doc) => {
         const text = `${doc.category || ''} ${doc.documentType || ''} ${doc.name || ''} ${doc.note || ''}`.toLowerCase();
         return /(cash|kasse|z_report|z-bon|zbon|cash_receipt|cash_book|cash_statement|\bbar\b)/.test(text);
       }),
-    [docs],
+    [bookkeepingDocs],
   );
 
   const bankDocs = useMemo(
-    () => docs.filter((doc) => !cashDocs.some((c) => c.id === doc.id)),
-    [docs, cashDocs],
+    () => bookkeepingDocs.filter((doc) => !cashDocs.some((cashDoc) => cashDoc.id === doc.id)),
+    [bookkeepingDocs, cashDocs],
   );
+
+  const bankUploadedFiles = useMemo(() => {
+    const files = new Map<string, { id: string; name: string }>();
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    const addFile = (id: string, name: string) => {
+      const normalizedId = id.toLowerCase();
+      const normalizedName = name.trim().toLowerCase();
+      if ((normalizedId && seenIds.has(normalizedId)) || (normalizedName && seenNames.has(normalizedName))) return;
+      const key = normalizedId ? `id:${normalizedId}` : normalizedName ? `name:${normalizedName}` : '';
+      if (!key) return;
+      files.set(key, { id, name: name || 'Bank file' });
+      if (normalizedId) seenIds.add(normalizedId);
+      if (normalizedName) seenNames.add(normalizedName);
+    };
+    for (const doc of bankDocs) addFile(doc.id, doc.name);
+    for (const statement of moneySummary?.statements || []) {
+      if (statement.type === 'bank' && statement.month === periodKey) {
+        addFile(statement.drive_file_id, statement.filename);
+      }
+    }
+    for (const record of periodRecords) {
+      const data = record.data as Record<string, JsonValue>;
+      if (strVal(data.document_group) === 'bank_statement') {
+        addFile(strVal(data.file_id), strVal(data.file_name));
+      }
+    }
+    return Array.from(files.values());
+  }, [bankDocs, moneySummary, periodKey, periodRecords]);
+
+  const cashFileCount = useMemo(() => {
+    const fileIds = new Set<string>();
+    const fileNames = new Set<string>();
+    const addFile = (id: string, name: string) => {
+      const normalizedId = id.toLowerCase();
+      const normalizedName = name.trim().toLowerCase();
+      if ((normalizedId && fileIds.has(normalizedId)) || (normalizedName && fileNames.has(normalizedName))) return;
+      if (normalizedId) fileIds.add(normalizedId);
+      if (normalizedName) fileNames.add(normalizedName);
+    };
+    for (const doc of cashDocs) addFile(doc.id, doc.name);
+    for (const statement of moneySummary?.statements || []) {
+      if (statement.type === 'cash' && statement.month === periodKey) {
+        addFile(statement.drive_file_id, statement.filename);
+      }
+    }
+    for (const record of periodRecords) {
+      const data = record.data as Record<string, JsonValue>;
+      if (['cash_statement', 'cash_receipt', 'cash_book_page', 'z_report'].includes(strVal(data.document_group))) {
+        addFile(strVal(data.file_id) || strVal(data.source_file_id), strVal(data.file_name));
+      }
+    }
+    return fileIds.size;
+  }, [cashDocs, moneySummary, periodKey, periodRecords]);
 
   const openQueryRecord = useMemo(
     () => records.find((r) => r.status === 'needs_information' && r.record_type !== 'action_request') || null,
@@ -630,6 +808,17 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3200);
+  };
+
+  const handleOpenBookkeepingFile = async (fileId: string, filename: string) => {
+    if (!fileId) {
+      notify(t3(lang, 'This file has no saved link. Please upload it again or contact FinTax.', 'Für diese Datei ist kein gespeicherter Link vorhanden. Bitte laden Sie sie erneut hoch oder wenden Sie sich an FinTax.', 'لا يوجد رابط محفوظ لهذا الملف. يرجى إعادة رفعه أو التواصل مع FinTax.'));
+      return;
+    }
+    const result = await openProtectedFile({ fileId, filename, download: false });
+    if (!result.ok) {
+      notify(result.error || t3(lang, 'Could not open file.', 'Datei konnte nicht geöffnet werden.', 'تعذر فتح الملف.'));
+    }
   };
 
   // --- Actions ---
@@ -771,9 +960,12 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
 
     setUploadingFiles(true);
     setUploadError(null);
+    let periodToExpand = periodKey;
+    const uploadedFileIds: string[] = [];
     try {
       const targetAcc = accountOverride || bankAccounts.find((a) => a.id === effectiveAccountId) || selectedBankAccount;
       const statementDocs = pendingDocs.filter((doc) => doc.kind === 'statement');
+      const uploadedReceiptIds: string[] = [];
       if (statementDocs.length > 1) {
         throw new Error('Upload one bank statement at a time so each statement can be reconciled correctly.');
       }
@@ -809,6 +1001,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             documentGroup: 'receipt',
           },
         );
+        uploadedFileIds.push(uploaded.id);
         await createRecord.mutateAsync({
           record_type: 'bookkeeping_submission',
           status: 'submitted',
@@ -823,6 +1016,65 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             drive_path: `FiBu/Bank/${periodKey}/`,
           },
         });
+        uploadedReceiptIds.push(uploaded.id);
+        setBankMonthTabs((prev) => ({ ...prev, [periodKey]: 'receipts' }));
+        setExpandedBankMonths((prev) => ({ ...prev, [periodKey]: true }));
+      }
+      if (uploadedReceiptIds.length > 0) {
+        let latestReceiptSummary: ClientMoneySummary | null = null;
+        let receiptDetailsReady = false;
+        let summaryFetchError: string | null = null;
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          try {
+            latestReceiptSummary = await fetchClientMoneySummary(clientFolder);
+          } catch (error) {
+            summaryFetchError =
+              error instanceof Error ? error.message : 'Failed to load receipt details.';
+            break;
+          }
+          receiptDetailsReady = uploadedReceiptIds.every((fileId) =>
+            latestReceiptSummary?.documents?.some((document) => document.drive_file_id === fileId),
+          );
+          if (receiptDetailsReady) break;
+          if (attempt < 19) {
+            await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          }
+        }
+        if (latestReceiptSummary) setMoneySummary(latestReceiptSummary);
+        const detectedReceiptMonths = Array.from(
+          new Set(
+            (latestReceiptSummary?.documents ?? [])
+              .filter((document) => uploadedReceiptIds.includes(document.drive_file_id))
+              .map((document) =>
+                /^\d{4}-\d{2}$/.test(document.month) ? document.month : document.date.slice(0, 7),
+              )
+              .filter((month) => /^\d{4}-\d{2}$/.test(month)),
+          ),
+        );
+        if (detectedReceiptMonths.length > 0) {
+          setBankMonthTabs((prev) => ({
+            ...prev,
+            ...Object.fromEntries(detectedReceiptMonths.map((month) => [month, 'receipts'])),
+          }));
+          setExpandedBankMonths((prev) => ({
+            ...prev,
+            ...Object.fromEntries(detectedReceiptMonths.map((month) => [month, true])),
+          }));
+          periodToExpand = detectedReceiptMonths[0];
+        }
+        if (receiptDetailsReady) {
+          setMoneySummaryError(null);
+        } else {
+          setMoneySummaryError(
+            summaryFetchError ||
+              t3(
+                lang,
+                'The receipt was uploaded, but its details are still processing. Please check again shortly.',
+                'Der Beleg wurde hochgeladen, aber seine Details werden noch verarbeitet. Bitte prüfen Sie es gleich erneut.',
+                'تم رفع الإيصال، لكن تفاصيله ما زالت قيد المعالجة. يرجى التحقق مرة أخرى بعد قليل.',
+              ),
+          );
+        }
       }
       if (statementDocs.length === 1) {
         const statementFile = statementDocs[0].file;
@@ -857,39 +1109,91 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
             documentGroup: 'bank_statement',
           },
         );
-        await createRecord.mutateAsync({
-          record_type: 'bookkeeping_submission',
-          status: 'submitted',
-          data: {
-            period: periodKey,
-            account_id: effectiveAccountId,
-            money_account_id: targetAcc?.moneyAccountId || '',
-            account_iban: targetAcc?.ibanClean || '',
-            document_group: 'bank_statement',
-            file_id: uploadedStmt.id,
-            file_name: uploadedStmt.filename,
-            drive_path: `FiBu/Bank/${periodKey}/`,
-          },
-        });
-        fetchClientMoneySummary(clientFolder)
-          .then((res) => {
-            setMoneySummary(res);
-            setMoneySummaryError(null);
-            const detectedMonth = res.statements.find((s) => s.filename === uploadedStmt.filename)?.month;
-            if (detectedMonth) {
-              setExpandedBankMonths((prev) => ({ ...prev, [detectedMonth]: true }));
-            }
-          })
-          .catch((error: unknown) => {
-            setMoneySummaryError(
-              error instanceof Error ? error.message : 'Failed to load bookkeeping summary.',
-            );
+        uploadedFileIds.push(uploadedStmt.id);
+        let latestSummary: ClientMoneySummary | null = null;
+        let savedStatement: MoneyStatementItem | null = null;
+        let summaryFetchError: string | null = null;
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          try {
+            latestSummary = await fetchClientMoneySummary(clientFolder);
+          } catch (error) {
+            summaryFetchError =
+              error instanceof Error ? error.message : 'Failed to load bookkeeping summary.';
+            break;
+          }
+          savedStatement =
+            latestSummary.statements.find((statement) => statement.drive_file_id === uploadedStmt.id) || null;
+          if (savedStatement) break;
+          if (attempt < 19) {
+            await new Promise((resolve) => window.setTimeout(resolve, 1000));
+          }
+        }
+
+        if (latestSummary) setMoneySummary(latestSummary);
+        let uploadedPeriod = periodKey;
+        if (savedStatement) {
+          setMoneySummaryError(null);
+          if (/^\d{4}-\d{2}$/.test(savedStatement.month)) {
+            uploadedPeriod = savedStatement.month;
+            periodToExpand = uploadedPeriod;
+          }
+          await createRecord.mutateAsync({
+            record_type: 'bookkeeping_submission',
+            status: 'submitted',
+            data: {
+              period: uploadedPeriod,
+              account_id: effectiveAccountId,
+              money_account_id: targetAcc?.moneyAccountId || '',
+              account_iban: targetAcc?.ibanClean || '',
+              document_group: 'bank_statement',
+              file_id: uploadedStmt.id,
+              file_name: uploadedStmt.filename,
+              drive_path: `FiBu/Bank/${uploadedPeriod}/`,
+            },
           });
+        } else {
+          setMoneySummaryError(
+            summaryFetchError ||
+              t3(
+                lang,
+                'The file was uploaded, but its statement details are still processing. Please check again shortly.',
+                'Die Datei wurde hochgeladen, aber die Auszugsdetails werden noch verarbeitet. Bitte prüfen Sie es gleich erneut.',
+                'تم رفع الملف، لكن تفاصيل الكشف ما زالت قيد المعالجة. يرجى التحقق مرة أخرى بعد قليل.',
+              ),
+          );
+        }
+        setBankMonthTabs((prev) => ({ ...prev, [uploadedPeriod]: 'statement' }));
+        setExpandedBankMonths((prev) => ({ ...prev, [uploadedPeriod]: true }));
+      }
+      await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records('fibu') });
+      try {
+        const refreshedSummary = await fetchClientMoneySummary(clientFolder);
+        setMoneySummary(refreshedSummary);
+        const trackedFileIds = new Set([
+          ...refreshedSummary.statements.map((statement) => statement.drive_file_id),
+          ...(refreshedSummary.documents ?? []).map((document) => document.drive_file_id),
+        ]);
+        if (uploadedFileIds.every((fileId) => trackedFileIds.has(fileId))) {
+          setMoneySummaryError(null);
+        } else {
+          setMoneySummaryError(
+            t3(
+              lang,
+              'The upload is saved, but its statement or receipt details are still processing. The month will update automatically when processing finishes.',
+              'Der Upload wurde gespeichert, aber die Auszugs- oder Belegdetails werden noch verarbeitet. Der Monat wird nach Abschluss der Verarbeitung automatisch aktualisiert.',
+              'تم حفظ الملف، لكن تفاصيل الكشف أو الإيصال ما زالت قيد المعالجة. سيتم تحديث الشهر تلقائياً عند اكتمال المعالجة.',
+            ),
+          );
+        }
+      } catch (refreshError) {
+        setMoneySummaryError(
+          refreshError instanceof Error ? refreshError.message : 'Could not refresh the uploaded statement or receipt.',
+        );
       }
       setUploadStep('closed');
       setTargetAccountId(null);
       setSelectedBankAccountId(effectiveAccountId);
-      setExpandedBankMonths((prev) => ({ ...prev, [periodKey]: true }));
+      setExpandedBankMonths((prev) => ({ ...prev, [periodToExpand]: true }));
       setPendingDocs([]);
       setScanFiles([]);
       setScanPages([]);
@@ -1423,13 +1727,13 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
           <span>{toast}</span>
         </div>
       )}
-      {(uploadError || moneySummaryError) && uploadStep === 'closed' && (
+      {(uploadError || moneySummaryError || savedMoneyAccountsError) && uploadStep === 'closed' && (
         <p role="alert" className="fixed bottom-32 left-4 right-4 z-[60] mx-auto max-w-xl rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 shadow-lg sm:bottom-5">
-          {[uploadError, moneySummaryError].filter(Boolean).join(' ')}
+          {[uploadError, moneySummaryError, savedMoneyAccountsError].filter(Boolean).join(' ')}
         </p>
       )}
 
-      <div className="mx-auto max-w-6xl space-y-5 px-3 py-4 pb-32 sm:px-6 sm:py-6 sm:pb-6 lg:px-8">
+      <div className="mx-auto max-w-6xl space-y-5 px-3 py-4 pb-[calc(8rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 min-[1025px]:pb-6 lg:px-8">
         {/* TOP HEADER */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex items-center gap-3">
@@ -1722,25 +2026,28 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             {t3(lang, 'Balance', 'Stand', 'الرصيد')}: €{totalBankBalance.toFixed(2)}
                           </span>
                         )}
-                        {bankAccounts.length === 0 && bankDocs.length === 0 ? (
-                          <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
-                            {t3(lang, 'No accounts yet', 'Noch keine Konten', 'لا توجد حسابات بعد')}
-                          </span>
-                        ) : bankAccounts.length === 0 && bankDocs.length > 0 ? (
+                        {bankUploadedFiles.length > 0 && (
                           <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                            {bankDocs.length}{' '}
+                            {bankUploadedFiles.length}{' '}
                             {t3(lang, 'bank file(s) uploaded', 'Bankdatei(en) hochgeladen', 'ملفات بنكية مرفوعة')}
+                          </span>
+                        )}
+                        {bankAccounts.length === 0 ? (
+                          <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                            {bankUploadedFiles.length > 0
+                              ? t3(lang, 'No bank account linked', 'Kein Bankkonto verknüpft', 'لا يوجد حساب بنكي مرتبط')
+                              : t3(lang, 'No accounts yet', 'Noch keine Konten', 'لا توجد حسابات بعد')}
                           </span>
                         ) : missingStatementsCount > 0 ? (
                           <span className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-bold text-amber-800">
                             {missingStatementsCount}{' '}
                             {t3(lang, 'statement(s) missing', 'Kontoauszug fehlt', 'كشف حساب مفقود')}
                           </span>
-                        ) : (
+                        ) : bankUploadedFiles.length === 0 ? (
                           <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-bold text-emerald-700">
                             {t3(lang, 'Statements complete ✓', 'Kontoauszüge vollständig ✓', 'مكتمل ✓')}
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </button>
@@ -1778,10 +2085,10 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                             {cashMetrics.cashStatements} {t3(lang, 'statement(s) ✓', 'Kassenbericht(e) ✓', 'كشف نقدي ✓')}
                           </span>
                         )}
-                        {(cashMetrics.cashReceipts + cashMetrics.zReports + cashMetrics.paperPages + cashDocs.length) > 0 && (
+                        {cashFileCount > 0 && (
                           <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
-                            {cashMetrics.cashReceipts + cashMetrics.zReports + cashMetrics.paperPages + cashDocs.length}{' '}
-                            {t3(lang, 'file(s)', 'Datei(en)', 'ملف(ات)')}
+                            {cashFileCount}{' '}
+                            {t3(lang, 'cash file(s) uploaded', 'Kassendatei(en) hochgeladen', 'ملفات نقدية مرفوعة')}
                           </span>
                         )}
                       </div>
@@ -1861,7 +2168,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                 )}
 
                 {selectedBankAccount ? (
-                  <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+                  <div className="rounded-3xl border border-slate-200 bg-white p-3 shadow-2xs space-y-4 sm:p-5">
                     {/* Account Header */}
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
@@ -1941,13 +2248,45 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                       const monthSet = new Set<string>(
                         accountMoneyStmts.map((stmt) => stmt.month).filter((m) => /^\d{4}-\d{2}$/.test(m)),
                       );
+                      monthSet.add(periodKey);
                       for (const record of accountRecordRows) {
-                        const month = strVal((record.data as Record<string, JsonValue>).period);
-                        if (/^\d{4}-\d{2}$/.test(month)) monthSet.add(month);
+                        const data = record.data as Record<string, JsonValue>;
+                        if (strVal(data.document_group) !== 'receipt') {
+                          const month = strVal(data.period);
+                          if (/^\d{4}-\d{2}$/.test(month)) monthSet.add(month);
+                        }
                       }
-                      if (monthSet.size === 0) monthSet.add(periodKey);
-                      const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
+                      const receiptRecords = accountRecordRows.filter(
+                        (record) =>
+                          strVal((record.data as Record<string, JsonValue>).document_group) === 'receipt',
+                      );
+                      const receiptMonthsByRecordId = new Map<string, string[]>();
+                      for (const record of receiptRecords) {
+                        const data = record.data as Record<string, JsonValue>;
+                        const fileId = strVal(data.file_id) || strVal(data.source_file_id);
+                        const extractedMonths = Array.from(
+                          new Set(
+                            (moneySummary?.documents ?? [])
+                              .filter((document) => document.drive_file_id === fileId)
+                              .map((document) =>
+                                /^\d{4}-\d{2}$/.test(document.month)
+                                  ? document.month
+                                  : document.date.slice(0, 7),
+                              )
+                              .filter((month) => /^\d{4}-\d{2}$/.test(month)),
+                          ),
+                        );
+                        const recordedMonth = strVal(data.period);
+                        const receiptMonths =
+                          extractedMonths.length > 0
+                            ? extractedMonths
+                            : /^\d{4}-\d{2}$/.test(recordedMonth)
+                              ? [recordedMonth]
+                              : [];
+                        receiptMonthsByRecordId.set(record.id, receiptMonths);
+                        receiptMonths.forEach((month) => monthSet.add(month));
+                      }
                       // Deduplicate missing transactions globally by date + description + amount
                       const rawMissingDocs = (moneySummary?.documents_needed || []).filter((tx) => {
                         const txIban = cleanIban(tx.iban || '');
@@ -1964,6 +2303,16 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                         seenTxKeys.add(key);
                         return true;
                       });
+                      const statementMonthById = new Map(
+                        accountMoneyStmts.map((statement) => [statement.id, statement.month] as const),
+                      );
+                      const missingTransactionMonth = (tx: (typeof allMissingDocs)[number]) =>
+                        statementMonthById.get(tx.statement_id) || tx.date.slice(0, 7);
+                      allMissingDocs.forEach((tx) => {
+                        const month = missingTransactionMonth(tx);
+                        if (/^\d{4}-\d{2}$/.test(month)) monthSet.add(month);
+                      });
+                      const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
 
                       const allActionItemsForAccount = openActionRequestItems.filter(
                         (it) => it.account_label.includes(selectedBankAccount.last4) || bankAccounts.length === 1,
@@ -1995,28 +2344,28 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                       : t3(lang, 'Checking ...', 'Wird geprüft ...', 'قيد الفحص ...')}
                                 </span>
                               </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-2">
+                              <div className="grid grid-cols-3 gap-2">
                                 <div>
-                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500">
                                     {t3(lang, 'Money In', 'Eingänge', 'الوارد')}
                                   </div>
-                                  <div className="text-sm sm:text-base font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                                  <div className="text-xs sm:text-base font-extrabold text-emerald-700 tabular-nums whitespace-nowrap mt-0.5">
                                     +{formatMoneyLocale(displayedTotalIn, activeStmt.currency || 'EUR')}
                                   </div>
                                 </div>
                                 <div>
-                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500">
                                     {t3(lang, 'Money Out', 'Ausgänge', 'الصادر')}
                                   </div>
-                                  <div className="text-sm sm:text-base font-extrabold text-rose-700 tabular-nums mt-0.5">
+                                  <div className="text-xs sm:text-base font-extrabold text-rose-700 tabular-nums whitespace-nowrap mt-0.5">
                                     −{formatMoneyLocale(displayedTotalOut, activeStmt.currency || 'EUR')}
                                   </div>
                                 </div>
                                 <div className="text-left sm:text-right">
-                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  <div className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-500">
                                     {t3(lang, 'Closing', 'Endsaldo', 'الرصيد')}
                                   </div>
-                                  <div className="text-sm sm:text-base font-extrabold text-slate-900 tabular-nums mt-0.5">
+                                  <div className="text-xs sm:text-base font-extrabold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
                                     {formatMoneyLocale(Number.parseFloat(activeStmt.closing_balance || '0') || 0, activeStmt.currency || 'EUR')}
                                   </div>
                                 </div>
@@ -2025,8 +2374,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                           )}
 
                           {/* ==================== DOCUMENTS BY MONTH (#konto) ==================== */}
-                          <div className="space-y-2.5">
-                            <div className="px-0.5">
+                          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                            <div className="px-0.5 lg:col-span-2">
                               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
                                 {t3(lang, 'Documents by month', 'Unterlagen nach Monat', 'المستندات حسب الشهر')}
                               </h3>
@@ -2049,17 +2398,27 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               );
 
                               // Deduplicate receipts within the month
-                              const seenMonthReceiptKeys = new Set<string>();
-                              const monthReceipts = monthRecords.filter((record) => {
+                              const seenMonthReceiptFileIds = new Set<string>();
+                              const seenMonthReceiptNames = new Set<string>();
+                              const monthReceipts = receiptRecords.filter((record) => {
                                 const d = record.data as Record<string, JsonValue>;
-                                if (strVal(d.document_group) !== 'receipt') return false;
-                                const dedupKey = (strVal(d.file_id) || strVal(d.file_name)).trim().toLowerCase();
-                                if (dedupKey && seenMonthReceiptKeys.has(dedupKey)) return false;
-                                if (dedupKey) seenMonthReceiptKeys.add(dedupKey);
+                                if (!receiptMonthsByRecordId.get(record.id)?.includes(month)) return false;
+                                const fileIds = [strVal(d.file_id), strVal(d.source_file_id)]
+                                  .map((fileId) => fileId.trim().toLowerCase())
+                                  .filter(Boolean);
+                                const fileName = strVal(d.file_name).trim().toLowerCase();
+                                if (
+                                  fileIds.some((fileId) => seenMonthReceiptFileIds.has(fileId)) ||
+                                  (fileName && seenMonthReceiptNames.has(fileName))
+                                ) {
+                                  return false;
+                                }
+                                fileIds.forEach((fileId) => seenMonthReceiptFileIds.add(fileId));
+                                if (fileName) seenMonthReceiptNames.add(fileName);
                                 return true;
                               });
 
-                              const monthMissing = allMissingDocs.filter((tx) => tx.date.slice(0, 7) === month);
+                              const monthMissing = allMissingDocs.filter((tx) => missingTransactionMonth(tx) === month);
                               const monthActionItems = allActionItemsForAccount.filter((it) => it.month === month);
 
                               const isClosedMonth = monthRecords.some(
@@ -2071,6 +2430,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               const hasStmt = monthStatements.length > 0;
                               const toCheckCount = monthActionItems.length;
                               const missingCount = monthMissing.length;
+                              const missingListKey = `${selectedBankAccount.id}:${month}`;
+                              const isMissingListExpanded = showAllMissingReceipts[missingListKey] || false;
                               const monthDisplayName = formatMonthDisplay(month, locale);
 
                               const openMonthUploadModal = () => {
@@ -2087,7 +2448,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                               return (
                                 <div
                                   key={month}
-                                  className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs transition"
+                                  className={`rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs transition ${
+                                    isExpanded ? 'lg:col-span-2' : ''
+                                  }`}
                                 >
                                   {/* Collapsed Month Header */}
                                   <button
@@ -2162,9 +2525,29 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                     </div>
                                   </button>
 
+                                  {!isExpanded && !isClosedMonth && (
+                                    <div className="px-4 pb-3">
+                                      <button
+                                        type="button"
+                                        onClick={openMonthUploadModal}
+                                        className="w-full rounded-xl bg-indigo-600 hover:bg-indigo-700 py-2.5 text-xs font-extrabold text-white shadow-2xs transition flex items-center justify-center gap-1.5"
+                                      >
+                                        <Upload className="size-3.5" />
+                                        <span>
+                                          {t3(
+                                            lang,
+                                            `Upload for ${monthDisplayName}`,
+                                            `Für ${monthDisplayName} hochladen`,
+                                            `رفع مستندات ${monthDisplayName}`,
+                                          )}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  )}
+
                                   {/* Expanded Month Content */}
                                   {isExpanded && (
-                                    <div className="border-t border-slate-200 bg-slate-50/50 p-4 space-y-3.5">
+                                    <div className="border-t border-slate-200 bg-slate-50/50 p-3 space-y-3.5 sm:p-4">
                                       {isClosedMonth && (
                                         <div className="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-xs text-slate-700">
                                           {t3(
@@ -2419,7 +2802,9 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                               return (
                                                 <div
                                                   key={`${tx.transaction_id || idx}-${tx.date}`}
-                                                  className="px-3 py-2.5 space-y-2"
+                                                  className={`px-3 py-2.5 space-y-2 ${
+                                                    idx >= 4 && !isMissingListExpanded ? 'hidden min-[1025px]:block' : ''
+                                                  }`}
                                                 >
                                                   <div className="flex items-center justify-between gap-2.5">
                                                     <div className="min-w-0 flex-1">
@@ -2510,6 +2895,28 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                               );
                                             })}
                                           </div>
+                                          {monthMissing.length > 4 && (
+                                            <button
+                                              type="button"
+                                              aria-expanded={isMissingListExpanded}
+                                              onClick={() =>
+                                                setShowAllMissingReceipts((prev) => ({
+                                                  ...prev,
+                                                  [missingListKey]: !isMissingListExpanded,
+                                                }))
+                                              }
+                                              className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-50 min-[1025px]:hidden"
+                                            >
+                                              {isMissingListExpanded
+                                                ? t3(lang, 'Show fewer', 'Weniger anzeigen', 'عرض أقل')
+                                                : t3(
+                                                    lang,
+                                                    `Show ${monthMissing.length - 4} more`,
+                                                    `Weitere ${monthMissing.length - 4} anzeigen`,
+                                                    `عرض ${monthMissing.length - 4} إضافية`,
+                                                  )}
+                                            </button>
+                                          )}
                                         </div>
                                       )}
 
@@ -2552,7 +2959,25 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                       {activeTab === 'statement' && (
                                         <div className="space-y-2">
                                           {monthStatements.length > 0 ? (
-                                            monthStatements.map((stmt) => (
+                                            monthStatements.map((stmt) => {
+                                              const statementRecord = monthRecords.find((record) => {
+                                                const data = record.data as Record<string, JsonValue>;
+                                                return (
+                                                  strVal(data.document_group) === 'bank_statement' &&
+                                                  strVal(data.file_name).trim().toLowerCase() === stmt.filename.trim().toLowerCase()
+                                                );
+                                              });
+                                              const statementDocument = props.documents?.find(
+                                                (document) =>
+                                                  documentMonthKey(document) === month &&
+                                                  document.name.trim().toLowerCase() === stmt.filename.trim().toLowerCase(),
+                                              );
+                                              const statementFileId =
+                                                protectedFileIdFromUrl(stmt.file_url) ||
+                                                strVal(statementRecord?.data.file_id) ||
+                                                statementDocument?.id ||
+                                                stmt.drive_file_id;
+                                              return (
                                               <div
                                                 key={stmt.id}
                                                 className="rounded-2xl border border-slate-200 bg-white p-3.5 flex items-center justify-between gap-3"
@@ -2562,9 +2987,18 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                     <FileSpreadsheet className="size-4" />
                                                   </div>
                                                   <div className="min-w-0">
-                                                    <div className="truncate text-xs sm:text-sm font-bold text-slate-900">
-                                                      {stmt.filename}
-                                                    </div>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => void handleOpenBookkeepingFile(statementFileId, stmt.filename)}
+                                                      title={t3(lang, 'Open statement', 'Kontoauszug öffnen', 'فتح كشف الحساب')}
+                                                      className="inline-flex max-w-full items-center gap-2 text-left text-xs sm:text-sm font-bold text-slate-900 hover:text-indigo-700"
+                                                    >
+                                                      <span className="truncate">{stmt.filename}</span>
+                                                      <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-[10px] font-extrabold text-indigo-700">
+                                                        {t3(lang, 'Open file', 'Datei öffnen', 'فتح الملف')}
+                                                        <ArrowUpRight className="size-3" aria-hidden="true" />
+                                                      </span>
+                                                    </button>
                                                     <div className="text-[11px] text-slate-500 mt-0.5">
                                                       {t3(lang, 'Open', 'Anfang', 'البداية')}:{' '}
                                                       {formatMoneyLocale(Number.parseFloat(stmt.opening_balance || '0') || 0, stmt.currency || 'EUR')}{' '}
@@ -2586,7 +3020,8 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                   {stmt.balance_status === 'verified' ? '✓' : '!'}
                                                 </span>
                                               </div>
-                                            ))
+                                              );
+                                            })
                                           ) : (
                                             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-4 text-center text-xs text-slate-500">
                                               {t3(
@@ -2607,6 +3042,38 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                             monthReceipts.map((record) => {
                                               const d = record.data as Record<string, JsonValue>;
                                               const fname = strVal(d.file_name) || 'Receipt';
+                                              const receiptDocument = (moneySummary?.documents || []).find(
+                                                (document) =>
+                                                  document.filename.trim().toLowerCase() === fname.trim().toLowerCase() &&
+                                                  (/^\d{4}-\d{2}$/.test(document.month)
+                                                    ? document.month
+                                                    : document.date.slice(0, 7)) === month,
+                                              );
+                                              const clientReceiptDocument = props.documents?.find(
+                                                (document) =>
+                                                  documentMonthKey(document) === month &&
+                                                  document.name.trim().toLowerCase() === fname.trim().toLowerCase(),
+                                              );
+                                              const fileId =
+                                                protectedFileIdFromUrl(receiptDocument?.file_url || '') ||
+                                                strVal(d.file_id) ||
+                                                strVal(d.source_file_id) ||
+                                                receiptDocument?.drive_file_id ||
+                                                clientReceiptDocument?.id ||
+                                                '';
+                                              const receiptDetails = Array.from(
+                                                new Map(
+                                                  (moneySummary?.documents || [])
+                                                    .filter(
+                                                      (document) =>
+                                                        document.drive_file_id === fileId &&
+                                                        (/^\d{4}-\d{2}$/.test(document.month)
+                                                          ? document.month
+                                                          : document.date.slice(0, 7)) === month,
+                                                    )
+                                                    .map((document) => [document.drive_file_id || document.id, document] as const),
+                                                ).values(),
+                                              );
                                               const isPayslip = Boolean(d.payslip_from_fintax) || /lohnabrechnung|payslip/i.test(fname);
                                               const isConfirmed = Boolean(d.confirmed_by_fintax);
                                               const isFlagged = monthActionItems.some((a) =>
@@ -2615,7 +3082,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                               return (
                                                 <div
                                                   key={record.id}
-                                                  className={`rounded-2xl border p-3 flex items-center justify-between gap-3 ${
+                                                  className={`rounded-2xl border p-3 ${
                                                     isFlagged
                                                       ? 'border-amber-300 bg-amber-50/70'
                                                       : isConfirmed
@@ -2623,6 +3090,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                         : 'border-slate-200 bg-white'
                                                   }`}
                                                 >
+                                                  <div className="flex items-center justify-between gap-3">
                                                   <div className="flex items-center gap-3 min-w-0">
                                                     <div
                                                       className={`flex size-9 shrink-0 items-center justify-center rounded-xl ${
@@ -2634,11 +3102,16 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                       }`}
                                                     >
                                                       <Receipt className="size-4" />
-                                                    </div>
-                                                    <div className="min-w-0">
-                                                      <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                                                        {fname}
                                                       </div>
+                                                    <div className="min-w-0">
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => void handleOpenBookkeepingFile(fileId, fname)}
+                                                        title={t3(lang, 'Open receipt', 'Beleg öffnen', 'فتح الإيصال')}
+                                                        className="block max-w-full truncate text-left text-xs sm:text-sm font-bold text-slate-900 hover:text-indigo-700 hover:underline disabled:cursor-not-allowed"
+                                                      >
+                                                        {fname}
+                                                      </button>
                                                       <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
                                                         <span>{monthDisplayName}</span>
                                                         {isPayslip && (
@@ -2653,7 +3126,7 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                         )}
                                                       </div>
                                                     </div>
-                                                  </div>
+                                                    </div>
                                                   <span
                                                     className={`shrink-0 flex size-7 items-center justify-center rounded-full text-xs font-extrabold ${
                                                       isFlagged
@@ -2665,6 +3138,46 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                                                   >
                                                     {isFlagged ? '!' : '✓'}
                                                   </span>
+                                                  </div>
+                                                  {receiptDetails.length > 0 ? (
+                                                  <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-3">
+                                                    {receiptDetails.map((document) => (
+                                                      <div
+                                                        key={document.id}
+                                                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                                                          document.is_linked
+                                                            ? 'border-emerald-200 bg-emerald-50/80 text-emerald-900'
+                                                            : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                                                        }`}
+                                                      >
+                                                        <div className="min-w-0">
+                                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                            <span className="font-mono">{document.date || monthDisplayName}</span>
+                                                            <span className="font-semibold">{document.document_type || 'Receipt'}</span>
+                                                            <span>{document.vendor || '—'}</span>
+                                                            <span className="font-bold">
+                                                              -{formatMoneyLocale(document.amount, document.currency)}
+                                                            </span>
+                                                          </div>
+                                                          <div className="mt-0.5 truncate text-[10px] opacity-80">{document.filename}</div>
+                                                        </div>
+                                                        <span className="shrink-0 font-semibold">
+                                                          {document.is_linked ? '✓ ' : '! '}
+                                                          {document.receipt_status || (document.is_linked ? 'Matched' : 'Needs review')}
+                                                        </span>
+                                                      </div>
+                                                    ))}
+                                                  </div>
+                                                  ) : moneySummary?.documents ? (
+                                                  <p className="mt-3 border-t border-slate-200 pt-3 text-[11px] text-slate-500">
+                                                    {t3(
+                                                      lang,
+                                                      'Receipt details are still processing.',
+                                                      'Belegdetails werden noch verarbeitet.',
+                                                      'تفاصيل الإيصال ما زالت قيد المعالجة.',
+                                                    )}
+                                                  </p>
+                                                  ) : null}
                                                 </div>
                                               );
                                             })
@@ -2756,21 +3269,43 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                   {bankAccounts.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center space-y-2">
                       <p className="text-sm font-bold text-slate-700">
-                        {t3(
-                          lang,
-                          'No business bank accounts added yet',
-                          'Noch keine Geschäftskonten hinterlegt',
-                          'لم تتم إضافة حسابات بنكية بعد',
-                        )}
+                        {bankUploadedFiles.length > 0
+                          ? t3(lang, 'Bank files are uploaded, but no bank account is linked', 'Bankdateien sind hochgeladen, aber kein Bankkonto ist verknüpft', 'تم رفع ملفات بنكية، لكن لا يوجد حساب بنكي مرتبط')
+                          : t3(
+                              lang,
+                              'No business bank accounts added yet',
+                              'Noch keine Geschäftskonten hinterlegt',
+                              'لم تتم إضافة حسابات بنكية بعد',
+                            )}
                       </p>
                       <p className="text-xs text-slate-500">
-                        {t3(
-                          lang,
-                          'Add your IBAN or scan your debit card to upload statements and receipts.',
-                          'Fügen Sie Ihre IBAN hinzu oder fotografieren Sie Ihre Bankkarte.',
-                          'أضف رقم IBAN أو صوّر بطاقتك البنكية لبدء الرفع.',
-                        )}
+                        {bankUploadedFiles.length > 0
+                          ? t3(lang, 'Add your IBAN to manage and reconcile statements. Your uploaded files are listed here.', 'Fügen Sie Ihre IBAN hinzu, um Kontoauszüge zu verwalten und abzugleichen. Ihre hochgeladenen Dateien stehen hier.', 'أضف رقم IBAN لإدارة الكشوف ومطابقتها. الملفات المرفوعة مدرجة هنا.')
+                          : t3(
+                              lang,
+                              'Add your IBAN or scan your debit card to upload statements and receipts.',
+                              'Fügen Sie Ihre IBAN hinzu oder fotografieren Sie Ihre Bankkarte.',
+                              'أضف رقم IBAN أو صوّر بطاقتك البنكية لبدء الرفع.',
+                            )}
                       </p>
+                      {bankUploadedFiles.length > 0 && (
+                        <ul className="mx-auto mt-3 max-w-lg divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white text-left">
+                          {bankUploadedFiles.map((file) => (
+                            <li key={file.id || file.name} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                              <span className="min-w-0 truncate text-xs font-semibold text-slate-700">{file.name}</span>
+                              {file.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenBookkeepingFile(file.id, file.name)}
+                                  className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+                                >
+                                  {t3(lang, 'Open', 'Öffnen', 'فتح')}
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
@@ -3717,6 +4252,16 @@ export default function BookkeepingAreaPage(props: ClientAreaPageProps) {
                     .catch((error: unknown) => {
                       setMoneySummaryError(
                         error instanceof Error ? error.message : 'Failed to load bookkeeping summary.',
+                      );
+                    });
+                  fetchSavedBankAccounts(clientFolderKey)
+                    .then((accounts) => {
+                      setSavedMoneyAccounts(accounts);
+                      setSavedMoneyAccountsError(null);
+                    })
+                    .catch((error: unknown) => {
+                      setSavedMoneyAccountsError(
+                        error instanceof Error ? error.message : 'Failed to load saved bank accounts.',
                       );
                     });
                 }

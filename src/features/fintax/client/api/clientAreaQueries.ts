@@ -26,7 +26,10 @@ export function useClientAreaRecords(area: ClientPortalAreaKey, enabled = true, 
   useEffect(() => {
     if (!enabled) return;
     return subscribeLiveEvents((event) => {
-      if (event.type === 'client_area_updated' && (!event.area || event.area === area)) {
+      if (
+        event.type === 'live_events_connected' ||
+        (event.type === 'client_area_updated' && (!event.area || event.area === area))
+      ) {
         void queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
       }
     });
@@ -37,7 +40,7 @@ export function useClientAreaRecords(area: ClientPortalAreaKey, enabled = true, 
     queryFn: ({ signal }) => getClientAreaRecords(area, signal),
     enabled,
     staleTime: 15_000,
-    refetchInterval: 30_000,
+    refetchInterval: area === 'fibu' || area === 'stamm' ? false : 30_000,
     retry: 1,
   });
 }
@@ -46,8 +49,13 @@ export function useCreateClientAreaRecord(area: ClientPortalAreaKey) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: ClientAreaRecordInput) => createClientAreaRecord(area, input),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
+    onSuccess: () => {
+      const invalidation = queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
+      if (area === 'stamm') {
+        void invalidation;
+        return;
+      }
+      return invalidation;
     },
   });
 }
@@ -56,8 +64,13 @@ export function useUpdateClientAreaDraft(area: ClientPortalAreaKey) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, ...update }: { id: string } & ClientAreaDraftUpdate) => updateClientAreaDraft(area, id, update),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
+    onSuccess: () => {
+      const invalidation = queryClient.invalidateQueries({ queryKey: clientAreaQueryKeys.records(area) });
+      if (area === 'stamm') {
+        void invalidation;
+        return;
+      }
+      return invalidation;
     },
   });
 }

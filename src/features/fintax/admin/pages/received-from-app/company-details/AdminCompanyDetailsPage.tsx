@@ -70,6 +70,21 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function normalizeCompanyAnswers(value: unknown): Record<string, unknown> {
+  const answers = isRecord(value) ? { ...value } : {};
+  const ids = isRecord(answers.ids) ? answers.ids : null;
+  const legacyIds = isRecord(answers.directors_id) ? answers.directors_id : null;
+  const bankAccount = isRecord(answers.bank_account) ? answers.bank_account : null;
+  const legacyBankAccount = isRecord(answers.business_bank) ? answers.business_bank : null;
+  if ((!ids || ids.done !== true) && legacyIds?.done === true) {
+    answers.ids = legacyIds;
+  }
+  if ((!bankAccount || bankAccount.done !== true) && legacyBankAccount?.done === true) {
+    answers.bank_account = legacyBankAccount;
+  }
+  return answers;
+}
+
 function asWorkflowStatus(value: unknown): ItemWorkflowStatus | undefined {
   return value === 'Neu' || value === 'In Bearbeitung' || value === 'Rückfrage' || value === 'Erledigt'
     ? value
@@ -164,7 +179,7 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
   const rawData = record.data;
   const companyName = record.company_name || record.client_folder;
   const status = workflowStatus(record.status);
-  const answers = isRecord(rawData.answers) ? rawData.answers : {};
+  const answers = normalizeCompanyAnswers(rawData.answers);
   const displayData: PortalItem['data'] = {
     company_name: asString(rawData.company_name) || companyName,
     address: asString(rawData.address),
@@ -224,13 +239,16 @@ function mapCompanyRecord(record: AdminCompanyDetailsRecord): PortalItem {
   const seenFileIds = new Set<string>();
   const slotLabels: Record<string, string> = {
     ids: 'ID Document',
+    directors_id: 'ID Document',
     trade_registration: 'Trade Registration',
     notary_documents: 'Notary / Commercial Register',
     bank_account: 'Business Bank Account',
+    business_bank: 'Business Bank Account',
     tax_number: 'Tax Number',
     shareholders_tax_ids: "Shareholders' Tax IDs",
     company_number: 'Company Number',
     bg_data: 'BG Data',
+    bg_pin: 'BG PIN',
   };
   const addFile = (fileId: string, name: string, slotKey?: string) => {
     if (!fileId || seenFileIds.has(fileId)) return;
@@ -463,6 +481,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const [updating, setUpdating] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [adminStep, setAdminStep] = useState<'company' | 'contacts' | 'documents' | 'sign'>('company');
   const [formState, setFormState] = useState<CompanyFormState>(() => buildCompanyForm());
@@ -606,14 +625,15 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   useEffect(() => {
     void refreshItems();
     const unsubscribe = subscribeLiveEvents((event) => {
-      if (event.type === 'client_area_updated' && (!event.area || event.area === 'stamm')) {
+      if (
+        event.type === 'live_events_connected' ||
+        (event.type === 'client_area_updated' && (!event.area || event.area === 'stamm'))
+      ) {
         void refreshItems(true);
       }
     });
-    const interval = window.setInterval(() => void refreshItems(true), 30_000);
     return () => {
       unsubscribe();
-      window.clearInterval(interval);
     };
   }, [refreshItems]);
 
@@ -822,6 +842,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const handleAdminDocumentUpload = async (itemId: string, file?: File) => {
     if (!file || !selectedClientFolder) return;
     setUploadingItemId(itemId);
+    setUploadProgress(null);
     setError('');
     try {
       const nowDate = new Date();
@@ -831,7 +852,11 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         'Formation',
         itemId,
         { year: nowDate.getFullYear(), month: nowDate.getMonth() + 1 },
-        { allowLocalFallback: false, createDemoOcrRecord: false },
+        {
+          allowLocalFallback: false,
+          createDemoOcrRecord: false,
+          onProgress: setUploadProgress,
+        },
       );
       const prevData = (activeRecord?.data || {}) as Record<string, unknown>;
       const prevAnswers = isRecord(prevData.answers) ? prevData.answers : {};
@@ -847,7 +872,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
         },
       };
       const nextFiles = [
-        ...prevFiles,
+        ...prevFiles.filter((entry) => !isRecord(entry) || asString(entry.item_id) !== itemId),
         { file_id: uploaded.id, file_name: file.name, item_id: itemId, source: 'by_fintax' },
       ];
       const token = getClientAuthToken();
@@ -902,6 +927,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
       setError(reason instanceof Error ? reason.message : 'Failed to upload document.');
     } finally {
       setUploadingItemId(null);
+      setUploadProgress(null);
     }
   };
 
@@ -978,7 +1004,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
   const downloadMasterDataCsv = () => {
     const rawData = (activeRecord?.data || {}) as Record<string, unknown>;
     const fieldSources = isRecord(rawData.field_sources) ? rawData.field_sources : {};
-    const savedAnswers = isRecord(rawData.answers) ? rawData.answers : {};
+    const savedAnswers = normalizeCompanyAnswers(rawData.answers);
     const srcText = (k: string) => {
       const s = asString(fieldSources[k]);
       if (s === 'by_fintax') return 'by FinTax';
@@ -1282,7 +1308,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
               {!isEditing ? (() => {
                 const rawData = (activeRecord?.data || {}) as Record<string, unknown>;
                 const fieldSources = isRecord(rawData.field_sources) ? rawData.field_sources : {};
-                const savedAnswers = isRecord(rawData.answers) ? rawData.answers : {};
+                const savedAnswers = normalizeCompanyAnswers(rawData.answers);
                 const sourceLabel = (fieldKey: string) => {
                   const s = asString(fieldSources[fieldKey]);
                   if (s === 'by_fintax') return { text: 'by FinTax', cls: 'bg-violet-50 text-violet-700 border-violet-200' };
@@ -1871,7 +1897,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                     )}
 
                     {adminStep === 'documents' && (() => {
-                      const savedAnswers = isRecord(activeRecord?.data?.answers) ? activeRecord.data.answers : {};
+                      const savedAnswers = normalizeCompanyAnswers(activeRecord?.data?.answers);
                       const renderUploadBtn = (itemId: string, customLabel?: string) => {
                         const ans = isRecord(savedAnswers[itemId]) ? savedAnswers[itemId] : null;
                         const isUploading = uploadingItemId === itemId;
@@ -1898,7 +1924,11 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                               <UploadCloud className="size-3.5 text-violet-700" />
                               <span>
                                 {isUploading
-                                  ? 'Uploading…'
+                                  ? uploadProgress === null
+                                    ? 'Uploading…'
+                                    : uploadProgress >= 100
+                                      ? 'Saving…'
+                                      : `Uploading ${uploadProgress}%`
                                   : ans?.done
                                     ? (customLabel ? `Replace ${customLabel}` : 'Replace')
                                     : (customLabel ? `Upload ${customLabel}` : 'Upload')}
@@ -2064,6 +2094,7 @@ export default function AdminCompanyDetailsPage({ actorName, onOpenClient }: Adm
                               <div className="flex flex-wrap gap-2">
                                 {renderUploadBtn('company_number', 'Company No.')}
                                 {renderUploadBtn('bg_data', 'BG Data')}
+                                {renderUploadBtn('bg_pin', 'BG PIN')}
                               </div>
                             </div>
                             <div>

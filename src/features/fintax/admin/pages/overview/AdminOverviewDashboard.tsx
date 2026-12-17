@@ -190,7 +190,7 @@ const COMPANY_CHECKLIST_LINKS = [
   { field: 'd_steuernr', answerKeys: ['tax_number'], dataKeys: ['tax_number'] },
   { field: 'd_bg', answerKeys: ['company_bg_number', 'bg_data'], dataKeys: ['bg_data'] },
   { field: 'd_bgpin', answerKeys: ['bg_pin'], dataKeys: ['bg_pin'] },
-  { field: 'd_betrieb', answerKeys: ['company_number'], dataKeys: ['company_number'] },
+  { field: 'd_betrieb', answerKeys: ['company_number', 'company_bg_number'], dataKeys: ['company_number'] },
 ] as const;
 
 function mergeCompanyDetails(
@@ -324,6 +324,11 @@ export default function AdminOverviewDashboard({
     const refreshClients = () => setClientRefreshKey((current) => current + 1);
     const refreshCompanyDetails = () => setCompanyDetailsRefreshKey((current) => current + 1);
     const unsubscribe = subscribeLiveEvents((event) => {
+      if (event.type === 'live_events_connected') {
+        refreshClients();
+        refreshCompanyDetails();
+        return;
+      }
       if (event.type === 'clients_updated' || event.type === 'client_accounts_updated') {
         refreshClients();
       }
@@ -331,20 +336,14 @@ export default function AdminOverviewDashboard({
         refreshCompanyDetails();
       }
     });
-    const interval = window.setInterval(() => {
-      if (!document.hidden) {
-        refreshClients();
-        refreshCompanyDetails();
-      }
-    }, 30_000);
     const refreshOnFocus = () => {
       refreshClients();
       refreshCompanyDetails();
+      setPortalRefreshKey((current) => current + 1);
     };
     window.addEventListener('focus', refreshOnFocus);
     return () => {
       unsubscribe();
-      window.clearInterval(interval);
       window.removeEventListener('focus', refreshOnFocus);
     };
   }, []);
@@ -398,18 +397,15 @@ export default function AdminOverviewDashboard({
   useEffect(() => {
     const refresh = () => setPortalRefreshKey((current) => current + 1);
     const unsubscribe = subscribeLiveEvents((event) => {
-      if (event.type === 'client_area_updated' && (!event.area || ['fibu', 'lohn', 'stamm', 'post', 'vert'].includes(event.area))) {
+      if (
+        event.type === 'live_events_connected' ||
+        (event.type === 'client_area_updated' && (!event.area || ['fibu', 'lohn', 'stamm', 'post', 'vert'].includes(event.area)))
+      ) {
         refresh();
       }
     });
-    const interval = window.setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 30_000);
-    window.addEventListener('focus', refresh);
     return () => {
       unsubscribe();
-      window.clearInterval(interval);
-      window.removeEventListener('focus', refresh);
     };
   }, []);
 

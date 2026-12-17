@@ -451,11 +451,25 @@ export default function AdminMoneyTrackingPage({ adminName = 'Admin' }: { adminN
 
   useEffect(() => {
     const unsub = subscribeLiveEvents((event) => {
+      const isConnectionEvt = event.type === 'live_events_connected';
       const isMoneyEvt = event.type === 'money_tracking_updated';
       const isFibuEvt = event.type === 'client_area_updated' && (!event.area || event.area === 'fibu');
       const isFileEvt = event.type === 'files_updated';
-      if (!isMoneyEvt && !isFibuEvt && !isFileEvt) return;
+      const isClientAccountEvt = event.type === 'client_accounts_updated' || event.type === 'clients_updated';
+      if (!isConnectionEvt && !isMoneyEvt && !isFibuEvt && !isFileEvt && !isClientAccountEvt) return;
       void loadClients();
+      if (isClientAccountEvt) {
+        if (event.action === 'delete' && event.client_folder === selectedClientId) {
+          setSelectedClientId(null);
+          setDetail(null);
+          setClientBookkeeping([]);
+          setClientBookkeepingError(null);
+        } else if (selectedClientId && event.client_folder === selectedClientId) {
+          void loadClientDetail(selectedClientId);
+          void loadClientBookkeeping(selectedClientId);
+        }
+        return;
+      }
       if (!selectedClientId || (event.client_folder && event.client_folder !== selectedClientId)) return;
       void loadClientDetail(selectedClientId);
       void loadClientBookkeeping(selectedClientId);

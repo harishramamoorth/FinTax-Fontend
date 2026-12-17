@@ -217,6 +217,7 @@ export default function AdminBookkeepingPage({
   useEffect(() => {
     return subscribeLiveEvents((evt) => {
       if (
+        evt.type === 'live_events_connected' ||
         evt.type === 'client_area_updated' ||
         evt.type === 'files_updated' ||
         evt.type === 'money_tracking_updated'
@@ -224,20 +225,6 @@ export default function AdminBookkeepingPage({
         setRefreshKey((k) => k + 1);
       }
     });
-  }, []);
-
-  useEffect(() => {
-    const refreshVisibleData = () => {
-      if (document.visibilityState === 'visible') {
-        setRefreshKey((key) => key + 1);
-      }
-    };
-    const timer = window.setInterval(refreshVisibleData, 30_000);
-    document.addEventListener('visibilitychange', refreshVisibleData);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refreshVisibleData);
-    };
   }, []);
 
   const filteredClients = useMemo(() => {
@@ -263,6 +250,10 @@ export default function AdminBookkeepingPage({
   );
   const bankStatements = useMemo(
     () => (detail?.statements || []).filter((s) => s.type === 'bank'),
+    [detail],
+  );
+  const bankReceipts = useMemo(
+    () => (detail?.documents || []).filter((document) => !document.document_type.toLowerCase().includes('cash')),
     [detail],
   );
   const cashStatements = useMemo(
@@ -699,8 +690,12 @@ export default function AdminBookkeepingPage({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">Bank</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {bankAccounts.length} active bank account(s) · {bankStatements.length} statement(s)
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500">
+                <span>{bankAccounts.length} active bank account(s)</span>
+                <span aria-hidden="true">·</span>
+                <span>{bankStatements.length} statement(s)</span>
+                <span aria-hidden="true">·</span>
+                <span>{bankReceipts.length} receipt(s)</span>
               </p>
             </div>
           </button>

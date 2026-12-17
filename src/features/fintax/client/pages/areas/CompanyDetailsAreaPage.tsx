@@ -118,6 +118,14 @@ function stringValue(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+function sanitizeVatIdInput(raw: string): string {
+  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (cleaned.startsWith('DE')) {
+    return `DE${cleaned.slice(2).replace(/\D/g, '').slice(0, 9)}`;
+  }
+  return cleaned.slice(0, 14);
+}
+
 // --- Adaptive Checklist Matrix (ITEMS[].show / req) ---
 
 const DOCUMENT_REQUIREMENTS: ChecklistRequirement[] = [
@@ -225,6 +233,19 @@ const DOCUMENT_REQUIREMENTS: ChecklistRequirement[] = [
     show: (c) => c.hasEmployees === true && (c.situation === 'existing_no_adviser' || c.situation === 'switching_adviser'),
     req: () => false,
   },
+  {
+    id: 'bg_pin',
+    titleEn: 'BG PIN',
+    titleDe: 'BG-PIN',
+    titleAr: 'رقم PIN للتأمين المهني',
+    hintEn: 'Upload the BG PIN letter if you have received one',
+    hintDe: 'Laden Sie das BG-PIN-Schreiben hoch, falls Sie es erhalten haben',
+    hintAr: 'ارفع خطاب PIN الخاص بالتأمين المهني إذا استلمته',
+    supportsUpload: true,
+    supportsTypeIn: false,
+    show: (c) => c.hasEmployees === true && (c.situation === 'existing_no_adviser' || c.situation === 'switching_adviser'),
+    req: () => false,
+  },
 ];
 
 function emptyAnswers(): Record<string, ItemAnswer> {
@@ -301,6 +322,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     industry: { value: '', source: 'by_you' },
     vatId: { value: '', source: 'by_fintax' },
   });
+  const [taxOffice, setTaxOffice] = useState('');
 
   // Contact Persons (Required: >= 1 with name + phone or email, explicit WhatsApp consent + date)
   const [contacts, setContacts] = useState<ContactPerson[]>([]);
@@ -331,6 +353,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     message: string;
   } | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [savingRecord, setSavingRecord] = useState(false);
   const [activeRecordId, setActiveRecordId] = useState('');
   const [activeRecordStatus, setActiveRecordStatus] = useState<'draft' | 'submitted' | 'in_review' | 'needs_information' | 'approved' | 'rejected' | 'done'>('draft');
@@ -402,6 +425,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         industry: { value: '', source: 'by_you' },
         vatId: { value: '', source: 'by_fintax' },
       });
+      setTaxOffice('');
       setLegalForm('');
       setSituation('');
       setHasEmployees(null);
@@ -428,6 +452,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
           ...current,
           name: { ...current.name, value: props.companyName || '' },
         }));
+        setTaxOffice('');
         setLegalForm('');
         setSituation('');
         setHasEmployees(null);
@@ -481,6 +506,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       industry: { value: stringValue(data.industry), source: pickSource('industry', defaultSrc) },
       vatId: { value: stringValue(data.vat_id), source: pickSource('vat_id', 'by_fintax') },
     });
+    setTaxOffice(stringValue(data.tax_office));
     const rawLegal = stringValue(data.legal_form).toLowerCase();
     setLegalForm(
       rawLegal === 'sole_proprietorship' || rawLegal.includes('einzel') || rawLegal.includes('freiberuf')
@@ -509,7 +535,14 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     const savedAnswers = objectValue(data.answers);
     const restoredAnswers: Record<string, ItemAnswer> = {};
     for (const requirement of DOCUMENT_REQUIREMENTS) {
-      const answer = objectValue(savedAnswers[requirement.id]);
+      const adminAlias = requirement.id === 'directors_id'
+        ? 'ids'
+        : requirement.id === 'business_bank'
+          ? 'bank_account'
+          : '';
+      const clientAnswer = objectValue(savedAnswers[requirement.id]);
+      const adminAnswer = adminAlias ? objectValue(savedAnswers[adminAlias]) : {};
+      const answer = adminAnswer.done === true ? adminAnswer : clientAnswer;
       const source = answer.source === 'from_document' || answer.source === 'by_fintax' || answer.source === 'by_you'
         ? answer.source
         : undefined;
@@ -522,12 +555,12 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         typedValue: stringValue(answer.typedValue) || undefined,
       };
     }
+    const employerDetails = [stringValue(data.company_number), stringValue(data.bg_data)].filter(Boolean).join(' · ');
     const adminPrefillMap: Array<[string, string]> = [
       ['tax_number', stringValue(data.tax_number)],
-      ['bank_account', stringValue(data.iban)],
+      ['business_bank', stringValue(data.iban)],
       ['shareholders_tax_ids', stringValue(data.shareholders_tax_ids)],
-      ['company_number', stringValue(data.company_number)],
-      ['bg_data', stringValue(data.bg_data)],
+      ['company_bg_number', employerDetails],
     ];
     for (const [itemId, val] of adminPrefillMap) {
       if (val && !restoredAnswers[itemId]?.done) {
@@ -552,9 +585,10 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
     setHydratedRecordId(hydrateKey);
   }, [hydratedClientKey, hydratedRecordId, latestRecord, props.clientKey, props.companyName, recordsQuery.isSuccess]);
 
-  const recordDataForSave = (): JsonObject => {
+  const recordDataForSave = (answersToSave: Record<string, ItemAnswer> = answers): JsonObject => {
+    const currentData = latestRecord?.data || {};
     const savedAnswers: JsonObject = {};
-    Object.entries(answers).forEach(([id, answer]) => {
+    Object.entries(answersToSave).forEach(([id, answer]) => {
       const entry: JsonObject = { done: answer.done };
       if (answer.summary) entry.summary = answer.summary;
       if (answer.source) entry.source = answer.source;
@@ -563,12 +597,24 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       if (answer.typedValue) entry.typedValue = answer.typedValue;
       savedAnswers[id] = entry;
     });
-    const fileIds = [...new Set(Object.values(answers).map((answer) => answer.fileId).filter((id): id is string => Boolean(id)))];
+    for (const [adminKey, clientKey] of [['ids', 'directors_id'], ['bank_account', 'business_bank']] as const) {
+      if (answersToSave[clientKey]) {
+        savedAnswers[adminKey] = savedAnswers[clientKey];
+      }
+    }
+    const fileIds = [...new Set(Object.values(answersToSave).map((answer) => answer.fileId).filter((id): id is string => Boolean(id)))];
+    const valueFromAnswer = (key: string) => answersToSave[key]?.typedValue?.trim() || '';
+    const fieldSources = isObject(currentData.field_sources) ? currentData.field_sources : {};
     return {
+      ...currentData,
       company_name: companyMeta.name.value,
       address: companyMeta.address.value,
       industry: companyMeta.industry.value,
       vat_id: companyMeta.vatId.value,
+      tax_office: taxOffice,
+      iban: valueFromAnswer('business_bank') || stringValue(currentData.iban),
+      tax_number: valueFromAnswer('tax_number') || stringValue(currentData.tax_number),
+      shareholders_tax_ids: valueFromAnswer('shareholders_tax_ids') || stringValue(currentData.shareholders_tax_ids),
       workflow_stage: stage,
       legal_form: legalForm,
       situation,
@@ -592,17 +638,28 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
       poa_signed: poaSigned,
       poa_signer_name: poaSignerName,
       poa_signed_date: poaSignedDate,
+      field_sources: {
+        ...fieldSources,
+        company_name: companyMeta.name.source,
+        address: companyMeta.address.source,
+        industry: companyMeta.industry.source,
+        vat_id: companyMeta.vatId.source,
+        tax_office: 'by_you',
+      },
     };
   };
 
-  const persistCompanyDetails = async (status: 'draft' | 'submitted') => {
-    const data = recordDataForSave();
+  const persistCompanyDetails = async (
+    status: 'draft' | 'submitted',
+    answersToSave: Record<string, ItemAnswer> = answers,
+  ) => {
+    const data = recordDataForSave(answersToSave);
     const saved = activeRecordId && activeRecordStatus === 'draft'
       ? await updateRecord.mutateAsync({ id: activeRecordId, data, status })
       : await createRecord.mutateAsync({ record_type: 'company_details', status, data });
     setActiveRecordId(saved.id);
     setActiveRecordStatus(saved.status);
-    setHydratedRecordId(saved.id);
+    setHydratedRecordId(`${saved.id}:${saved.updated_at || ''}`);
     return saved;
   };
 
@@ -720,6 +777,7 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
 
     setUploadingFile(true);
     setFeedbackBanner(null);
+    setUploadProgress(null);
     let uploadedFileId = '';
     try {
       const uploaded = await uploadAccountingDriveFile(
@@ -728,39 +786,50 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
         'Formation',
         reqItem.id,
         resolveClientUploadPeriod(props.activePeriod),
-        { allowLocalFallback: false, createDemoOcrRecord: false },
+        {
+          allowLocalFallback: false,
+          createDemoOcrRecord: false,
+          onProgress: setUploadProgress,
+        },
       );
       uploadedFileId = uploaded.id;
+      const nextAnswers: Record<string, ItemAnswer> = {
+        ...answers,
+        [reqItem.id]: {
+          done: true,
+          summary: file.name,
+          source: 'from_document',
+          fileName: file.name,
+          fileId: uploadedFileId,
+        },
+      };
+      setAnswers(nextAnswers);
+      await persistCompanyDetails('draft', nextAnswers);
+      setIsDraft(true);
+      setFeedbackBanner({
+        tone: 'success',
+        message: t3(
+          lang,
+          `${file.name} uploaded and saved to your company details draft.`,
+          `${file.name} wurde hochgeladen und in Ihrem Stammdatendraft gespeichert.`,
+          `تم رفع ${file.name} وحفظه في مسودة بيانات الشركة.`,
+        ),
+      });
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Upload failed.';
-      setFeedbackBanner({
-        tone: 'error',
-        message: t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`),
-      });
+      const message = uploadedFileId
+        ? t3(
+          lang,
+          `The file uploaded, but its company details could not be saved: ${reason}`,
+          `Die Datei wurde hochgeladen, aber konnte nicht in den Stammdaten gespeichert werden: ${reason}`,
+          `تم رفع الملف، لكن تعذر حفظه في بيانات الشركة: ${reason}`,
+        )
+        : t3(lang, `Upload failed: ${reason}`, `Upload fehlgeschlagen: ${reason}`, `فشل الرفع: ${reason}`);
+      setFeedbackBanner({ tone: 'error', message });
+    } finally {
       setUploadingFile(false);
-      return;
+      setUploadProgress(null);
     }
-    setUploadingFile(false);
-
-    setAnswers((prev) => ({
-      ...prev,
-      [reqItem.id]: {
-        done: true,
-        summary: file.name,
-        source: 'from_document',
-        fileName: file.name,
-        fileId: uploadedFileId,
-      },
-    }));
-    setFeedbackBanner({
-      tone: 'success',
-      message: t3(
-        lang,
-        `${file.name} uploaded to Company details.`,
-        `${file.name} in Stammdaten hochgeladen.`,
-        `تم رفع ${file.name} إلى بيانات الشركة.`,
-      ),
-    });
   };
 
   const handleSaveTypedAnswer = (reqItem: ChecklistRequirement) => {
@@ -1587,6 +1656,47 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
             {/* ==================== STAGE 3: ADAPTIVE DOCUMENTS & OCR + QUERIES ==================== */}
             {stage === 'documents' && (
               <div className="space-y-4">
+                <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {t3(lang, 'Tax registration details', 'Steuerliche Angaben', 'بيانات التسجيل الضريبي')}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {t3(lang, 'These details are shared with your FinTax adviser.', 'Diese Angaben werden mit Ihrem FinTax-Berater geteilt.', 'تتم مشاركة هذه البيانات مع مستشارك في FinTax.')}
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        {t3(lang, 'Tax Office (Finanzamt)', 'Finanzamt', 'مكتب الضرائب')}
+                      </label>
+                      <input
+                        maxLength={80}
+                        value={taxOffice}
+                        onChange={(event) => setTaxOffice(event.target.value.slice(0, 80))}
+                        placeholder={t3(lang, 'e.g. Finanzamt Hanau', 'z. B. Finanzamt Hanau', 'مثال: Finanzamt Hanau')}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        {t3(lang, 'VAT ID (USt-IdNr.)', 'USt-IdNr.', 'رقم ضريبة القيمة المضافة')}
+                      </label>
+                      <input
+                        maxLength={14}
+                        value={companyMeta.vatId.value}
+                        onChange={(event) =>
+                          setCompanyMeta((current) => ({
+                            ...current,
+                            vatId: { value: sanitizeVatIdInput(event.target.value), source: 'by_you' },
+                          }))
+                        }
+                        placeholder="DE123456789"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm uppercase text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </section>
                 {visibleDocItems.map((item) => {
                   const ans = answers[item.id] || { done: false };
                   const isReq = item.req(context);
@@ -1816,7 +1926,15 @@ export default function CompanyDetailsAreaPage(props: ClientAreaPageProps) {
                           {item.supportsUpload && (
                             <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 transition">
                               <Camera className="size-3.5 text-indigo-600" />
-                              <span>{t3(lang, 'Upload (OCR)', 'Hochladen (OCR)', 'رفع (OCR)')}</span>
+                              <span>
+                                {uploadingFile
+                                  ? uploadProgress === null
+                                    ? t3(lang, 'Uploading…', 'Wird hochgeladen…', 'جارٍ الرفع…')
+                                    : uploadProgress >= 100
+                                      ? t3(lang, 'Saving…', 'Wird gespeichert…', 'جارٍ الحفظ…')
+                                      : t3(lang, `Uploading ${uploadProgress}%`, `Wird hochgeladen: ${uploadProgress}%`, `جارٍ الرفع ${uploadProgress}%`)
+                                  : t3(lang, 'Upload (OCR)', 'Hochladen (OCR)', 'رفع (OCR)')}
+                              </span>
                               <input
                                 type="file"
                                 className="hidden"
