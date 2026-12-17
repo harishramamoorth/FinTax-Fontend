@@ -44,7 +44,7 @@ export interface MoneyStatementItem {
   file_iban: string;
   file_url: string;
   file_hash: string;
-  source: 'ocr' | 'csv' | 'manual';
+  source: 'pdf_text' | 'ocr' | 'csv' | 'manual';
   client_note: string;
   filename: string;
   drive_file_id: string;
@@ -305,7 +305,7 @@ export interface ClientMoneySummary {
 export interface StatementPreviewResult {
   filename: string;
   file_hash: string;
-  source: 'ocr' | 'csv' | 'manual';
+  source: 'pdf_text' | 'ocr' | 'csv' | 'manual';
   file_iban: string;
   duplicate: {
     id: string;
@@ -366,7 +366,7 @@ function isStatementPreviewResult(value: unknown): value is StatementPreviewResu
     !isRecord(value) ||
     typeof value.filename !== 'string' ||
     typeof value.file_hash !== 'string' ||
-    (value.source !== 'ocr' && value.source !== 'csv' && value.source !== 'manual') ||
+    (value.source !== 'pdf_text' && value.source !== 'ocr' && value.source !== 'csv' && value.source !== 'manual') ||
     typeof value.file_iban !== 'string' ||
     !Array.isArray(value.transactions) ||
     !value.transactions.every(
